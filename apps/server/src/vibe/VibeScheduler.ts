@@ -13615,7 +13615,7 @@ export const make = Effect.gen(function* () {
       readonly board: VibeStoredBoard;
       readonly context: VibeProjectContext;
       readonly workspaceRoot: string;
-      readonly threadModelOverride?: ModelSelection | null;
+      readonly attemptedModelSelection?: ModelSelection | null;
     },
   ) {
     const now = yield* nowIso;
@@ -13624,12 +13624,9 @@ export const make = Effect.gen(function* () {
       .resolveDeployModel(input.board, input.context, input.workspaceRoot)
       .pipe(Effect.orElseSucceed(() => observedRelease.deployExecution?.modelSelection ?? null));
     const threadModel =
-      input.threadModelOverride ??
-      input.shell?.modelSelection ??
-      observedRelease.deployExecution?.modelSelection ??
-      null;
+      input.shell?.modelSelection ?? observedRelease.deployExecution?.modelSelection ?? null;
     const excludedInstanceId =
-      input.threadModelOverride?.instanceId ??
+      input.attemptedModelSelection?.instanceId ??
       input.shell?.session?.providerInstanceId ??
       threadModel?.instanceId ??
       currentBoardModel?.instanceId ??
@@ -14150,7 +14147,7 @@ export const make = Effect.gen(function* () {
           ? shell.modelSelection
           : boardModelChanged
             ? effectiveBoardModel
-            : (effectiveBoardModel ?? shell.modelSelection ?? execution.modelSelection);
+            : (shell.modelSelection ?? execution.modelSelection ?? effectiveBoardModel);
         if (!(yield* validateExecution(release))) return;
         const resumeMsgId = MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-resume:${release.releaseId}:${randomSuffix()}`,
@@ -14225,7 +14222,7 @@ export const make = Effect.gen(function* () {
             board,
             context,
             workspaceRoot,
-            threadModelOverride: resumeModel,
+            attemptedModelSelection: resumeModel,
           });
         } else {
           yield* failDeploy(
@@ -14342,6 +14339,15 @@ export const make = Effect.gen(function* () {
                     }
                   : null,
               );
+            } else if (isUsageLockedError(sent.failure.message)) {
+              yield* pauseDeployOnUsageLimit(release, deployThreadId, sent.failure.message, {
+                turnId: null,
+                shell: Option.getOrNull(yield* getShell(deployThreadId)),
+                board,
+                context,
+                workspaceRoot,
+                attemptedModelSelection: deployModel,
+              });
             }
             return;
           }
@@ -14542,16 +14548,6 @@ export const make = Effect.gen(function* () {
             ? VIBE_RESTART_RESUME_GRACE_MS
             : VIBE_TURN_ERROR_GRACE_MS;
         if (observed.settledForMs < errorGraceMs) return;
-        if (isUsageLockedError(lastError)) {
-          yield* pauseDeployOnUsageLimit(release, deployThreadId, lastError, {
-            turnId: latestTurn?.turnId ?? promptTurnId,
-            shell: observed.shell,
-            board,
-            context,
-            workspaceRoot,
-          });
-          return;
-        }
         const priorDeployRecoveries = parsePrefixedSharedRecoveryAttempt(
           release.deployPromptMessageId,
           VIBE_DEPLOY_SHARED_RECOVERY_PREFIX,
@@ -14588,6 +14584,16 @@ export const make = Effect.gen(function* () {
                   }
                 : null,
             );
+            return;
+          } else if (isUsageLockedError(sent.failure.message)) {
+            yield* pauseDeployOnUsageLimit(release, deployThreadId, sent.failure.message, {
+              turnId: latestTurn?.turnId ?? promptTurnId,
+              shell: observed.shell,
+              board,
+              context,
+              workspaceRoot,
+              attemptedModelSelection: deployModel,
+            });
             return;
           }
         }
@@ -14641,6 +14647,16 @@ export const make = Effect.gen(function* () {
                 }
               : null,
           );
+          return;
+        } else if (isUsageLockedError(sent.failure.message)) {
+          yield* pauseDeployOnUsageLimit(release, deployThreadId, sent.failure.message, {
+            turnId: latestTurn?.turnId ?? promptTurnId,
+            shell: observed.shell,
+            board,
+            context,
+            workspaceRoot,
+            attemptedModelSelection: deployModel,
+          });
           return;
         }
       }

@@ -51,6 +51,7 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
+import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStoreLive } from "../persistence/Layers/VibeStore.ts";
@@ -131,6 +132,10 @@ export interface World {
         readonly cwd: string;
         readonly args: ReadonlyArray<string>;
       }) => Effect.Effect<void>)
+    | undefined;
+  /** Optional failure message to reject matching `thread.turn.start` dispatches. */
+  failTurnStart?:
+    | ((command: Extract<OrchestrationCommand, { type: "thread.turn.start" }>) => string | null)
     | undefined;
   /** The next shell read of `threadId` signals `entered`, then waits for `release`. */
   stallShellOnce?:
@@ -510,6 +515,13 @@ export const makeLayer = (
                 WHERE thread_id = ${command.threadId}
               `.pipe(Effect.ignoreCause({ log: false }));
             } else if (command.type === "thread.turn.start") {
+              const failureDetail = world.failTurnStart?.(command) ?? null;
+              if (failureDetail !== null) {
+                return yield* new OrchestrationCommandInvariantError({
+                  commandType: command.type,
+                  detail: failureDetail,
+                });
+              }
               const attachmentsJson =
                 command.message.attachments.length > 0
                   ? yield* encodeUnknownJson(command.message.attachments).pipe(

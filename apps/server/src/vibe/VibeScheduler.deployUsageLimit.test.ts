@@ -6,10 +6,8 @@ import {
   CommandId,
   EventId,
   IsoDateTime,
-  MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
-  ThreadId,
   TurnId,
   VibeReleaseId,
   type ModelSelection,
@@ -25,11 +23,13 @@ import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { missingSharedReply } from "../provider/Errors.ts";
 import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { VibeStore, type VibeReleaseRecord } from "../persistence/Services/VibeStore.ts";
 import { makeInitialReleaseRecord, VibeBoards } from "./VibeBoards.ts";
 import {
+  VIBE_RESTART_RESUME_GRACE_MS,
   VIBE_TURN_ERROR_GRACE_MS,
   VibeScheduler,
   shouldWakeVibeSchedulerForEvent,
@@ -498,7 +498,6 @@ describe("VibeScheduler Deploy Agent usage-limit pause and resume", () => {
     () =>
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
-          const scheduler = yield* VibeScheduler;
           const sql = yield* SqlClient.SqlClient;
 
           const { releaseId, threadId, messageId } = yield* launchTestDeploy("v0.3.0");
@@ -797,6 +796,230 @@ describe("VibeScheduler Deploy Agent usage-limit pause and resume", () => {
           assert.isUndefined(failedEntry.deployAbandonedAt);
           assert.isNull(failedEntry.deployFailureAcknowledgedAt);
           assert.strictEqual(failedEntry.deployError, "Stopping to retry on a fresh build.");
+          assert.isFalse(
+            (yield* store.listItems(projectId)).some((item) =>
+              item.itemId.startsWith("deploy-resolution-"),
+            ),
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "C2 regression: synchronous usage-limit failure after switching the board deploy model stays paused and never auto-dispatches back to the old exhausted thread model",
+    () =>
+      withDeployRepo(
+        (world) =>
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+
+            yield* boards.updateBoard({
+              projectId,
+              deployPrompt: "Run deploy verification.",
+            });
+            const { releaseId, threadId, messageId } = yield* launchTestDeploy("v0.7.0");
+
+            // Initial turn hits a usage limit on mock-provider.
+            yield* settleTurn(world, {
+              threadId,
+              messageId,
+              state: "error",
+              lastError: "You've hit your usage limit on mock-provider.",
+            });
+            yield* drainSettled;
+            const paused = yield* getRelease(releaseId);
+            assert.strictEqual(paused.deployPaused?.reason, "usage-limit");
+
+            // Owner switches the board deploy model to boardDeployModel, leaving shell.modelSelection on mock-provider,
+            // and the synchronous resume dispatch on boardDeployModel fails with a usage-limit error.
+            world.failTurnStart = (command) =>
+              command.modelSelection?.instanceId === boardDeployModel.instanceId
+                ? "You've hit your usage limit on board-deploy-provider."
+                : null;
+
+            yield* boards.updateBoard({
+              projectId,
+              deployModelSelection: boardDeployModel,
+            });
+            yield* scheduler.drain;
+
+            const repaused = yield* getRelease(releaseId);
+            assert.strictEqual(repaused.deployStatus, "running");
+            assert.strictEqual(repaused.deployPaused?.reason, "usage-limit");
+            assert.isNull(repaused.deployCompletedAt);
+            // threadModelSelection stays anchored to shell.modelSelection (mock-provider), while boardModelSelection tracks boardDeployModel.
+            assert.deepStrictEqual(repaused.deployPaused?.threadModelSelection, model);
+            assert.deepStrictEqual(repaused.deployPaused?.boardModelSelection, boardDeployModel);
+            // Headroom suggestions exclude the failed attempted provider (Board Deploy Provider) and include healthy alternatives.
+            assert.notInclude(repaused.deployPaused?.message ?? "", "Board Deploy Provider");
+            assert.include(
+              repaused.deployPaused?.message ?? "",
+              "Providers with headroom: Healthy Backup (healthy-backup).",
+            );
+
+            // Subsequent scheduler drains MUST NOT auto-switch back to mock-provider or dispatch another turn.
+            const startsAfterRepause = turnStarts(world).filter((cmd) => cmd.threadId === threadId);
+            const mockStartsBefore = startsAfterRepause.filter(
+              (cmd) => cmd.modelSelection?.instanceId === model.instanceId,
+            ).length;
+            assert.strictEqual(mockStartsBefore, 1);
+
+            yield* TestClock.adjust(Duration.minutes(5));
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+
+            const startsLater = turnStarts(world).filter((cmd) => cmd.threadId === threadId);
+            assert.strictEqual(startsLater.length, startsAfterRepause.length);
+            assert.strictEqual(
+              startsLater.filter((cmd) => cmd.modelSelection?.instanceId === model.instanceId)
+                .length,
+              1,
+            );
+          }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([
+            makeProviderWithHeadroom(boardDeployModel.instanceId, "Board Deploy Provider"),
+            makeProviderWithHeadroom("healthy-backup", "Healthy Backup"),
+          ]),
+        }),
+      ),
+  );
+
+  it.effect(
+    "C2 regression: explicit Resume deploy preserves a chat-overridden model instead of reverting to the board default",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const engine = yield* OrchestrationEngineService;
+
+          const { releaseId, threadId, messageId } = yield* launchTestDeploy("v0.7.1");
+
+          // Initial deploy on board default (mock-provider) hits usage limit.
+          yield* settleTurn(world, {
+            threadId,
+            messageId,
+            state: "error",
+            lastError: "You've hit your usage limit on mock-provider.",
+          });
+          yield* drainSettled;
+          assert.strictEqual((yield* getRelease(releaseId)).deployPaused?.reason, "usage-limit");
+
+          // Owner switches the deploy chat directly to fallbackModel (alt-provider), leaving board default on mock-provider.
+          yield* engine.dispatch({
+            type: "thread.meta.update",
+            commandId: CommandId.make("owner-override-chat-model"),
+            threadId,
+            modelSelection: fallbackModel,
+          });
+          yield* scheduler.drain;
+
+          const resumedOnOverride = yield* getRelease(releaseId);
+          assert.isUndefined(resumedOnOverride.deployPaused);
+          assert.deepStrictEqual(resumedOnOverride.deployExecution?.modelSelection, fallbackModel);
+          assert.ok(resumedOnOverride.deployPromptMessageId);
+
+          // Later, the chat-overridden model ALSO hits a usage limit.
+          yield* settleTurn(world, {
+            threadId,
+            messageId: resumedOnOverride.deployPromptMessageId,
+            state: "error",
+            lastError: "You've hit your usage limit on alt-provider.",
+          });
+          yield* drainSettled;
+          const repaused = yield* getRelease(releaseId);
+          assert.strictEqual(repaused.deployPaused?.reason, "usage-limit");
+          assert.deepStrictEqual(repaused.deployPaused?.threadModelSelection, fallbackModel);
+          assert.deepStrictEqual(repaused.deployPaused?.boardModelSelection, model);
+
+          // Owner clicks Resume deploy once alt-provider recovers -> MUST resume on alt-provider, NOT revert to mock-provider.
+          yield* boards.resumePausedDeploy({
+            projectId,
+            releaseId,
+            expectedPausedAt: repaused.deployPaused!.at,
+          });
+          yield* scheduler.drain;
+
+          const afterExplicitResume = yield* getRelease(releaseId);
+          assert.isUndefined(afterExplicitResume.deployPaused);
+          assert.deepStrictEqual(
+            afterExplicitResume.deployExecution?.modelSelection,
+            fallbackModel,
+          );
+          const deployStarts = turnStarts(world).filter((cmd) => cmd.threadId === threadId);
+          const lastStart = deployStarts[deployStarts.length - 1];
+          assert.deepStrictEqual(lastStart?.modelSelection, fallbackModel);
+          assert.deepStrictEqual(world.shells.get(threadId)?.modelSelection, fallbackModel);
+        }),
+      ),
+  );
+
+  it.effect(
+    "other dispatch doors: usage-locked dispatch failures on deploy nudge and shared recovery pause in place instead of failing",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+
+          // Door A: Deploy completes without submitting a result, and the reminder nudge dispatch fails with a usage limit.
+          const first = yield* launchTestDeploy("v0.8.0");
+          world.failTurnStart = (command) =>
+            command.commandId.startsWith("vibe-deploy-nudge:")
+              ? "You've hit your usage limit while sending reminder."
+              : null;
+
+          yield* settleTurn(world, {
+            threadId: first.threadId,
+            messageId: first.messageId,
+            state: "completed",
+          });
+          yield* drainSettled;
+
+          const pausedOnNudge = yield* getRelease(first.releaseId);
+          assert.strictEqual(pausedOnNudge.deployStatus, "running");
+          assert.strictEqual(pausedOnNudge.deployPaused?.reason, "usage-limit");
+          assert.isNull(pausedOnNudge.deployCompletedAt);
+          assert.isNull(pausedOnNudge.deployNudgedAt);
+          assert.isFalse(
+            (yield* store.listItems(projectId)).some((item) =>
+              item.itemId.startsWith("deploy-resolution-"),
+            ),
+          );
+
+          // End first deploy so second deploy can claim the project slot.
+          world.failTurnStart = undefined;
+          yield* boards.stopPausedDeploy({
+            projectId,
+            releaseId: first.releaseId,
+            mode: "abandon",
+          });
+          yield* scheduler.drain;
+
+          // Door B: Deploy settles with missingSharedReply and shared-recovery dispatch fails with a usage limit.
+          const second = yield* launchTestDeploy("v0.8.1");
+          world.failTurnStart = (command) =>
+            command.commandId.startsWith("vibe-deploy-shared-recovery:")
+              ? "Out of usage credits (402 payment required)"
+              : null;
+
+          yield* settleTurn(world, {
+            threadId: second.threadId,
+            messageId: second.messageId,
+            state: "error",
+            lastError: missingSharedReply,
+          });
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + 1_000));
+          yield* scheduler.drain;
+
+          const pausedOnRecovery = yield* getRelease(second.releaseId);
+          assert.strictEqual(pausedOnRecovery.deployStatus, "running");
+          assert.strictEqual(pausedOnRecovery.deployPaused?.reason, "usage-limit");
+          assert.isNull(pausedOnRecovery.deployCompletedAt);
           assert.isFalse(
             (yield* store.listItems(projectId)).some((item) =>
               item.itemId.startsWith("deploy-resolution-"),
