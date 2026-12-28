@@ -2,6 +2,7 @@ import { retainedAssetsDir } from "./http/retainedAssets.ts";
 import { WebPush } from "./notifications/WebPush.ts";
 import { AgentModeAutoAnswers } from "./agentMode/AgentModeAnswerReactor.ts";
 import { FollowUpSuggestions } from "./composer/FollowUpSuggestions.ts";
+import { GlobalStandingRules } from "./provider/globalStandingRules.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -468,6 +469,7 @@ const buildAppUnderTest = (options?: {
     projectFolderUsage?: Partial<ProjectFolderUsage.ProjectFolderUsage["Service"]>;
     projectFolderRemoval?: Partial<ProjectFolderRemoval.ProjectFolderRemoval["Service"]>;
     databaseStorage?: Partial<DatabaseCompaction.DatabaseStorage["Service"]>;
+    globalStandingRules?: GlobalStandingRules["Service"];
   };
 }) =>
   Effect.gen(function* () {
@@ -1011,6 +1013,11 @@ const buildAppUnderTest = (options?: {
           Layer.mock(DatabaseCompaction.DatabaseStorage)({
             ...options?.layers?.databaseStorage,
           }),
+        ),
+        Layer.provide(
+          options?.layers?.globalStandingRules
+            ? Layer.succeed(GlobalStandingRules, options.layers.globalStandingRules)
+            : Layer.empty,
         ),
         Layer.provide(
           Layer.mock(BrowserTraceCollector.BrowserTraceCollector)({
@@ -3152,6 +3159,111 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         const kept = yield* settings.getSettings;
         assert.equal(kept.backupWorktreesDir, folder);
         assert.isFalse(kept.backupWorktreesEnabled);
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect(
+    "inspects and imports native global standing rules read-only over WS RPC and restricts non-terminal viewers",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const homeDir = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "ws-global-standing-rules-" }),
+        );
+        yield* fs.makeDirectory(path.join(homeDir, ".codex"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(homeDir, ".codex", "AGENTS.md"),
+          "Use targeted verification.",
+        );
+        const settings = yield* ServerSettings.ServerSettingsService.pipe(
+          Effect.provide(ServerSettings.layerTest()),
+        );
+        const rulesService = yield* GlobalStandingRules.pipe(
+          Effect.provide(GlobalStandingRules.layer({ homeDir })),
+        );
+        yield* buildAppUnderTest({
+          layers: { serverSettings: settings, globalStandingRules: rulesService },
+        });
+        const ownerUrl = yield* getWsServerUrl("/ws");
+
+        const status = yield* Effect.scoped(
+          withWsRpcClient(ownerUrl, (client) =>
+            client[WS_METHODS.serverGetGlobalStandingRulesStatus]({}),
+          ),
+        );
+        assert.equal(status.state, "ready");
+        if (status.state === "ready") {
+          assert.equal(status.hasDrift, true);
+          assert.equal(status.activeFallbackSource, "codex");
+          assert.equal(status.files.find((f) => f.source === "codex")?.state, "present");
+          assert.equal(status.files.find((f) => f.source === "antigravity")?.state, "missing");
+        }
+
+        const imported = yield* Effect.scoped(
+          withWsRpcClient(ownerUrl, (client) =>
+            client[WS_METHODS.serverImportGlobalStandingRules]({ source: "codex" }),
+          ),
+        );
+        assert.equal(imported.source, "codex");
+        assert.equal(imported.content, "Use targeted verification.");
+        assert.equal(imported.truncated, false);
+
+        const saved = yield* Effect.scoped(
+          withWsRpcClient(ownerUrl, (client) =>
+            client[WS_METHODS.serverUpdateSettings]({
+              patch: { globalStandingRules: imported.content },
+            }),
+          ),
+        );
+        assert.equal(saved.globalStandingRules, "Use targeted verification.");
+
+        // Restricted viewer without terminal:operate gets noAccess, redacted settings, and auth error on import/edit.
+        const { body: tokenBody } = yield* exchangeAccessToken(defaultDesktopBootstrapToken, {
+          scope: "orchestration:read orchestration:operate",
+        });
+        const makeViewerUrl = Effect.gen(function* () {
+          const response = yield* HttpClient.post("/api/auth/websocket-ticket", {
+            headers: { authorization: `Bearer ${tokenBody.access_token ?? ""}` },
+          });
+          const { ticket } = (yield* response.json) as { readonly ticket: string };
+          const url = yield* getWsServerUrl("/ws", { authenticated: false });
+          return `${url}?wsTicket=${encodeURIComponent(ticket)}`;
+        });
+
+        const viewerStatus = yield* Effect.scoped(
+          withWsRpcClient(yield* makeViewerUrl, (client) =>
+            client[WS_METHODS.serverGetGlobalStandingRulesStatus]({}),
+          ),
+        );
+        assert.deepEqual(viewerStatus, { state: "noAccess" });
+
+        const viewerSettings = yield* Effect.scoped(
+          withWsRpcClient(yield* makeViewerUrl, (client) =>
+            client[WS_METHODS.serverGetSettings]({}),
+          ),
+        );
+        assert.equal(viewerSettings.globalStandingRules, "");
+
+        const importDenied = yield* Effect.scoped(
+          withWsRpcClient(yield* makeViewerUrl, (client) =>
+            client[WS_METHODS.serverImportGlobalStandingRules]({ source: "codex" }),
+          ),
+        ).pipe(Effect.flip);
+        assert.equal(importDenied._tag, "EnvironmentAuthorizationError");
+
+        const saveDenied = yield* Effect.scoped(
+          withWsRpcClient(yield* makeViewerUrl, (client) =>
+            client[WS_METHODS.serverUpdateSettings]({
+              patch: { globalStandingRules: "Injected by viewer" },
+            }),
+          ),
+        ).pipe(Effect.flip);
+        assert.equal(saveDenied._tag, "EnvironmentAuthorizationError");
+        assert.equal(
+          (yield* settings.getSettings).globalStandingRules,
+          "Use targeted verification.",
+        );
       }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 

@@ -112,6 +112,9 @@ const vibeGeometryTestProject = {
     "import.meta.env.VITE_CAPTURE_INLINE_MENTION_SHOTS": JSON.stringify(
       process.env.VITE_CAPTURE_INLINE_MENTION_SHOTS ?? "",
     ),
+    "import.meta.env.VITE_GLOBAL_RULES_SHOTS": JSON.stringify(
+      process.env.VITE_GLOBAL_RULES_SHOTS ?? "",
+    ),
   },
   extends: true,
   // Setting `allow` replaces Vite's default, the repo root, so it is listed again here.
@@ -135,6 +138,7 @@ const vibeGeometryTestProject = {
       "src/components/settings/settingsGeometry.browser.tsx",
       "src/components/settings/ResourceTelemetryLabels.browser.tsx",
       "src/components/settings/panels/BackgroundTurnLimitRows.browser.tsx",
+      "src/components/settings/panels/GlobalStandingRulesSection.browser.tsx",
       "src/components/settings/SharedUsageSectionGeometry.browser.tsx",
       "src/components/chat/ChatOverviewImages.browser.tsx",
       "src/components/sidebar/v2/SidebarV2RowGeometry.browser.tsx",

@@ -183,6 +183,25 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     { title: "Project Grouping", keywords: ["sidebar", "repositories", "environments", "combine"] },
     { title: "Add project starts in", keywords: ["folder", "browser", "directory", "home"] },
   ]),
+  ...entries("/settings/providers", "Providers", "Global standing rules", [
+    {
+      title: "Global standing rules",
+      keywords: [
+        "standing rules",
+        "global rules",
+        "instructions",
+        "system prompt",
+        "claude.md",
+        "agents.md",
+        "gemini.md",
+        "antigravity",
+        "codex",
+        "claude",
+        "parity",
+        "import",
+      ],
+    },
+  ]),
   ...entries("/settings/providers", "Providers", "Models", [
     { title: "Utility AI model", keywords: ["titles", "task drafting", "plan", "text generation"] },
     {

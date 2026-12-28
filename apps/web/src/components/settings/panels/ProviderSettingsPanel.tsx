@@ -98,6 +98,7 @@ import {
   PROVIDER_HEALTH_INTERVAL_STEP_SECONDS,
 } from "./backgroundActivitySettings";
 import { GeneralSettingsSections } from "./GeneralSettingsPanel";
+import { GlobalStandingRulesSection } from "./GlobalStandingRulesSection";
 
 function withoutProviderInstanceKey<V>(
   record: Readonly<Record<ProviderInstanceId, V>> | undefined,
@@ -990,6 +991,7 @@ export function ProviderSettingsPanel() {
       {isAddInstanceDialogOpen ? (
         <AddProviderInstanceDialog open onOpenChange={setIsAddInstanceDialogOpen} />
       ) : null}
+      <GlobalStandingRulesSection />
       <GeneralSettingsSections view="models" />
       <ThreadProviderAssignments />
     </SettingsPageContainer>

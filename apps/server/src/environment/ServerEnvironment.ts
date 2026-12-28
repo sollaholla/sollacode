@@ -151,6 +151,7 @@ export const make = Effect.gen(function* () {
       databaseCompaction: true,
       chatHistoryCleanup: true,
       backupWorktreesControls: true,
+      globalStandingRules: true,
       remoteControlMediaChannel: true,
       remotePreviewFrames: true,
       remotePreviewMediaChannel: true,

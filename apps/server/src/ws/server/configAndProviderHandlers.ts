@@ -7,6 +7,7 @@ import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import {
   AuthTerminalOperateScope,
+  GlobalStandingRulesError,
   ProviderAccountSwitchError,
   WS_METHODS,
   type ServerConfigStreamProviderStatusesEvent,
@@ -29,6 +30,7 @@ import * as Keybindings from "../../keybindings.ts";
 import { listAllCatalogMcpTools } from "../../mcp/McpToolCatalog.ts";
 import * as ExternalLauncher from "../../process/externalLauncher.ts";
 import { CodexResetFeedWatcher } from "../../provider/CodexResetFeedWatcher.ts";
+import { GlobalStandingRules } from "../../provider/globalStandingRules.ts";
 import { ProviderNewModelWatcher } from "../../provider/ProviderNewModelWatcher.ts";
 import * as ProviderRegistry from "../../provider/Services/ProviderRegistry.ts";
 import type * as ProviderAccountSwitch from "../../provider/providerAccountSwitch.ts";
@@ -68,6 +70,8 @@ type ConfigAndProviderServerHandlers = Pick<
   | typeof WS_METHODS.serverGetSettings
   | typeof WS_METHODS.serverUpdateSettings
   | typeof WS_METHODS.serverGetBackupWorktreesStatus
+  | typeof WS_METHODS.serverGetGlobalStandingRulesStatus
+  | typeof WS_METHODS.serverImportGlobalStandingRules
   | typeof WS_METHODS.voiceTranscriptCorrect
   | typeof WS_METHODS.composerFollowUpSuggestion
   | typeof WS_METHODS.serverDiscoverSourceControl
@@ -88,6 +92,7 @@ export const makeConfigAndProviderServerHandlers = (
     const textGeneration = yield* TextGeneration.TextGeneration;
     const followUpSuggestions = yield* FollowUpSuggestions;
     const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+    const globalStandingRules = yield* Effect.serviceOption(GlobalStandingRules);
     const codexResetFeedWatcher = yield* Effect.serviceOption(CodexResetFeedWatcher);
     const providerNewModelWatcher = yield* Effect.serviceOption(ProviderNewModelWatcher);
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
@@ -397,6 +402,36 @@ export const makeConfigAndProviderServerHandlers = (
             if (!hasTerminalAccess) return { state: "noAccess" as const };
             const { backupWorktreesDir } = yield* serverSettings.getSettings;
             return yield* readBackupWorktreesStatus(backupWorktreesDir, backupFolderOptions);
+          }),
+          { "rpc.aggregate": "server" },
+        ),
+      [WS_METHODS.serverGetGlobalStandingRulesStatus]: (_input) =>
+        observeRpcEffect(
+          WS_METHODS.serverGetGlobalStandingRulesStatus,
+          Effect.gen(function* () {
+            if (!hasTerminalAccess) return { state: "noAccess" as const };
+            if (Option.isNone(globalStandingRules)) {
+              return {
+                state: "ready" as const,
+                files: [],
+                hasDrift: false,
+                activeFallbackSource: null,
+              };
+            }
+            return yield* globalStandingRules.value.inspectStatus;
+          }),
+          { "rpc.aggregate": "server" },
+        ),
+      [WS_METHODS.serverImportGlobalStandingRules]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.serverImportGlobalStandingRules,
+          Effect.gen(function* () {
+            if (Option.isNone(globalStandingRules)) {
+              return yield* new GlobalStandingRulesError({
+                detail: "Native global rule inspection is unavailable on this server.",
+              });
+            }
+            return yield* globalStandingRules.value.importFromSource(input.source);
           }),
           { "rpc.aggregate": "server" },
         ),

@@ -45,6 +45,7 @@ import {
   readPendingContextRecovery,
   readPersistedCwd,
   readPersistedModelSelection,
+  readSollaGlobalRulesHashForProvider,
   readSollaInstructionHashForProvider,
   readSollaKnownToolsForProvider,
   toValidationError,
@@ -464,6 +465,10 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         sourceBinding.value.runtimePayload,
         providerInstanceId,
       );
+      const inheritedGlobalRulesHash = readSollaGlobalRulesHashForProvider(
+        sourceBinding.value.runtimePayload,
+        providerInstanceId,
+      );
       const inheritedKnownTools = readSollaKnownToolsForProvider(
         sourceBinding.value.runtimePayload,
         providerInstanceId,
@@ -476,6 +481,13 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           ? {
               sollaInstructionHashesByProvider: {
                 [String(providerInstanceId)]: inheritedInstructionHash,
+              },
+            }
+          : {}),
+        ...(inheritedGlobalRulesHash !== undefined
+          ? {
+              sollaGlobalRulesHashesByProvider: {
+                [String(providerInstanceId)]: inheritedGlobalRulesHash,
               },
             }
           : {}),
@@ -505,6 +517,10 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       sourceBinding.value.runtimePayload,
       providerInstanceId,
     );
+    const inheritedGlobalRulesHash = readSollaGlobalRulesHashForProvider(
+      sourceBinding.value.runtimePayload,
+      providerInstanceId,
+    );
     const inheritedKnownTools = readSollaKnownToolsForProvider(
       sourceBinding.value.runtimePayload,
       providerInstanceId,
@@ -512,6 +528,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     if (
       inheritedIntroduced ||
       inheritedInstructionHash !== undefined ||
+      inheritedGlobalRulesHash !== undefined ||
       inheritedKnownTools !== undefined
     ) {
       yield* directory
@@ -528,6 +545,13 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
               ? {
                   sollaInstructionHashesByProvider: {
                     [String(providerInstanceId)]: inheritedInstructionHash,
+                  },
+                }
+              : {}),
+            ...(inheritedGlobalRulesHash !== undefined
+              ? {
+                  sollaGlobalRulesHashesByProvider: {
+                    [String(providerInstanceId)]: inheritedGlobalRulesHash,
                   },
                 }
               : {}),
