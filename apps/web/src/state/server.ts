@@ -1,5 +1,7 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  type CodexResetFeedStatus,
+  type CodexResetTweetAlert,
   type EditorId,
   type EnvironmentId,
   type ProviderNewModelsAlert,
@@ -96,16 +98,19 @@ interface PrimaryServerState {
   readonly config: ServerConfig | null;
   readonly latestEvent: ServerConfigStreamEvent | null;
   readonly providerNewModelAlerts: ReadonlyArray<ProviderNewModelsAlert>;
+  readonly codexResetTweetAlerts: ReadonlyArray<CodexResetTweetAlert>;
   readonly welcome: ServerLifecycleWelcomePayload | null;
 }
 
 const EMPTY_AVAILABLE_EDITORS: ReadonlyArray<EditorId> = [];
 const EMPTY_SERVER_PROVIDERS: ReadonlyArray<ServerProvider> = [];
 const EMPTY_PROVIDER_NEW_MODEL_ALERTS: ReadonlyArray<ProviderNewModelsAlert> = [];
+const EMPTY_CODEX_RESET_TWEET_ALERTS: ReadonlyArray<CodexResetTweetAlert> = [];
 const EMPTY_PRIMARY_SERVER_STATE: PrimaryServerState = {
   config: null,
   latestEvent: null,
   providerNewModelAlerts: EMPTY_PROVIDER_NEW_MODEL_ALERTS,
+  codexResetTweetAlerts: EMPTY_CODEX_RESET_TWEET_ALERTS,
   welcome: null,
 };
 
@@ -126,6 +131,8 @@ export const primaryServerStateAtom = Atom.make((get): PrimaryServerState => {
     latestEvent: configProjection?.latestEvent ?? null,
     providerNewModelAlerts:
       configProjection?.providerNewModelAlerts ?? EMPTY_PROVIDER_NEW_MODEL_ALERTS,
+    codexResetTweetAlerts:
+      configProjection?.codexResetTweetAlerts ?? EMPTY_CODEX_RESET_TWEET_ALERTS,
     welcome,
   };
 }).pipe(Atom.withLabel("web-primary-server-state"));
@@ -142,6 +149,14 @@ export const primaryProviderNewModelAlertsAtom = Atom.make(
   (get): ReadonlyArray<ProviderNewModelsAlert> =>
     get(primaryServerStateAtom).providerNewModelAlerts,
 ).pipe(Atom.withLabel("web-primary-provider-new-model-alerts"));
+
+export const primaryCodexResetTweetAlertsAtom = Atom.make(
+  (get): ReadonlyArray<CodexResetTweetAlert> => get(primaryServerStateAtom).codexResetTweetAlerts,
+).pipe(Atom.withLabel("web-primary-codex-reset-tweet-alerts"));
+
+export const primaryCodexResetFeedStatusAtom = Atom.make(
+  (get): CodexResetFeedStatus | null => get(primaryServerConfigAtom)?.codexResetFeedStatus ?? null,
+).pipe(Atom.withLabel("web-primary-codex-reset-feed-status"));
 
 export const primaryServerWelcomeAtom = Atom.make(
   (get): ServerLifecycleWelcomePayload | null => get(primaryServerStateAtom).welcome,

@@ -58,6 +58,7 @@ import {
   isProviderUninstallActive,
   isProviderUpdateActive,
 } from "../../ProviderUpdateLaunchNotification.logic";
+import { CodexResetFeedStatus } from "../CodexResetFeedStatus";
 import { ProviderInstanceCard } from "../ProviderInstanceCard";
 import { SettingsClaudeAccountsProvider } from "../ProviderSettingsSignIn";
 import { useProviderMaintenanceRequests } from "../useProviderMaintenanceRequests";
@@ -729,6 +730,15 @@ export function ProviderSettingsPanel() {
                             <ProviderApiKeyAccountsSettings
                               environmentId={primaryEnvironment.environmentId}
                               instanceId={row.instanceId}
+                            />
+                          ) : undefined
+                        }
+                        resetFeedStatus={
+                          row.driver === "codex" ? (
+                            <CodexResetFeedStatus
+                              providerEnabled={row.instance.enabled ?? true}
+                              config={row.instance.config}
+                              environmentId={primaryEnvironment?.environmentId ?? null}
                             />
                           ) : undefined
                         }

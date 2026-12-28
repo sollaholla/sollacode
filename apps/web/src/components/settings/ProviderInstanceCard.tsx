@@ -185,6 +185,8 @@ interface ProviderInstanceCardProps {
   /** Compact usage figure shown in the header row next to the Usage toggle. */
   readonly usageBadge?: ReactNode | undefined;
   readonly apiKeyAccounts?: ReactNode | undefined;
+  /** Codex-only reset announcement feed health status shown under provider fields. */
+  readonly resetFeedStatus?: ReactNode | undefined;
 }
 
 /**
@@ -240,6 +242,7 @@ export function ProviderInstanceCard({
   usage,
   usageBadge,
   apiKeyAccounts,
+  resetFeedStatus,
 }: ProviderInstanceCardProps) {
   const enabled = instance.enabled ?? true;
   // The server-reported status wins when present; otherwise fall back to
@@ -700,6 +703,8 @@ export function ProviderInstanceCard({
                 onChange={updateConfig}
               />
             ) : null}
+
+            {resetFeedStatus}
 
             {runtimeCapabilities ? (
               <div aria-label="Provider runtime capabilities">

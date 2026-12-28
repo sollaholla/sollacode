@@ -801,6 +801,20 @@ export class HostRepairStartError extends Schema.TaggedErrorClass<HostRepairStar
   }
 }
 
+export const CodexResetFeedStatusState = Schema.Literals(["disabled", "idle", "ok", "error"]);
+export type CodexResetFeedStatusState = typeof CodexResetFeedStatusState.Type;
+
+export const CodexResetFeedStatus = Schema.Struct({
+  state: CodexResetFeedStatusState,
+  handles: Schema.Array(TrimmedNonEmptyString),
+  lastCheckedAt: Schema.optionalKey(IsoDateTime),
+  lastSuccessAt: Schema.optionalKey(IsoDateTime),
+  lastSource: Schema.optionalKey(TrimmedNonEmptyString),
+  lastError: Schema.optionalKey(TrimmedNonEmptyString),
+  consecutiveFailures: NonNegativeInt,
+});
+export type CodexResetFeedStatus = typeof CodexResetFeedStatus.Type;
+
 export const SollaToolMentionEntry = Schema.Struct({
   category: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
@@ -848,6 +862,8 @@ export const ServerConfig = Schema.Struct({
   vibeContinueAnyway: Schema.optionalKey(Schema.Boolean),
   /** Whether thread subscriptions can emit an opt-in catch-up completion marker. */
   threadResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
+  /** Live health snapshot for the Codex-only X reset feed watcher. */
+  codexResetFeedStatus: Schema.optionalKey(CodexResetFeedStatus),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 
@@ -921,6 +937,12 @@ export const ServerConfigCodexResetTweetPayload = Schema.Struct({
   alert: CodexResetTweetAlert,
 });
 export type ServerConfigCodexResetTweetPayload = typeof ServerConfigCodexResetTweetPayload.Type;
+
+export const ServerConfigCodexResetFeedStatusPayload = Schema.Struct({
+  status: CodexResetFeedStatus,
+});
+export type ServerConfigCodexResetFeedStatusPayload =
+  typeof ServerConfigCodexResetFeedStatusPayload.Type;
 
 export const ProviderNewModelEntry = Schema.Struct({
   slug: TrimmedNonEmptyString,
@@ -1013,6 +1035,14 @@ export const ServerConfigStreamCodexResetTweetEvent = Schema.Struct({
 export type ServerConfigStreamCodexResetTweetEvent =
   typeof ServerConfigStreamCodexResetTweetEvent.Type;
 
+export const ServerConfigStreamCodexResetFeedStatusEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("codexResetFeedStatus"),
+  payload: ServerConfigCodexResetFeedStatusPayload,
+});
+export type ServerConfigStreamCodexResetFeedStatusEvent =
+  typeof ServerConfigStreamCodexResetFeedStatusEvent.Type;
+
 export const ServerConfigStreamProviderNewModelsEvent = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("providerNewModels"),
@@ -1029,6 +1059,7 @@ export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamSettingsUpdatedEvent,
   ServerConfigStreamEditorsUpdatedEvent,
   ServerConfigStreamCodexResetTweetEvent,
+  ServerConfigStreamCodexResetFeedStatusEvent,
   ServerConfigStreamProviderNewModelsEvent,
 ]);
 export type ServerConfigStreamEvent = typeof ServerConfigStreamEvent.Type;

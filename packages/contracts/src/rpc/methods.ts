@@ -194,6 +194,7 @@ export const WS_METHODS = {
   serverProbe: "server.probe",
   serverGetConfig: "server.getConfig",
   serverRefreshProviders: "server.refreshProviders",
+  serverCheckCodexResetFeed: "server.checkCodexResetFeed",
   serverConsumeProviderUsageReset: "server.consumeProviderUsageReset",
   serverStartProviderAccountSwitch: "server.startProviderAccountAuthentication",
   serverLegacyStartProviderAccountSwitch: "server.startProviderAccountSwitch",
