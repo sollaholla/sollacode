@@ -1,5 +1,8 @@
 import * as NodeCrypto from "node:crypto";
 import {
+  IsoDateTime,
+  isVibeReviewThreadId,
+  isVibeWorkerThreadId,
   NonNegativeInt,
   ThreadId,
   VIBE_MAX_HOST_RESOURCE_CAPACITY,
@@ -7,7 +10,7 @@ import {
   VibeInvalidRequestError,
   VibeNotFoundError,
   VibeResourceLeaseId,
-  type IsoDateTime,
+  VibeReviewId,
   type ProjectId,
   type VibeBoard,
   type VibeError,
@@ -50,6 +53,7 @@ import type {
   VibeItemRecord,
   VibeProcessSessionInfo,
   VibeResourceLeaseRow,
+  VibeReviewRecord,
   VibeStoreShape,
 } from "../persistence/Services/VibeStore.ts";
 import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
@@ -616,6 +620,7 @@ export function buildHostResourceView(input: {
           amount: NonNegativeInt.make(row.amount),
           unit: row.unit,
           ...placeInLine(row.itemId),
+          role: isVibeReviewThreadId(row.threadId) ? "reviewer" : "builder",
           requestedAt: row.requestedAt,
           grantedAt: null,
         });
@@ -633,6 +638,7 @@ export function buildHostResourceView(input: {
           amount: NonNegativeInt.make(row.amount),
           unit: row.unit,
           ...placeInLine(row.itemId),
+          role: isVibeReviewThreadId(row.threadId) ? "reviewer" : "builder",
           requestedAt: row.requestedAt,
           grantedAt: row.grantedAt,
         });
@@ -795,6 +801,222 @@ export type ReadLeaseTurn = (
   requestedAt: IsoDateTime,
 ) => Effect.Effect<"active" | "ended" | "unknown">;
 
+export const VIBE_REVIEW_RESOURCE_RESUME_MARKER = "[vibe-review-resource-resume]";
+
+/** Prepends a single-paragraph resume prompt for a Reviewer whose resource wait was cleared. */
+export function buildReviewResourceWaitClearedNote(
+  reason: string,
+  existingResumeNote: string | null | undefined,
+): string {
+  const body = `${VIBE_REVIEW_RESOURCE_RESUME_MARKER} ${reason}`;
+  const stripped = stripReviewResourceWaitResumeNote(existingResumeNote);
+  return stripped ? `${body}\n\n${stripped}` : body;
+}
+
+/** Extracts a pending Reviewer resource-wait resume prompt from `item.resumeNote`, if present. */
+export function extractReviewResourceWaitResumeNote(
+  resumeNote: string | null | undefined,
+): { readonly prompt: string; readonly remaining: string | null } | null {
+  if (!resumeNote) return null;
+  const trimmed = resumeNote.trimStart();
+  if (!trimmed.startsWith(VIBE_REVIEW_RESOURCE_RESUME_MARKER)) return null;
+  const split = trimmed.indexOf("\n\n");
+  const prompt = (split >= 0 ? trimmed.slice(0, split) : trimmed)
+    .slice(VIBE_REVIEW_RESOURCE_RESUME_MARKER.length)
+    .trim();
+  const rest = split >= 0 ? trimmed.slice(split + 2).trim() : "";
+  return prompt.length > 0 ? { prompt, remaining: rest.length > 0 ? rest : null } : null;
+}
+
+/** Removes any pending Reviewer resource-wait resume paragraph while preserving other notes. */
+export function stripReviewResourceWaitResumeNote(
+  resumeNote: string | null | undefined,
+): string | null {
+  const extracted = extractReviewResourceWaitResumeNote(resumeNote);
+  if (!extracted) return resumeNote?.trim() ? resumeNote.trim() : null;
+  return extracted.remaining;
+}
+
+function latestIso(
+  first: IsoDateTime,
+  ...rest: ReadonlyArray<IsoDateTime | string | null | undefined>
+): IsoDateTime {
+  let best: string = first;
+  for (const candidate of rest) {
+    if (candidate && candidate > best) best = candidate;
+  }
+  return best as IsoDateTime;
+}
+
+type ResolvedLeaseOwner =
+  | {
+      readonly role: "reviewer";
+      readonly threadId: ThreadId;
+      readonly promptDispatchedAt: string | null;
+      readonly review: VibeReviewRecord;
+    }
+  | {
+      readonly role: "builder";
+      readonly threadId: ThreadId;
+      readonly promptDispatchedAt: string | null;
+      readonly review: null;
+    };
+
+/** Resolves whether an item's live resource leases belong to an active open Reviewer or Builder. */
+const resolveItemLeaseOwner = (
+  store: VibeStoreShape,
+  item: VibeItemRecord,
+): Effect.Effect<ResolvedLeaseOwner, ProjectionRepositoryError> =>
+  Effect.gen(function* () {
+    if (item.activeReviewId !== null) {
+      const review = Option.getOrNull(
+        yield* store.getReview(VibeReviewId.make(item.activeReviewId)),
+      );
+      if (review !== null && review.status === "running" && review.completedAt === null) {
+        return {
+          role: "reviewer" as const,
+          threadId: review.reviewerThreadId,
+          promptDispatchedAt: review.promptDispatchedAt,
+          review,
+        };
+      }
+    }
+    return {
+      role: "builder" as const,
+      threadId: item.workerThreadId ?? pendingResourceWaitThreadId(item.itemId),
+      promptDispatchedAt: item.promptDispatchedAt,
+      review: null,
+    };
+  });
+
+type ResolvedLeaseCaller =
+  | {
+      readonly role: "builder";
+      readonly item: VibeItemRecord;
+      readonly review: null;
+      readonly threadId: ThreadId;
+    }
+  | {
+      readonly role: "reviewer";
+      readonly item: VibeItemRecord;
+      readonly review: VibeReviewRecord;
+      readonly threadId: ThreadId;
+    };
+
+/** Resolves and validates an active Builder or open assigned Reviewer calling `vibe_resource_lease`. */
+const resolveActiveLeaseCaller = (
+  store: VibeStoreShape,
+  threadId: ThreadId,
+  action: "request" | "release" | "status",
+): Effect.Effect<ResolvedLeaseCaller, VibeError | ProjectionRepositoryError> =>
+  Effect.gen(function* () {
+    if (isVibeWorkerThreadId(threadId)) {
+      const itemOption = yield* store.getItemByWorkerThread(threadId);
+      if (Option.isNone(itemOption)) {
+        return yield* new VibeInvalidRequestError({
+          detail: "This chat is not bound to an active Vibe worker item.",
+        });
+      }
+      const item = itemOption.value;
+      const owner = yield* resolveItemLeaseOwner(store, item);
+      if (action === "request") {
+        if (
+          item.status !== "working" &&
+          !(item.status === "waiting-resource" && owner.role === "builder")
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: `Cannot request a device resource lease while item is ${item.status}.`,
+          });
+        }
+      } else if (action === "release") {
+        if (
+          (item.status === "reviewing" || item.status === "waiting-resource") &&
+          owner.role === "reviewer"
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Cannot release a device resource lease while an active review owns this item.",
+          });
+        }
+      }
+      return { role: "builder" as const, item, review: null, threadId };
+    }
+    if (isVibeReviewThreadId(threadId)) {
+      const reviewOption = yield* store.getReviewByThread(threadId);
+      if (Option.isNone(reviewOption)) {
+        return yield* new VibeInvalidRequestError({
+          detail: "This chat is not bound to an active Vibe review.",
+        });
+      }
+      const review = reviewOption.value;
+      const itemOption = yield* store.getItem(review.itemId);
+      if (Option.isNone(itemOption)) {
+        return yield* new VibeInvalidRequestError({
+          detail: "This chat is not bound to an active Vibe review.",
+        });
+      }
+      const item = itemOption.value;
+      const isOpenActiveReview =
+        review.status === "running" &&
+        review.completedAt === null &&
+        review.grades.length === 0 &&
+        item.activeReviewId === review.reviewId &&
+        (item.status === "reviewing" || item.status === "waiting-resource");
+      if (!isOpenActiveReview) {
+        return yield* new VibeInvalidRequestError({
+          detail:
+            "Only the active open Vibe Reviewer assigned to this item can manage its device resource leases.",
+        });
+      }
+      return { role: "reviewer" as const, item, review, threadId };
+    }
+    return yield* new VibeInvalidRequestError({
+      detail: "This chat is not bound to an active Vibe worker or reviewer item.",
+    });
+  });
+
+/** Returns a waiting-resource Reviewer cleanly back to `reviewing` without discarding the review. */
+const resumeClearedReviewerWaitTx = (input: {
+  readonly store: VibeStoreShape;
+  readonly item: VibeItemRecord;
+  readonly review: VibeReviewRecord;
+  readonly now: IsoDateTime;
+  readonly reason: string;
+  readonly systemNote: string;
+  readonly addSystemNote: (
+    item: VibeItemRecord,
+    text: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly readLeaseTurn?: ReadLeaseTurn;
+}): Effect.Effect<VibeItemRecord, ProjectionRepositoryError> =>
+  Effect.gen(function* () {
+    let needsResumePrompt = false;
+    if (input.review.promptDispatchedAt !== null) {
+      const turnState = input.readLeaseTurn
+        ? yield* input.readLeaseTurn(
+            input.review.reviewerThreadId,
+            IsoDateTime.make(input.review.promptDispatchedAt),
+          )
+        : ("unknown" as const);
+      needsResumePrompt = turnState !== "active";
+    }
+    const resumed: VibeItemRecord = {
+      ...input.item,
+      status: "reviewing",
+      attention: null,
+      ...(needsResumePrompt
+        ? {
+            resumeNote: buildReviewResourceWaitClearedNote(input.reason, input.item.resumeNote),
+          }
+        : {}),
+      workerActivityState: "running",
+      lastWorkerActivityAt: input.now,
+      updatedAt: input.now,
+    };
+    yield* input.store.saveItem(resumed);
+    yield* input.addSystemNote(resumed, input.systemNote);
+    return resumed;
+  });
+
 /**
  * Leases Solla took for work it runs itself, such as the typecheck at hand-in.
  * Reconciling keeps them whatever the item's chat does, until Solla lets go.
@@ -869,6 +1091,18 @@ export const reconcileHostResourceLeasesTx = (input: {
         itemCache.set(itemId, found);
         return found;
       });
+    const reviewCache = new Map<VibeReviewId, VibeReviewRecord | null>();
+    const loadReview = (reviewId: VibeReviewId) =>
+      Effect.gen(function* () {
+        if (reviewCache.has(reviewId)) return reviewCache.get(reviewId) ?? null;
+        const found = Option.getOrNull(yield* store.getReview(reviewId));
+        reviewCache.set(reviewId, found);
+        return found;
+      });
+    const loadActiveReview = (item: VibeItemRecord | null) =>
+      item !== null && item.activeReviewId !== null
+        ? loadReview(VibeReviewId.make(item.activeReviewId))
+        : Effect.succeed<VibeReviewRecord | null>(null);
 
     const pendingInterruptsCache = new Map<ProjectId, boolean>();
     const blockerCache = new Map<ProjectId, VibeItemId | null>();
@@ -907,28 +1141,52 @@ export const reconcileHostResourceLeasesTx = (input: {
         continue;
       }
       const item = yield* loadItem(lease.itemId);
-      const builderStillActive = () =>
+      const activeReview = yield* loadActiveReview(item);
+      const isOpenReview =
+        activeReview !== null &&
+        activeReview.status === "running" &&
+        activeReview.completedAt === null;
+      const isActiveReviewerLease =
+        item !== null && isOpenReview && activeReview.reviewerThreadId === lease.threadId;
+      const isActiveBuilderLease =
+        item !== null &&
+        (item.workerThreadId === lease.threadId ||
+          lease.threadId === pendingResourceWaitThreadId(item.itemId));
+      const ownerPromptDispatchedAt = isActiveReviewerLease
+        ? activeReview.promptDispatchedAt
+        : (item?.promptDispatchedAt ?? null);
+      const leaseTurnSince = latestIso(lease.requestedAt, lease.grantedAt, ownerPromptDispatchedAt);
+      const holderStillActive = () =>
         item &&
         lease.state === "held" &&
-        item.workerThreadId === lease.threadId &&
-        (item.status === "working" ||
+        (((item.status === "working" ||
           (item.status === "needs-you" && item.attention?.kind === "turn-failed")) &&
+          item.workerThreadId === lease.threadId) ||
+          ((item.status === "reviewing" ||
+            (item.status === "needs-you" && item.attention?.kind === "turn-failed")) &&
+            activeReview !== null &&
+            activeReview.reviewerThreadId === lease.threadId)) &&
         readLeaseTurn
-          ? readLeaseTurn(lease.threadId, lease.requestedAt).pipe(
+          ? readLeaseTurn(lease.threadId, leaseTurnSince).pipe(
               Effect.map((state) => state !== "ended"),
             )
           : Effect.succeed(false);
+      const waitingMatchesOwner = isOpenReview ? isActiveReviewerLease : isActiveBuilderLease;
       const itemStillValid =
         item !== null &&
         ((lease.state === "held" &&
-          (item.status === "working" ||
-            (item.status === "reviewing" && lease.origin === "reserved"))) ||
-          (lease.state === "waiting" && item.status === "waiting-resource") ||
+          ((item.status === "working" && isActiveBuilderLease) ||
+            (item.status === "reviewing" && isActiveReviewerLease))) ||
+          (lease.state === "waiting" &&
+            item.status === "waiting-resource" &&
+            waitingMatchesOwner) ||
           (lease.state === "granted" &&
-            (item.status === "waiting-resource" || item.status === "working")));
+            ((item.status === "waiting-resource" && waitingMatchesOwner) ||
+              (item.status === "working" && isActiveBuilderLease) ||
+              (item.status === "reviewing" && isActiveReviewerLease))));
 
       if (!itemStillValid) {
-        if (yield* builderStillActive()) {
+        if (yield* holderStillActive()) {
           surviving.push(lease);
           continue;
         }
@@ -1038,7 +1296,7 @@ export const reconcileHostResourceLeasesTx = (input: {
               processObserved: false,
               grantedAt: lease.grantedAt,
             });
-          } else if (lease.origin === "reserved" && (yield* builderStillActive())) {
+          } else if (lease.origin === "reserved" && (yield* holderStillActive())) {
             surviving.push(lease);
             continue;
           } else {
@@ -1050,7 +1308,7 @@ export const reconcileHostResourceLeasesTx = (input: {
             markDeviceAffected(lease.projectId);
             continue;
           }
-        } else if (item.promptDispatchedAt !== null) {
+        } else if (ownerPromptDispatchedAt !== null) {
           const discovered = Option.getOrNull(
             yield* store.findActiveProcessSession(lease.threadId, lease.itemId),
           );
@@ -1069,12 +1327,12 @@ export const reconcileHostResourceLeasesTx = (input: {
           } else if (
             lease.origin === "on-demand" &&
             readLeaseTurn !== undefined &&
-            (yield* readLeaseTurn(lease.threadId, lease.requestedAt)) === "ended"
+            (yield* readLeaseTurn(lease.threadId, leaseTurnSince)) === "ended"
           ) {
             yield* store.deleteResourceLease(lease.leaseId);
             yield* addSystemNote(
               item,
-              `Released on-demand device resource lease "${lease.resourceName}" after the worker turn finished with no active job.`,
+              `Released on-demand device resource lease "${lease.resourceName}" after the ${isActiveReviewerLease ? "reviewer" : "worker"} turn finished with no active job.`,
             );
             markDeviceAffected(lease.projectId);
             continue;
@@ -1111,7 +1369,7 @@ export const reconcileHostResourceLeasesTx = (input: {
               processObserved: false,
               grantedAt: lease.grantedAt,
             });
-          } else if (dead && lease.origin === "reserved" && (yield* builderStillActive())) {
+          } else if (dead && lease.origin === "reserved" && (yield* holderStillActive())) {
             // Keep the old token until a replacement is known, so a later
             // confirmed end can still release it without an idle timer.
             surviving.push(lease);
@@ -1131,28 +1389,50 @@ export const reconcileHostResourceLeasesTx = (input: {
       surviving.push({ ...lease, processToken, processObserved, holderEpoch });
     }
 
-    // If a waiting-resource item lost all of its reserved leases, return it to the front of the queue.
+    // If a waiting-resource item lost all of its reserved leases, return a Builder wait to the
+    // front of the queue or return an active Reviewer wait cleanly to reviewing.
     let promotedAny = false;
     for (const itemId of itemsWithDroppedReservedWaits) {
       const item = yield* loadItem(itemId);
       if (!item || item.status !== "waiting-resource") continue;
       const remaining = surviving.some((row) => row.itemId === itemId);
       if (remaining) continue;
-      const bounds = yield* store.queuePositionBounds(item.projectId);
-      const frontPosition = bounds.min === null ? 1 : bounds.min - 1;
-      const requeued: VibeItemRecord = {
-        ...item,
-        status: "queued",
-        position: frontPosition,
-        attention: null,
-        updatedAt: now,
-      };
-      yield* store.saveItem(requeued);
-      itemCache.set(itemId, requeued);
-      yield* addSystemNote(
-        requeued,
-        "Cleared device resource wait because saved reservations were turned off. Returning to the queue.",
-      );
+      const activeReview = yield* loadActiveReview(item);
+      if (
+        activeReview !== null &&
+        activeReview.status === "running" &&
+        activeReview.completedAt === null
+      ) {
+        const resumed = yield* resumeClearedReviewerWaitTx({
+          store,
+          item,
+          review: activeReview,
+          now,
+          reason:
+            "Saved device resource reservations were turned off while waiting. Continue your review and submit your grades with `vibe_submit_review` when ready.",
+          systemNote:
+            "Cleared device resource wait because saved reservations were turned off. Resuming review.",
+          addSystemNote,
+          ...(readLeaseTurn ? { readLeaseTurn } : {}),
+        });
+        itemCache.set(itemId, resumed);
+      } else {
+        const bounds = yield* store.queuePositionBounds(item.projectId);
+        const frontPosition = bounds.min === null ? 1 : bounds.min - 1;
+        const requeued: VibeItemRecord = {
+          ...item,
+          status: "queued",
+          position: frontPosition,
+          attention: null,
+          updatedAt: now,
+        };
+        yield* store.saveItem(requeued);
+        itemCache.set(itemId, requeued);
+        yield* addSystemNote(
+          requeued,
+          "Cleared device resource wait because saved reservations were turned off. Returning to the queue.",
+        );
+      }
       markDeviceAffected(item.projectId);
       promotedAny = true;
     }
@@ -1457,11 +1737,17 @@ export const applyDeviceResourceChangeTx = (input: {
         "waiting-resource",
       ]);
       for (const item of items) {
+        const owner = yield* resolveItemLeaseOwner(store, item);
         const waiting = item.status === "waiting-resource";
         const rows = leasesByItem.get(item.itemId) ?? [];
-        const missing = splitSavedEstimates(item.requiredResources ?? [], recounted).enabled.filter(
-          (entry) => !rows.some((row) => row.resourceKey === vibeHostResourceKey(entry.resource)),
-        );
+        const skipFastReviewAutoReserve =
+          owner.role === "reviewer" && owner.review.fastMode === true;
+        const missing = skipFastReviewAutoReserve
+          ? []
+          : splitSavedEstimates(item.requiredResources ?? [], recounted).enabled.filter(
+              (entry) =>
+                !rows.some((row) => row.resourceKey === vibeHostResourceKey(entry.resource)),
+            );
         if (
           waiting &&
           (missing.length > 0 ||
@@ -1492,7 +1778,7 @@ export const applyDeviceResourceChangeTx = (input: {
             resourceName: estimate.resource,
             projectId: item.projectId,
             itemId: item.itemId,
-            threadId: item.workerThreadId ?? pendingResourceWaitThreadId(item.itemId),
+            threadId: owner.threadId,
             state: waiting ? "waiting" : "held",
             origin: "reserved",
             amount: estimate.amount,
@@ -1617,6 +1903,7 @@ export const acquireItemRequiredResourcesTx = (input: {
         if (existing) {
           yield* store.updateResourceLease({
             leaseId: existing.leaseId,
+            threadId,
             state: "held",
             origin: "reserved",
             amount: estimate.amount,
@@ -1688,7 +1975,9 @@ export const acquireItemRequiredResourcesTx = (input: {
     const labels = resolved.map((entry) => formatVibeResourceEstimate(entry)).join(", ");
     yield* addSystemNote(
       waitingItem,
-      `Waiting for device resource(s): ${labels}. Worker slot stays free for routine work.`,
+      isVibeReviewThreadId(threadId)
+        ? `Waiting for device resource(s) before review: ${labels}. Concurrency slot stays free for routine work.`
+        : `Waiting for device resource(s): ${labels}. Worker slot stays free for routine work.`,
     );
     markAll();
     return { status: "waiting", resources: resolved, changedProjects };
@@ -1752,6 +2041,7 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
     let mutated = false;
     let wake = false;
     let nextItem = item;
+    const owner = yield* resolveItemLeaseOwner(store, item);
 
     if (isActiveExecution) {
       const existingByKey = new Map(itemLeases.map((lease) => [lease.resourceKey, lease]));
@@ -1780,10 +2070,12 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
           const needsUpdate =
             lease.origin !== "reserved" ||
             lease.amount !== nextEstimate.amount ||
-            lease.unit !== nextEstimate.unit;
+            lease.unit !== nextEstimate.unit ||
+            lease.threadId !== owner.threadId;
           if (needsUpdate) {
             yield* store.updateResourceLease({
               leaseId: lease.leaseId,
+              threadId: owner.threadId,
               state: lease.state,
               origin: "reserved",
               amount: nextEstimate.amount,
@@ -1801,7 +2093,6 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
 
       // Add newly estimated resources to already-running work so live increases show over-budget
       // excess immediately and block conflicting starts until capacity returns.
-      const activeThreadId = item.workerThreadId ?? pendingResourceWaitThreadId(item.itemId);
       for (const estimate of enabled) {
         const key = vibeHostResourceKey(estimate.resource);
         if (existingByKey.has(key)) continue;
@@ -1811,7 +2102,7 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
           resourceName: estimate.resource,
           projectId: item.projectId,
           itemId: item.itemId,
-          threadId: activeThreadId,
+          threadId: owner.threadId,
           state: "held",
           origin: "reserved",
           amount: estimate.amount,
@@ -1899,7 +2190,6 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
         }
       }
       if (addedEstimates.length > 0) {
-        const threadId = item.workerThreadId ?? pendingResourceWaitThreadId(item.itemId);
         for (const estimate of addedEstimates) {
           yield* store.insertResourceLease({
             leaseId: VibeResourceLeaseId.make(NodeCrypto.randomUUID()),
@@ -1907,7 +2197,7 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
             resourceName: estimate.resource,
             projectId: item.projectId,
             itemId: item.itemId,
-            threadId,
+            threadId: owner.threadId,
             state: "waiting",
             origin: "reserved",
             amount: estimate.amount,
@@ -1924,20 +2214,35 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
 
       const remaining = yield* store.listItemResourceLeases(item.itemId);
       if (remaining.length === 0) {
-        const bounds = yield* store.queuePositionBounds(item.projectId);
-        const frontPosition = bounds.min === null ? 1 : bounds.min - 1;
-        nextItem = {
-          ...item,
-          status: "queued",
-          position: frontPosition,
-          attention: null,
-          updatedAt: now,
-        };
-        yield* store.saveItem(nextItem);
-        yield* addSystemNote(
-          nextItem,
-          "Cleared device resource wait because saved reservations were turned off. Returning to the queue.",
-        );
+        if (owner.role === "reviewer") {
+          nextItem = yield* resumeClearedReviewerWaitTx({
+            store,
+            item,
+            review: owner.review,
+            now,
+            reason:
+              "Saved device resource reservations were turned off while waiting. Continue your review and submit your grades with `vibe_submit_review` when ready.",
+            systemNote:
+              "Cleared device resource wait because saved reservations were turned off. Resuming review.",
+            addSystemNote,
+            ...(readLeaseTurn ? { readLeaseTurn } : {}),
+          });
+        } else {
+          const bounds = yield* store.queuePositionBounds(item.projectId);
+          const frontPosition = bounds.min === null ? 1 : bounds.min - 1;
+          nextItem = {
+            ...item,
+            status: "queued",
+            position: frontPosition,
+            attention: null,
+            updatedAt: now,
+          };
+          yield* store.saveItem(nextItem);
+          yield* addSystemNote(
+            nextItem,
+            "Cleared device resource wait because saved reservations were turned off. Returning to the queue.",
+          );
+        }
         mutated = true;
         wake = true;
       } else if (droppedNames.length > 0) {
@@ -2021,18 +2326,9 @@ export const requestHostResourceLeaseTx = (input: {
 > =>
   Effect.gen(function* () {
     const { store, threadId, now, addSystemNote, readLeaseTurn } = input;
-    const itemOption = yield* store.getItemByWorkerThread(threadId);
-    if (Option.isNone(itemOption)) {
-      return yield* new VibeInvalidRequestError({
-        detail: "This chat is not bound to an active Vibe worker item.",
-      });
-    }
-    const item = itemOption.value;
-    if (item.status !== "working" && item.status !== "waiting-resource") {
-      return yield* new VibeInvalidRequestError({
-        detail: `Cannot request a device resource lease while item is ${item.status}.`,
-      });
-    }
+    const caller = yield* resolveActiveLeaseCaller(store, threadId, "request");
+    const item = caller.item;
+    const isActiveExecution = item.status === "working" || item.status === "reviewing";
     const boards = yield* store.listBoards();
     const deviceResources = yield* loadEffectiveDeviceResources(store, boards);
     const enabledResource = findConfiguredDeviceResource(deviceResources, input.resource);
@@ -2147,11 +2443,15 @@ export const requestHostResourceLeaseTx = (input: {
       if (existing.state === "held") {
         // The chat asked for it by name, so it is the chat's to release now.
         serverHeldLeases.delete(existing.leaseId);
-        if (input.amount !== undefined && existing.amount !== requestedAmount) {
+        if (
+          (input.amount !== undefined && existing.amount !== requestedAmount) ||
+          existing.threadId !== threadId
+        ) {
           yield* store.updateResourceLease({
             leaseId: existing.leaseId,
+            threadId,
             state: "held",
-            amount: requestedAmount,
+            amount: input.amount !== undefined ? requestedAmount : existing.amount,
             unit: expectedUnit,
             processToken: existing.processToken,
             holderEpoch: existing.holderEpoch,
@@ -2182,7 +2482,7 @@ export const requestHostResourceLeaseTx = (input: {
         };
       }
       if (existing.state === "granted") {
-        if (item.status === "working") {
+        if (isActiveExecution) {
           const session = Option.getOrNull(
             yield* store.findActiveProcessSession(threadId, item.itemId),
           );
@@ -2190,6 +2490,7 @@ export const requestHostResourceLeaseTx = (input: {
             session !== null && session.epoch === store.runtimeEpoch ? session.token : null;
           yield* store.updateResourceLease({
             leaseId: existing.leaseId,
+            threadId,
             state: "held",
             amount: input.amount !== undefined ? requestedAmount : existing.amount,
             unit: expectedUnit,
@@ -2256,7 +2557,7 @@ export const requestHostResourceLeaseTx = (input: {
       );
 
     if (
-      item.status === "working" &&
+      isActiveExecution &&
       (off ||
         (!kept &&
           !pool?.queue.length &&
@@ -2404,13 +2705,8 @@ export const releaseHostResourceLeaseTx = (input: {
 > =>
   Effect.gen(function* () {
     const { store, threadId, now, addSystemNote, readLeaseTurn } = input;
-    const itemOption = yield* store.getItemByWorkerThread(threadId);
-    if (Option.isNone(itemOption)) {
-      return yield* new VibeInvalidRequestError({
-        detail: "This chat is not bound to an active Vibe worker item.",
-      });
-    }
-    const item = itemOption.value;
+    const caller = yield* resolveActiveLeaseCaller(store, threadId, "release");
+    const item = caller.item;
     const boards = yield* store.listBoards();
     const deviceResources = yield* loadEffectiveDeviceResources(store, boards);
     let targetKey: string | undefined;
@@ -2437,15 +2733,29 @@ export const releaseHostResourceLeaseTx = (input: {
       if (item.status === "waiting-resource") {
         const remaining = yield* store.listItemResourceLeases(item.itemId);
         if (remaining.length === 0) {
-          const bounds = yield* store.queuePositionBounds(item.projectId);
-          const frontPosition = bounds.min === null ? 1 : bounds.min - 1;
-          yield* store.saveItem({
-            ...item,
-            status: "queued",
-            position: frontPosition,
-            attention: null,
-            updatedAt: now,
-          });
+          if (caller.role === "reviewer") {
+            yield* resumeClearedReviewerWaitTx({
+              store,
+              item,
+              review: caller.review,
+              now,
+              reason:
+                "You released your pending device resource wait. Continue your review and submit your grades with `vibe_submit_review` when ready.",
+              systemNote: "Released pending device resource wait. Resuming review.",
+              addSystemNote,
+              ...(readLeaseTurn ? { readLeaseTurn } : {}),
+            });
+          } else {
+            const bounds = yield* store.queuePositionBounds(item.projectId);
+            const frontPosition = bounds.min === null ? 1 : bounds.min - 1;
+            yield* store.saveItem({
+              ...item,
+              status: "queued",
+              position: frontPosition,
+              attention: null,
+              updatedAt: now,
+            });
+          }
         }
       }
     }
@@ -2517,6 +2827,7 @@ export const revokeHostResourceLeaseTx = (input: {
     const itemOption = yield* store.getItem(lease.itemId);
     if (Option.isSome(itemOption)) {
       const item = itemOption.value;
+      const owner = yield* resolveItemLeaseOwner(store, item);
       if (item.status === "working") {
         const existingSession =
           lease.processToken !== null
@@ -2566,35 +2877,144 @@ export const revokeHostResourceLeaseTx = (input: {
           paused,
           `Owner revoked device resource lease "${lease.resourceName}" and paused the holder.`,
         );
-      } else if (item.status === "waiting-resource") {
-        yield* store.deleteItemResourceLeases(item.itemId);
+      } else if (item.status === "reviewing") {
+        const existingSession =
+          lease.processToken !== null
+            ? Option.getOrNull(yield* store.getProcessSessionByToken(lease.processToken))
+            : Option.getOrNull(yield* store.findActiveProcessSession(lease.threadId, item.itemId));
+        const hasUnsettledProcess =
+          store.processes !== undefined && existingSession !== null && !existingSession.settled;
+        if (hasUnsettledProcess) {
+          const heldLeases = (yield* store.listItemResourceLeases(item.itemId)).filter(
+            (entry) => entry.state === "held" && entry.threadId === lease.threadId,
+          );
+          for (const heldLease of heldLeases) {
+            if (heldLease.processToken !== null) continue;
+            yield* store.updateResourceLease({
+              leaseId: heldLease.leaseId,
+              state: "held",
+              processToken: existingSession.token,
+              holderEpoch: heldLease.holderEpoch ?? store.runtimeEpoch,
+              processObserved: heldLease.processObserved,
+              grantedAt: heldLease.grantedAt ?? now,
+            });
+          }
+        }
+        const review = owner.review;
+        const canResumeReview =
+          review !== null &&
+          review.grades.length === 0 &&
+          item.submittedAt !== null &&
+          item.briefChangedAt == null;
+        if (review !== null) {
+          yield* store.saveReview({
+            ...review,
+            status: "invalid",
+            summary:
+              review.summary ??
+              (review.grades.length === 0
+                ? `Device resource lease "${lease.resourceName}" was revoked by the owner.`
+                : null),
+            completedAt: now,
+          });
+          threadsToInterrupt.push(review.reviewerThreadId);
+        }
+        if (isVibeReviewThreadId(lease.threadId) && !threadsToInterrupt.includes(lease.threadId)) {
+          threadsToInterrupt.push(lease.threadId);
+        }
         const paused: VibeItemRecord = {
           ...item,
           status: "needs-you",
+          activeReviewId: null,
+          reviewAcknowledgment: null,
+          ...(canResumeReview ? { resumeReviewId: review.reviewId } : {}),
+          ...(review !== null && item.reviewRoundLimit > 0
+            ? { reviewRoundLimit: item.reviewRoundLimit + 1 }
+            : {}),
           attention: {
             kind: "stopped",
-            message: `Device resource lease for "${lease.resourceName}" was revoked by the owner.`,
+            message: `Device resource lease "${lease.resourceName}" was revoked by the owner.`,
             at: now,
           },
-          promptText: null,
-          promptMessageId: null,
-          promptDispatchedAt: null,
-          promptAttempts: 0,
-          advisorThreadId: null,
-          advisorPromptMessageId: null,
-          advisorPromptDispatchedAt: null,
-          advisorPromptAttempts: 0,
-          advisorReason: null,
-          resumeNote: null,
+          resumeNote: stripReviewResourceWaitResumeNote(item.resumeNote),
           updatedAt: now,
         };
         yield* store.saveItem(paused);
-        if (item.advisorThreadId !== null) threadsToInterrupt.push(item.advisorThreadId);
-        if (item.workerThreadId !== null) threadsToInterrupt.push(item.workerThreadId);
+        if (hasUnsettledProcess) {
+          waitForProcessStop = true;
+        } else {
+          yield* store.deleteItemResourceLeases(item.itemId);
+        }
         yield* addSystemNote(
           paused,
-          `Owner revoked device resource lease request for "${lease.resourceName}".`,
+          `Owner revoked device resource lease "${lease.resourceName}" and paused the reviewer.`,
         );
+      } else if (item.status === "waiting-resource") {
+        yield* store.deleteItemResourceLeases(item.itemId);
+        const review = owner.review;
+        if (review !== null) {
+          const canResumeReview =
+            review.grades.length === 0 && item.submittedAt !== null && item.briefChangedAt == null;
+          yield* store.saveReview({
+            ...review,
+            status: "invalid",
+            summary:
+              review.summary ??
+              (review.grades.length === 0
+                ? `Device resource lease for "${lease.resourceName}" was revoked by the owner.`
+                : null),
+            completedAt: now,
+          });
+          threadsToInterrupt.push(review.reviewerThreadId);
+          const paused: VibeItemRecord = {
+            ...item,
+            status: "needs-you",
+            activeReviewId: null,
+            reviewAcknowledgment: null,
+            ...(canResumeReview ? { resumeReviewId: review.reviewId } : {}),
+            ...(item.reviewRoundLimit > 0 ? { reviewRoundLimit: item.reviewRoundLimit + 1 } : {}),
+            attention: {
+              kind: "stopped",
+              message: `Device resource lease for "${lease.resourceName}" was revoked by the owner.`,
+              at: now,
+            },
+            resumeNote: stripReviewResourceWaitResumeNote(item.resumeNote),
+            updatedAt: now,
+          };
+          yield* store.saveItem(paused);
+          yield* addSystemNote(
+            paused,
+            `Owner revoked device resource lease request for "${lease.resourceName}".`,
+          );
+        } else {
+          const paused: VibeItemRecord = {
+            ...item,
+            status: "needs-you",
+            attention: {
+              kind: "stopped",
+              message: `Device resource lease for "${lease.resourceName}" was revoked by the owner.`,
+              at: now,
+            },
+            promptText: null,
+            promptMessageId: null,
+            promptDispatchedAt: null,
+            promptAttempts: 0,
+            advisorThreadId: null,
+            advisorPromptMessageId: null,
+            advisorPromptDispatchedAt: null,
+            advisorPromptAttempts: 0,
+            advisorReason: null,
+            resumeNote: null,
+            updatedAt: now,
+          };
+          yield* store.saveItem(paused);
+          if (item.advisorThreadId !== null) threadsToInterrupt.push(item.advisorThreadId);
+          if (item.workerThreadId !== null) threadsToInterrupt.push(item.workerThreadId);
+          yield* addSystemNote(
+            paused,
+            `Owner revoked device resource lease request for "${lease.resourceName}".`,
+          );
+        }
       } else {
         const retiringSession =
           lease.state === "held" && lease.processToken !== null && store.processes !== undefined
@@ -2651,16 +3071,19 @@ export const readWorkerHostResourceStatus = (input: {
 }): Effect.Effect<ResourceLeaseStatusResult, VibeError | ProjectionRepositoryError> =>
   Effect.gen(function* () {
     const { store, threadId } = input;
-    const itemOption =
-      input.itemId !== undefined
-        ? yield* store.getItem(input.itemId)
-        : yield* store.getItemByWorkerThread(threadId);
-    if (Option.isNone(itemOption)) {
-      return yield* new VibeInvalidRequestError({
-        detail: "This chat is not bound to an active Vibe worker or reviewer item.",
-      });
+    let item: VibeItemRecord;
+    if (input.itemId !== undefined) {
+      const itemOption = yield* store.getItem(input.itemId);
+      if (Option.isNone(itemOption)) {
+        return yield* new VibeInvalidRequestError({
+          detail: "This chat is not bound to an active Vibe worker or reviewer item.",
+        });
+      }
+      item = itemOption.value;
+    } else {
+      const caller = yield* resolveActiveLeaseCaller(store, threadId, "status");
+      item = caller.item;
     }
-    const item = itemOption.value;
     const boards = yield* store.listBoards();
     const configuredResources = yield* loadEffectiveDeviceResources(store, boards);
     if (configuredResources.length === 0) {

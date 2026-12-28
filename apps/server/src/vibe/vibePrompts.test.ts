@@ -6,7 +6,7 @@ import {
   VibeReviewSubmission,
 } from "@t3tools/contracts";
 import { Tool } from "effect/unstable/ai";
-import { VibeSubmitReviewTool } from "../mcp/toolkits/vibe/tools.ts";
+import { VibeResourceLeaseTool, VibeSubmitReviewTool } from "../mcp/toolkits/vibe/tools.ts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -131,7 +131,9 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
       vibeWorkerStartPrompt(item),
       vibeReviewerPrompt({ item, workerSummary: null }),
     ]) {
-      expect(prompt).toMatch(/(held for this item|ticket resource estimates): `CPU 60%`\./);
+      expect(prompt).toMatch(
+        /(held for this (?:item|review)|ticket resource estimates): `CPU 60%`\./,
+      );
       expect(prompt).toContain("the owner turned off: `GPU 60%`");
     }
     const allOn = vibeWorkerStartPrompt({ ...item, requiredResources: [estimate("CPU")] });
@@ -1267,5 +1269,63 @@ describe("scratch files and owner questions", () => {
     expect(input).not.toContain("outputs in your assigned worktree. ");
     expect(input).toContain("Never access peer worktrees");
     expect(input).toContain("this preference grants no access");
+  });
+
+  it("gives Reviewers full resource-lease instructions matching Builders (including fast-mode note and Memory guidance)", () => {
+    const resourceItem: VibeItemBrief = {
+      ...sampleItem,
+      hostResources: [
+        {
+          name: VibeHostResourceName.make("GPU"),
+          mode: "percentage",
+          capacity: NonNegativeInt.make(90),
+        },
+        {
+          name: VibeHostResourceName.make("Memory"),
+          mode: "percentage",
+          capacity: NonNegativeInt.make(90),
+        },
+      ],
+      requiredResources: [
+        {
+          resource: VibeHostResourceName.make("GPU"),
+          amount: NonNegativeInt.make(50),
+          unit: "percent",
+        },
+      ],
+    };
+
+    const standardReviewer = vibeReviewerPrompt({
+      item: resourceItem,
+      workerSummary: "Done.",
+      reviewWorktreePath: "/tmp/review",
+    });
+    expect(standardReviewer).toContain("Pre-reserved device resources held for this review");
+    expect(standardReviewer).toContain('`action: "request"`');
+    expect(standardReviewer).toContain('`action: "release"`');
+    expect(standardReviewer).toContain('`action: "status"`');
+    expect(standardReviewer).toContain('`action: "revise"`');
+    expect(standardReviewer).toContain('On `status: "waiting"`, end immediately with AGENT_STOP.');
+    expect(standardReviewer).toContain("Reserve `Memory` before starting anything");
+
+    const followUpReviewer = vibeReviewerFollowUpPrompt({
+      item: resourceItem,
+      round: 2,
+      workerSummary: "Updated.",
+      reviewWorktreePath: "/tmp/review",
+    });
+    expect(followUpReviewer).toContain("Pre-reserved device resources held for this review");
+    expect(followUpReviewer).toContain('`action: "request"`');
+
+    const fastReviewer = vibeReviewerPrompt({
+      item: { ...resourceItem, fast: true },
+      workerSummary: "Done.",
+      reviewWorktreePath: "/tmp/review",
+    });
+    expect(fastReviewer).toContain("not pre-reserved in fast mode");
+    expect(fastReviewer).toContain('`action: "request"`');
+
+    expect(VibeResourceLeaseTool.description).toContain("Reviewers");
+    expect(VibeResourceLeaseTool.description).toContain("AGENT_STOP");
   });
 });

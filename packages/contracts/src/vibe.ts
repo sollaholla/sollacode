@@ -341,6 +341,8 @@ export const VibeItemResourceWait = Schema.Struct({
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
   /** The ticket has priority resource allocation. Omitted when it does not. */
   priorityAllocated: Schema.optionalKey(Schema.Boolean),
+  /** Which stage owns the resource wait so the UI keeps Reviewer waits in review. */
+  role: Schema.optionalKey(Schema.Literals(["builder", "reviewer"])),
   requestedAt: IsoDateTime,
   grantedAt: Schema.NullOr(IsoDateTime),
 });

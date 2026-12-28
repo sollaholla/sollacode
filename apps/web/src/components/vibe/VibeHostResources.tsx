@@ -1,4 +1,5 @@
 import {
+  isVibeReviewThreadId,
   NonNegativeInt,
   VIBE_MAX_HOST_RESOURCE_CAPACITY,
   VIBE_MAX_HOST_RESOURCES,
@@ -153,6 +154,18 @@ function PresetResourceIcon({ presetId }: { readonly presetId: VibeHostResourceP
   }
   if (presetId === "gpu") return <HardDriveIcon aria-hidden="true" className="size-3.5 shrink-0" />;
   return <LayersIcon aria-hidden="true" className="size-3.5 shrink-0" />;
+}
+
+function LeaseRoleBadge({ threadId }: { readonly threadId: VibeResourceLeaseEntry["threadId"] }) {
+  if (!threadId || !isVibeReviewThreadId(threadId)) return null;
+  return (
+    <span
+      data-lease-role="reviewer"
+      className="inline-flex shrink-0 items-center rounded-full border border-violet-500/35 bg-violet-500/12 px-1.5 py-0.5 text-micro font-medium text-violet-800 dark:text-violet-200"
+    >
+      Reviewer
+    </span>
+  );
 }
 
 function LeaseOriginBadge({ origin }: { readonly origin: VibeResourceLeaseEntry["origin"] }) {
@@ -494,6 +507,7 @@ export function VibeHostResourcesStrip({
                                   <span className="text-micro font-medium text-sky-800 dark:text-sky-200">
                                     {holder.state === "granted" ? "Granted" : "In use"}
                                   </span>
+                                  <LeaseRoleBadge threadId={holder.threadId} />
                                   {holder.priorityAllocated ? (
                                     <VibePriorityAllocationBadge />
                                   ) : null}
@@ -513,7 +527,7 @@ export function VibeHostResourcesStrip({
                                   aria-label={`Revoke ${resource.name} reservation for ${holder.itemTitle}`}
                                   title="Revoke reservation"
                                   onClick={() => void handleRevoke(holder.leaseId, resource.name)}
-                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-sky-500/30 bg-background/80 px-1.5 py-0.5 text-micro font-medium text-sky-800 hover:bg-sky-500/15 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-sky-200"
+                                  className="relative inline-flex shrink-0 items-center gap-0.5 rounded border border-sky-500/30 bg-background/80 px-1.5 py-0.5 text-micro font-medium text-sky-800 hover:bg-sky-500/15 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5 dark:text-sky-200"
                                 >
                                   <XIcon aria-hidden="true" className="size-2.5" />
                                   Revoke
@@ -586,6 +600,7 @@ export function VibeHostResourcesStrip({
                                         waiter.unit ?? (isPercentage ? "percent" : "count"),
                                       )}
                                     </span>
+                                    <LeaseRoleBadge threadId={waiter.threadId} />
                                     {waiter.priorityAllocated ? (
                                       <VibePriorityAllocationBadge />
                                     ) : null}
@@ -606,7 +621,7 @@ export function VibeHostResourcesStrip({
                                   aria-label={`Cancel ${resource.name} wait for ${waiter.itemTitle}`}
                                   title="Cancel wait"
                                   onClick={() => void handleRevoke(waiter.leaseId, resource.name)}
-                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-background/80 px-1.5 py-0.5 text-micro font-medium text-amber-800 hover:bg-amber-500/15 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-amber-200"
+                                  className="relative inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-background/80 px-1.5 py-0.5 text-micro font-medium text-amber-800 hover:bg-amber-500/15 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5 dark:text-amber-200"
                                 >
                                   <XIcon aria-hidden="true" className="size-2.5" />
                                   Cancel
@@ -936,6 +951,7 @@ export function VibeRequiredResourcesSelector({
                     </span>
                   ) : null}
                   <span className="text-micro text-muted-foreground">{statusLabel}</span>
+                  <LeaseRoleBadge threadId={lease.threadId} />
                   <LeaseOriginBadge origin={lease.origin} />
                   {onRevokeLease ? (
                     <button
@@ -947,7 +963,7 @@ export function VibeRequiredResourcesSelector({
                           : `Revoke ${lease.resource} reservation for ${lease.itemTitle}`
                       }
                       onClick={() => onRevokeLease(lease.leaseId, lease.resource)}
-                      className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-micro font-medium text-muted-foreground hover:bg-background/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                      className="relative inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-micro font-medium text-muted-foreground hover:bg-background/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5"
                     >
                       <XIcon aria-hidden="true" className="size-2.5" />
                       {isWaiting ? "Cancel" : "Revoke"}

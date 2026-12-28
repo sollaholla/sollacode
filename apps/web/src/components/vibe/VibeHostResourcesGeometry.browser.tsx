@@ -702,4 +702,189 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each([
+    { label: "phone-320 light", width: 320, height: 812, dark: false },
+    { label: "phone-390 dark", width: 390, height: 844, dark: true },
+    { label: "phone-430 light", width: 430, height: 932, dark: false },
+    { label: "desktop-1280 dark", width: 1280, height: 800, dark: true },
+  ])(
+    "renders Reviewer holder and waiter leases with compact Reviewer badges and Revoke controls at $label ($width px)",
+    async ({ width, height, dark }) => {
+      await page.viewport(width, height);
+      const wasDark = document.documentElement.classList.contains("dark");
+      document.documentElement.classList.toggle("dark", dark);
+      const container = document.createElement("div");
+      container.className = "w-full bg-background p-2 text-foreground";
+      document.body.append(container);
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      const root = createRoot(container);
+
+      const reviewerHolderLease = {
+        leaseId: VibeResourceLeaseId.make("lease-rev-hold"),
+        resource: VibeHostResourceName.make("GPU"),
+        state: "held" as const,
+        origin: "on-demand" as const,
+        amount: NonNegativeInt.make(50),
+        unit: "percent" as const,
+        projectId: projectA,
+        projectName: "Acme Game",
+        itemId: VibeItemId.make("item-rev-1"),
+        itemTitle: "Verify temporal ghosting fix under load",
+        threadId: ThreadId.make("vibe-review:item-rev-1"),
+        position: null,
+        requestedAt: IsoDateTime.make("2026-12-28T09:00:00.000Z"),
+        grantedAt: IsoDateTime.make("2026-12-28T09:00:00.000Z"),
+      };
+      const builderHolderLease = {
+        leaseId: VibeResourceLeaseId.make("lease-build-hold"),
+        resource: VibeHostResourceName.make("GPU"),
+        state: "held" as const,
+        origin: "reserved" as const,
+        amount: NonNegativeInt.make(30),
+        unit: "percent" as const,
+        projectId: projectB,
+        projectName: "Beta Shaders",
+        itemId: VibeItemId.make("item-build-1"),
+        itemTitle: "Compile lighting atlas",
+        threadId: ThreadId.make("vibe-item:item-build-1"),
+        position: null,
+        requestedAt: IsoDateTime.make("2026-12-28T08:55:00.000Z"),
+        grantedAt: IsoDateTime.make("2026-12-28T08:55:00.000Z"),
+      };
+      const reviewerWaiterLease = {
+        leaseId: VibeResourceLeaseId.make("lease-rev-wait"),
+        resource: VibeHostResourceName.make("GPU"),
+        state: "waiting" as const,
+        origin: "on-demand" as const,
+        amount: NonNegativeInt.make(40),
+        unit: "percent" as const,
+        projectId: projectA,
+        projectName: "Acme Game",
+        itemId: VibeItemId.make("item-rev-2"),
+        itemTitle: "Inspect post-processing bloom pass",
+        threadId: ThreadId.make("vibe-review:item-rev-2"),
+        position: NonNegativeInt.make(1),
+        requestedAt: IsoDateTime.make("2026-12-28T09:05:00.000Z"),
+        grantedAt: null,
+      };
+      const gpuResources: ReadonlyArray<VibeHostResourceState> = [
+        {
+          name: VibeHostResourceName.make("GPU"),
+          capacity: NonNegativeInt.make(90),
+          budgetCap: NonNegativeInt.make(90),
+          used: NonNegativeInt.make(80),
+          mode: "percentage",
+          kind: "preset",
+          presetId: "gpu",
+          holders: [reviewerHolderLease, builderHolderLease],
+          queue: [reviewerWaiterLease],
+        },
+      ];
+      const gpuConfigs: ReadonlyArray<VibeHostResourceConfig> = [
+        {
+          name: VibeHostResourceName.make("GPU"),
+          capacity: NonNegativeInt.make(90),
+          mode: "percentage",
+          kind: "preset",
+          presetId: "gpu",
+        },
+      ];
+      const onRevoke = vi.fn();
+
+      try {
+        await act(async () =>
+          root.render(
+            <div className="flex flex-col gap-3">
+              <VibeHostResourcesStrip
+                environmentId={environmentId}
+                projectId={projectA}
+                resources={gpuResources}
+                deviceLabel="Studio Mac"
+              />
+              <VibeRequiredResourcesSelector
+                availableResources={gpuConfigs}
+                selected={[]}
+                activeLeases={[reviewerHolderLease]}
+                onRevokeLease={onRevoke}
+                deviceLabel="Studio Mac"
+                onChange={() => {}}
+              />
+            </div>,
+          ),
+        );
+
+        expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth + 1);
+
+        // Detail-panel live lease shows compact Reviewer badge + Revoke control.
+        const detailBadge = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-required-resources-live-leases"] [data-lease-role="reviewer"]',
+        )!;
+        expect(detailBadge).not.toBeNull();
+        expect(detailBadge.getBoundingClientRect().height).toBeLessThanOrEqual(24);
+        const detailRevokeBtn = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Revoke GPU reservation for Verify temporal ghosting fix under load"]',
+        )!;
+        expect(detailRevokeBtn).not.toBeNull();
+        expect(detailRevokeBtn.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+        await userEvent.click(detailRevokeBtn);
+        expect(onRevoke).toHaveBeenCalledWith(reviewerHolderLease.leaseId, "GPU");
+
+        // Open GPU strip popover and verify both Reviewer holder & waiter entries fit viewport cleanly.
+        const gpuTrigger = container.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-host-resource-GPU"]',
+        )!;
+        await userEvent.click(gpuTrigger);
+        const popover = await vi.waitFor(() => {
+          const el = document.body.querySelector<HTMLElement>(
+            '[data-testid="vibe-host-resource-popover-GPU"]',
+          );
+          expect(el).not.toBeNull();
+          return el!;
+        });
+        const popRect = popover.getBoundingClientRect();
+        expect(popRect.left).toBeGreaterThanOrEqual(-1);
+        expect(popRect.right).toBeLessThanOrEqual(width + 1);
+        expect(popover.scrollWidth).toBeLessThanOrEqual(popover.clientWidth + 2);
+
+        const roleBadges = Array.from(
+          popover.querySelectorAll<HTMLElement>('[data-lease-role="reviewer"]'),
+        );
+        expect(roleBadges).toHaveLength(2);
+        for (const badge of roleBadges) {
+          expect(badge.getBoundingClientRect().height).toBeLessThanOrEqual(24);
+        }
+
+        const revokeBtn = popover.querySelector<HTMLButtonElement>(
+          'button[aria-label="Revoke GPU reservation for Verify temporal ghosting fix under load"]',
+        )!;
+        const cancelWaitBtn = popover.querySelector<HTMLButtonElement>(
+          'button[aria-label="Cancel GPU wait for Inspect post-processing bloom pass"]',
+        )!;
+        expect(revokeBtn).not.toBeNull();
+        expect(cancelWaitBtn).not.toBeNull();
+        expect(revokeBtn.getBoundingClientRect().height).toBeLessThanOrEqual(30);
+        expect(cancelWaitBtn.getBoundingClientRect().height).toBeLessThanOrEqual(30);
+
+        if (import.meta.env.VITE_REVIEWER_LEASE_SHOTS) {
+          await Promise.allSettled(document.getAnimations().map((motion) => motion.finished));
+          await page.screenshot({
+            path: `${import.meta.env.VITE_REVIEWER_LEASE_SHOTS}/reviewer-leases-${width}-${dark ? "dark" : "light"}.png`,
+          });
+        }
+
+        await userEvent.keyboard("{Escape}");
+        await vi.waitFor(() => {
+          expect(
+            document.body.querySelector('[data-testid="vibe-host-resource-popover-GPU"]'),
+          ).toBeNull();
+        });
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        document.documentElement.classList.toggle("dark", wasDark);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 });

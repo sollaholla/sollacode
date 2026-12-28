@@ -5889,7 +5889,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       updateResourceLease: (input) =>
         sql`
         UPDATE vibe_resource_leases
-        SET state = ${input.state},
+        SET thread_id = COALESCE(${input.threadId ?? null}, thread_id),
+            state = ${input.state},
             origin = COALESCE(${input.origin ?? null}, origin),
             amount = COALESCE(${input.amount !== undefined ? Math.max(1, Math.trunc(input.amount)) : null}, amount),
             unit = COALESCE(${input.unit ?? null}, unit),

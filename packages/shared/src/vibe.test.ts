@@ -1,9 +1,11 @@
 import {
+  NonNegativeInt,
   ThreadId,
   VIBE_DEFAULT_TAGS,
   VIBE_ITEM_PRIORITIES,
   VIBE_ITEM_TYPES,
   VIBE_MAX_ALLOWED_TAGS,
+  VibeHostResourceName,
   VibeItemId,
   VibeMergeGroupId,
   VibeReleaseId,
@@ -97,7 +99,9 @@ import {
   vibeItemHoldsBoard,
   vibeItemHoldVetoedAt,
   vibeHoldStaleToken,
+  vibeColumnForItem,
   vibeColumnForStatus,
+  isVibeReviewerResourceWait,
   vibeHoldDecisionRefusal,
   vibeItemHoldVetoed,
   vibeGradeMeetsTarget,
@@ -2347,6 +2351,63 @@ describe("resolveVibeItemWorkflowChats", () => {
     });
     expect(abandonedWhileWorking.chats.map((c) => c.role)).toEqual(["builder"]);
     expect(abandonedWhileWorking.primaryChat?.role).toBe("builder");
+  });
+
+  it("keeps Reviewer waiting-resource cards in In review with the active Review chat link", () => {
+    const reviewerWaitingItem = {
+      ...baseItem,
+      status: "waiting-resource" as const,
+      resourceWait: {
+        resource: VibeHostResourceName.make("GPU"),
+        position: NonNegativeInt.make(1),
+        state: "waiting" as const,
+        amount: NonNegativeInt.make(50),
+        unit: "percent" as const,
+        role: "reviewer" as const,
+        requestedAt: "2026-12-28T10:00:00.000Z",
+        grantedAt: null,
+      },
+    };
+    const runningReview = {
+      round: 2,
+      reviewerThreadId: ThreadId.make("vibe-review:item-1"),
+      reviewerThreadExists: true,
+      status: "running" as const,
+    };
+
+    expect(isVibeReviewerResourceWait(reviewerWaitingItem, [runningReview])).toBe(true);
+    expect(vibeColumnForItem(reviewerWaitingItem, [runningReview])).toBe("in-review");
+
+    const chats = resolveVibeItemWorkflowChats({
+      item: reviewerWaitingItem,
+      reviews: [runningReview],
+    });
+    expect(chats.primaryChat?.role).toBe("reviewer");
+    expect(chats.primaryChat?.threadId).toBe("vibe-review:item-1");
+    expect(chats.primaryChat?.active).toBe(true);
+
+    // Pre-start Reviewer wait before chat exists stays in In review without a broken Review chat link.
+    const preStart = resolveVibeItemWorkflowChats({
+      item: reviewerWaitingItem,
+      reviews: [{ ...runningReview, reviewerThreadExists: false }],
+    });
+    expect(preStart.chats.some((c) => c.role === "reviewer")).toBe(false);
+    expect(preStart.primaryChat?.role).toBe("builder");
+
+    // Builder resource wait stays in In progress with Builder chat as primary.
+    const builderWaitingItem = {
+      ...baseItem,
+      status: "waiting-resource" as const,
+      resourceWait: {
+        ...reviewerWaitingItem.resourceWait,
+        role: "builder" as const,
+      },
+    };
+    expect(isVibeReviewerResourceWait(builderWaitingItem)).toBe(false);
+    expect(vibeColumnForItem(builderWaitingItem)).toBe("in-progress");
+    expect(
+      resolveVibeItemWorkflowChats({ item: builderWaitingItem, reviews: [] }).primaryChat?.role,
+    ).toBe("builder");
   });
 
   it("resolves unique release chats for release history entries", () => {

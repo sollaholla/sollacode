@@ -825,20 +825,21 @@ A due [priority schedule](#scheduled-and-recurring-tickets) grants it by itself.
 
 ## Host resource leases
 
-When several Vibe items need an exclusive or bounded heavy resource on the same computer—such as a single game-engine editor slot that cannot run two instances at once—configure named **Host resources** for the project so waiting builders do not tie up board concurrency slots doing nothing.
+When several Vibe items need an exclusive or bounded heavy resource on the same computer—such as `CPU`, `GPU`, `Memory`, or a single game-engine editor slot that cannot run two instances at once—configure named **Host resources** so waiting Builders and Reviewers do not tie up board concurrency slots doing nothing.
 
-Host resources are **opt-in per project**. Boards that do not configure any host resources behave identically to before, with no extra UI strip, worker prompt text, or lease overhead.
+Host resources are **opt-in per device**. Boards that do not configure any host resources behave identically to before, with no extra UI strip, worker/reviewer prompt text, or lease overhead.
 
-**Configuring resources.** Open **Models and board settings** on the board and add each resource under **Host resources** with a name (for example `game-engine`) and a capacity (`1` for exclusive access, or up to `32` simultaneous holders). Leases are enforced **host-wide** across every board on that computer that opts into the same resource name (using the strictest configured capacity if two projects share a name). You can also update `hostResources` via `vibe_board` (`action: "update_board"`).
+**Configuring resources.** Open **Models and board settings** on the board and add each resource under **Host resources** with a name (for example `CPU`, `GPU`, `Memory`, or `game-engine`), a scheduling mode (`percentage` capped at 90% device-wide, or `count` from `1` up to `32` simultaneous slots). Leases are enforced **device-wide** across every board on that computer. You can also update `hostResources` via `vibe_board` (`action: "update_board"`).
 
-**Worker MCP tool (`vibe_resource_lease`).** Once host resources are configured on a board, builders can call the narrow `vibe_resource_lease` MCP tool—supporting only three actions: `request`, `release`, and `status`. It provides no shell access and rejects any resource name outside the board's owner-configured list (and prompt instructions remain omitted on boards without configured resources). If you turned a resource off, builders can still release it, and a request for it is granted right away because it has no limit.
+**Builder and Reviewer MCP tool (`vibe_resource_lease`).** Once host resources are configured, both active **Builders** and active open **Reviewers** can call `vibe_resource_lease` with four actions: `request`, `release`, `status`, and `revise`. It provides no shell access, rejects closed, stale, or unrelated chats, and rejects any resource name outside the configured device pool (prompt instructions remain omitted when no resources are configured). If you turned a resource off, Builders and Reviewers can still release it, and a request for it is granted right away because it has no limit.
 
-- **Immediate grant**: When capacity is available and nobody is waiting ahead in the queue, `request` grants the lease immediately and binds it to the worker's tracked process session.
-- **Waiting state (`Waiting on <resource> (position N)`)**: When the resource is busy, `request` places the item in the host-wide FIFO queue and transitions it to **Waiting on `<resource>` (position N)**. While waiting, the item **does not count against the board's concurrency limit**, so unrelated queued items (including blockers) can start immediately in the freed slot. The worker ends its turn with `AGENT_STOP` and waits quietly without triggering a `no-submit` pause.
-- **Who is next**: Tickets with [priority resource allocation](#priority-resource-allocation) are ahead of all others, whatever their priority. After that, higher priority goes first, then the earlier request.
-- **Priority pickup on grant**: When the lease is granted, the item takes the **next free concurrency slot ahead of queued items** and Vibe automatically resumes its worker chat with confirmation that it now holds the lease.
+- **Pre-reservation on start**: Tickets with saved `requiredResources` reserve those resources when the Builder starts and again when a non-fast **Reviewer** starts (parking in `waiting-resource` without tying up a concurrency slot if busy). Static **Fast mode** reviews skip pre-reservation while still allowing the Reviewer to call `request` on demand if needed.
+- **Immediate grant**: When capacity is available and nobody higher in line is waiting, `request` grants the lease immediately and binds it to the calling Builder or Reviewer thread's tracked process session.
+- **Waiting state (`Waiting on <resource> (position N)`)**: When the resource is busy, `request` places the item in the device-wide priority queue and transitions it to **Waiting on `<resource>` (position N)**—staying in **In progress** for Builders and in **In review** (with its **Review chat** link accessible) for Reviewers. While waiting, the item **does not count against the board's concurrency limit**, so unrelated queued items can start immediately in the freed slot. The Builder or Reviewer ends its turn with `AGENT_STOP` and waits quietly without triggering `no-submit` or `review-not-submitted`.
+- **Who is next**: Tickets with [priority resource allocation](#priority-resource-allocation) are ahead of all others, whatever their priority, and can preempt lower-ranked holders for both Builder and Reviewer waits. After that, higher priority goes first, then the earlier request.
+- **Automatic pickup and resume on grant**: When the lease is granted, the item takes the **next free concurrency slot ahead of queued items** and Vibe automatically resumes the waiting Builder chat (in **In progress**) or Reviewer chat (in **In review**) once its prior turn has wound down, confirming that it now holds the lease. If a waiting Reviewer releases its wait or saved reservations are turned off, Vibe returns cleanly to resuming the review rather than sending it back to the Builder.
 
-**Board visibility & revocation.** Whenever a board configures host resources, a compact **Host resources** strip appears above the columns showing each resource's usage (`holders/capacity`), current holder(s), and FIFO queue (`#1`, `#2`, …). Select **Revoke** on any holder or waiter (or call `vibe_board` `action: "revoke_resource_lease"`) to release that lease immediately and promote the next waiter in line.
+**Board visibility & revocation.** Whenever device resources are configured, a compact **Device pool** strip appears above the columns showing each resource's usage, active holders (labeling Reviewer leases alongside Builder leases), and waiting queue (`#1`, `#2`, …). Select **Revoke** or **Cancel** on any holder or waiter (or call `vibe_board` `action: "revoke_resource_lease"`) to interrupt the Builder or Reviewer chat cleanly, wait for any unsettled tracked processes to exit, release the lease, and promote the next waiter in line.
 
 **Turning a resource on or off.** You can change resources at any time without stopping work that is already running.
 
@@ -848,12 +849,14 @@ Host resources are **opt-in per project**. Boards that do not configure any host
 
 **Automatic release & restart survival.** A lease is released automatically—with no idle-gap timer—whenever:
 
-- the worker calls `vibe_resource_lease` with `action: "release"` (or hands work in via `vibe_submit_work`),
-- the holder's tracked job exits,
-- the holder's item leaves active work (moves to review, queue, Staged, Needs you, or is cancelled/deleted), or
+- the Builder or Reviewer calls `vibe_resource_lease` with `action: "release"`,
+- the Builder hands work in via `vibe_submit_work` or the Reviewer submits grades via `vibe_submit_review`,
+- the review is cancelled, invalidated, or abandoned,
+- the holder's tracked job exits or an on-demand turn ends with no live tracked job,
+- the item leaves active work/review (`working`, `reviewing`, or `waiting-resource`), or
 - the owner revokes it.
 
-Leases survive Solla restarts through the process registry (`vibe_process_sessions`). After a restart, Solla inspects each held lease's tracked process session: a live holder keeps its lease until its job exits or it releases the lease, while a dead or orphaned holder's lease is released immediately and granted to the next FIFO waiter.
+Leases survive Solla restarts through the process registry (`vibe_process_sessions`). After a restart, Solla inspects each held lease's tracked process session: a live Builder or Reviewer holder keeps its lease until its job exits or it releases the lease, while a dead or orphaned holder's lease is released immediately and granted to the next waiter in line.
 
 ## Waiting on another item to merge
 

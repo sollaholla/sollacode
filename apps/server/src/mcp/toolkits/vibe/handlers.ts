@@ -366,13 +366,6 @@ export const handleVibeResourceLease = Effect.fn("VibeToolkit.resourceLease")(fu
         "Only an active Vibe Builder or Reviewer can inspect or manage host resource leases and live estimates.",
     });
   }
-  if (!isWorker && (input.action === "request" || input.action === "release")) {
-    return yield* new VibeToolError({
-      threadId,
-      detail:
-        "Only an active Vibe Builder can request or release on-demand host resource leases; Reviewers may use action='status' or action='revise'.",
-    });
-  }
   const mapErr = toToolError(threadId);
   switch (input.action) {
     case "request": {

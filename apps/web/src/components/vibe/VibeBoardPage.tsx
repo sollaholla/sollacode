@@ -117,7 +117,7 @@ import {
   sameVibeWorkspacePath,
   vibeActivationBlocker,
   vibeCanActivate,
-  vibeColumnForStatus,
+  vibeColumnForItem,
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldVetoed,
   vibeItemHoldsAgentSlot,
@@ -1530,6 +1530,7 @@ function VibeItemCard({
         ) : item.status === "waiting-resource" ? (
           <span
             data-testid={`vibe-item-resource-wait-${item.itemId}`}
+            title={formatVibeResourceWaitLabel(item.resourceWait)}
             className={cn(
               VIBE_CARD_STATUS_BADGE_CLASS,
               "min-w-0 max-w-full border border-amber-500/35 bg-amber-500/12 font-semibold text-amber-800 dark:text-amber-200",
@@ -3695,7 +3696,7 @@ export function VibeBoardPage({
     const shippedArchive: VibeItem[] = [];
     const needsYou: VibeItem[] = [];
     for (const item of filteredItems) {
-      switch (vibeColumnForStatus(item.status)) {
+      switch (vibeColumnForItem(item, reviewsByItem.get(item.itemId))) {
         case "queue":
           queued.push(item);
           break;
@@ -3725,7 +3726,7 @@ export function VibeBoardPage({
       (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt),
     );
     return { queued, inProgress, inReview, done, shippedArchive, needsYou };
-  }, [filteredItems, snapshot?.usesWorktrees]);
+  }, [filteredItems, reviewsByItem, snapshot?.usesWorktrees]);
 
   useEffect(() => {
     if (
@@ -9127,6 +9128,10 @@ export function VibeBoardPage({
                           >
                             {(item) => {
                               const acceptEligible = canAcceptBoardItem(item);
+                              const stuckWait = stuckWaits.get(item.itemId);
+                              const unblockLabel = stuckWait
+                                ? vibeUnblockLabel(item, stuckWait)
+                                : null;
                               return (
                                 <DraggableActiveCard
                                   mergeHold={canHoldMerges ? cardActions.mergeHold : undefined}
@@ -9145,6 +9150,8 @@ export function VibeBoardPage({
                                   selected={selectedItemId === item.itemId}
                                   canAcceptToDone={acceptEligible}
                                   onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                                  stuckWait={stuckWait}
+                                  onUnblock={cardActions.unblock}
                                   onStop={() => void handleStopActiveItem(item)}
                                   stopDisabled={pendingItemIds.has(item.itemId)}
                                   stopTooltip={
@@ -9158,6 +9165,22 @@ export function VibeBoardPage({
                                   scheduleNowMs={cardClock(item)}
                                   roleModelConfig={itemRoleModelConfig}
                                   mobileActions={[
+                                    ...(stuckWait && unblockLabel
+                                      ? [
+                                          {
+                                            id: "unblock",
+                                            label: unblockLabel,
+                                            icon: (
+                                              <VibeUnblockIcon
+                                                stuck={stuckWait}
+                                                className="size-4"
+                                              />
+                                            ),
+                                            disabled: stuckWait.pending,
+                                            onSelect: () => handleUnblock(stuckWait),
+                                          },
+                                        ]
+                                      : []),
                                     {
                                       id: "return-queue",
                                       label: "Stop & return to queue",

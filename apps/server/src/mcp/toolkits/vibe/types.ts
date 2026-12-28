@@ -305,7 +305,7 @@ export type VibeVerificationResult = typeof VibeVerificationResult.Type;
 export const VibeResourceLeaseInput = Schema.Struct({
   action: Schema.Literals(["request", "release", "status", "revise"]).annotate({
     description:
-      "request: acquire a lease for an owner-configured host resource (or enter waiting-resource and free your concurrency slot if busy). release: release a held lease or cancel a pending wait. status: inspect configured host resources, live budgets/excess, and your lease state. revise: assigned Builder or Reviewer updates this item's requiredResources estimates live (immediately recalculating admission and queue state).",
+      "request: acquire a lease for an owner-configured host resource for an active Builder or Reviewer (or enter waiting-resource and free your concurrency slot if busy; end your turn with AGENT_STOP on status='waiting'). release: release a held lease or cancel a pending wait. status: inspect configured host resources, live budgets/excess, and your lease state. revise: assigned Builder or Reviewer updates this item's requiredResources estimates live (immediately recalculating admission and queue state).",
   }),
   resource: Schema.optionalKey(
     NonBlank(VIBE_HOST_RESOURCE_NAME_MAX_LENGTH).annotate({

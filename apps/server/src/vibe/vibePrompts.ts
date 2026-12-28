@@ -118,6 +118,7 @@ const hostResourceLines = (
   requiredResources?: ReadonlyArray<VibeResourceEstimate>,
   deviceHardware?: VibeDeviceHardwareSummary | null,
   role: "builder" | "reviewer" = "builder",
+  fast = false,
 ): ReadonlyArray<string> => {
   if (!resources || resources.length === 0) return [];
   const names = resources.map(formatConfiguredResource).join(", ");
@@ -134,26 +135,17 @@ const hostResourceLines = (
   const hwLine = deviceHardware
     ? `Target device hardware: ${formatVibeDeviceHardwareSummary(deviceHardware)}.`
     : null;
-  if (role === "reviewer") {
-    const reservedText =
-      reserved.length > 0
-        ? `Current ticket resource estimates: ${formatEstimates(reserved)}.`
-        : "Current ticket resource estimates: none.";
-    return [
-      ...(hwLine ? [hwLine] : []),
-      `${reservedText} Configured device resources: ${names}. If peak usage changes during review, revise live with \`vibe_resource_lease\` (\`action: "revise"\`, \`requiredResources\`).`,
-      ...(offLine ? [offLine] : []),
-    ];
-  }
   const preReservedLine =
-    reserved.length > 0
-      ? `Pre-reserved device resources held for this item: ${formatEstimates(reserved)}. Revise live with \`vibe_resource_lease\` (\`action: "revise"\`, \`requiredResources\`) if peak need changes, or release early with \`action: "release"\`.`
-      : null;
+    reserved.length === 0
+      ? null
+      : role === "reviewer" && fast
+        ? `Saved ticket resource estimates (not pre-reserved in fast mode): ${formatEstimates(reserved)}. Request on demand with \`vibe_resource_lease\` (\`action: "request"\`) if needed, or adjust with \`action: "revise"\`.`
+        : `Pre-reserved device resources held for this ${role === "reviewer" ? "review" : "item"}: ${formatEstimates(reserved)}. Revise live with \`vibe_resource_lease\` (\`action: "revise"\`, \`requiredResources\`) if peak need changes, or release early with \`action: "release"\`.`;
   return [
     ...(hwLine ? [hwLine] : []),
     ...(preReservedLine ? [preReservedLine] : []),
     ...(offLine ? [offLine] : []),
-    `Shared device resources (${names}; percentage resources cap at 90% device-wide). Before using unreserved resources, call \`vibe_resource_lease\` (\`action: "request"\`, \`resource\`, optional \`amount\`/\`unit\`), or \`action: "revise"\` to adjust live estimates; release with \`action: "release"\`. On \`status: "waiting"\`, end immediately with AGENT_STOP.`,
+    `Shared device resources (${names}; percentage resources cap at 90% device-wide). Before using unreserved resources, call \`vibe_resource_lease\` (\`action: "request"\`, \`resource\`, optional \`amount\`/\`unit\`), check live usage with \`action: "status"\`, or \`action: "revise"\` to adjust live estimates; release with \`action: "release"\`. On \`status: "waiting"\`, end immediately with AGENT_STOP.`,
     ...(enabledKeys.has("memory")
       ? [
           "Reserve `Memory` before starting anything that may use about 4 GB or more, such as a game engine, a large build or a test program that loads full assets. Several at once make the whole computer swap, which stalls every chat on it.",
@@ -723,6 +715,7 @@ export function vibeReviewerPrompt(input: {
       input.item.requiredResources,
       input.item.deviceHardware,
       "reviewer",
+      input.item.fast === true,
     ),
     "",
     reviewSubmissionPrompt,
@@ -803,6 +796,13 @@ export function vibeReviewerFollowUpPrompt(input: {
     input.reviewWorktreePath
       ? `Never edit, create, delete, or commit files in the Builder's worktree (${input.item.workspace.directory}) or the main checkout; changes inside your disposable review worktree (${input.reviewWorktreePath}) are discarded automatically when the review completes.`
       : `Read only. Do not edit, create, delete, or commit any file in the project. ${VIBE_TEMP_SCRATCH_RULE}`,
+    ...hostResourceLines(
+      input.item.hostResources,
+      input.item.requiredResources,
+      input.item.deviceHardware,
+      "reviewer",
+      input.item.fast === true,
+    ),
     "",
     reviewSubmissionPrompt,
   ].join("\n");

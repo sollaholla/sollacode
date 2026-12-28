@@ -36,6 +36,7 @@ import {
   type VibeReview,
   type VibeTag,
   NonNegativeInt,
+  VibeHostResourceName,
 } from "@t3tools/contracts";
 import { VIBE_ATTENTION_ASK_MAX_LENGTH } from "@t3tools/shared/vibeAttention";
 import * as Cause from "effect/Cause";
@@ -13122,6 +13123,77 @@ describe("VibeBoardPage", () => {
       const primaryLinkAfter = chatStrip!.querySelector<HTMLAnchorElement>("a");
       expect(primaryLinkAfter?.textContent?.trim()).toContain("Review chat");
       expect(primaryLinkAfter?.textContent?.trim()).toContain("R1");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("keeps a Reviewer waiting-resource card in In review with its wait badge and clickable Review chat link", async () => {
+    const waitingReviewItem: VibeItem = {
+      ...makeItem("item-reviewer-wait", "waiting-resource"),
+      title: "Verify rendering pass under load",
+      workerThreadId: "vibe-item:item-reviewer-wait" as ThreadId,
+      reviewRound: 2,
+      resourceWait: {
+        resource: VibeHostResourceName.make("GPU"),
+        position: NonNegativeInt.make(1),
+        state: "waiting",
+        amount: NonNegativeInt.make(50),
+        unit: "percent",
+        role: "reviewer",
+        requestedAt: "2026-12-28T10:00:00.000Z",
+        grantedAt: null,
+      },
+    };
+    const runningReview: VibeReview = {
+      reviewId: "rev-wait-2" as VibeReview["reviewId"],
+      itemId: waitingReviewItem.itemId,
+      round: 2,
+      reviewerThreadId: "vibe-review:item-reviewer-wait" as ThreadId,
+      reviewerThreadExists: true,
+      status: "running",
+      targetGrade: "A+",
+      grades: [],
+      summary: null,
+      reviewedCommit: null,
+      createdAt: "2026-12-28T09:55:00.000Z",
+      completedAt: null,
+    };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [waitingReviewItem],
+        reviews: [runningReview],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      // In progress stays empty (0 active builders) while the Reviewer waiting-resource card stays in In review.
+      const inProgressCount = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-in-progress-count"]',
+      );
+      expect(inProgressCount?.textContent).toContain("0");
+      expect(container.textContent).toContain("No active builders");
+      const inReviewTab = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.includes("In review"));
+      expect(inReviewTab?.textContent).toContain("1");
+      const waitBadge = container.querySelector<HTMLElement>(
+        `[data-testid="vibe-item-resource-wait-${waitingReviewItem.itemId}"]`,
+      );
+      expect(waitBadge?.textContent).toContain("Waiting on GPU 50% (position 1)");
+      expect(waitBadge?.getAttribute("title")).toContain("Waiting on GPU 50% (position 1)");
+      const card = waitBadge?.closest<HTMLElement>("div.group");
+      expect(card?.textContent).toContain("Verify rendering pass under load");
+      const reviewLink = card?.querySelector<HTMLAnchorElement>(
+        '[data-slot="vibe-card-workflow-chats"] a',
+      );
+      expect(reviewLink?.textContent?.trim()).toContain("Review chat");
+      expect(reviewLink?.textContent?.trim()).toContain("R2");
     } finally {
       await unmount();
       container.remove();

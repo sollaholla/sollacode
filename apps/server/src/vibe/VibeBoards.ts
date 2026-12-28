@@ -2053,7 +2053,8 @@ const resumableReview = (
   reviewCancelled: boolean,
 ): Partial<VibeItemRecord> => {
   const reviewId =
-    item.status === "reviewing"
+    item.status === "reviewing" ||
+    (item.status === "waiting-resource" && item.activeReviewId !== null)
       ? reviewCancelled && item.activeReviewId !== null
         ? VibeReviewId.make(item.activeReviewId)
         : null
@@ -5085,7 +5086,10 @@ export const make = Effect.gen(function* () {
       if (shell.archivedAt !== null) return "ended" as const;
       if (isThreadWorking(shell, yield* Clock.currentTimeMillis) || vibeThreadHasActiveTurn(shell))
         return "active" as const;
-      if (isVibeWorkerThreadId(threadId) && Option.isSome(providerService)) {
+      if (
+        (isVibeWorkerThreadId(threadId) || isVibeReviewThreadId(threadId)) &&
+        Option.isSome(providerService)
+      ) {
         // includeStale reads live adapters without consulting persisted bindings.
         // Bound this last check because lease reconciliation holds a transaction.
         const sessions = yield* providerService.value
@@ -5207,44 +5211,59 @@ export const make = Effect.gen(function* () {
             detail: `A Vibe Builder cannot revise resource estimates while the item is in status "${byWorker.value.status}".`,
           });
         }
+        if (
+          byWorker.value.status === "waiting-resource" &&
+          byWorker.value.activeReviewId !== null
+        ) {
+          const activeReview = Option.getOrNull(
+            yield* store
+              .getReview(VibeReviewId.make(byWorker.value.activeReviewId))
+              .pipe(Effect.mapError(storeFailure("reading active review"))),
+          );
+          if (
+            activeReview !== null &&
+            activeReview.status === "running" &&
+            activeReview.completedAt === null
+          ) {
+            return yield* new VibeInvalidRequestError({
+              detail:
+                "A Vibe Builder cannot revise resource estimates while an active review owns this item's resource wait.",
+            });
+          }
+        }
         return { item: byWorker.value, role: "Builder" as const };
       }
       if (isVibeReviewThreadId(threadId)) {
-        const prefix = "vibe-review:";
-        const rest = threadId.slice(prefix.length);
-        const parsedItemId = rest.split(":")[0] ?? "";
-        const candidateId =
-          explicitItemId ?? (parsedItemId.length > 0 ? VibeItemId.make(parsedItemId) : null);
-        if (!candidateId) {
+        const reviewOption = yield* store
+          .getReviewByThread(threadId)
+          .pipe(Effect.mapError(storeFailure("reading item review")));
+        if (Option.isNone(reviewOption)) {
           return yield* new VibeInvalidRequestError({
-            detail: "Could not resolve the assigned Vibe item for this reviewer thread.",
+            detail:
+              "Only the active open Vibe Reviewer assigned to this item can revise its resource estimates.",
           });
         }
-        const item = yield* requireItem(candidateId);
+        const review = reviewOption.value;
+        const item = yield* requireItem(review.itemId);
         if (explicitItemId !== undefined && explicitItemId !== item.itemId) {
           return yield* new VibeInvalidRequestError({
             detail: "A Vibe Reviewer may only revise resource estimates on its own assigned item.",
           });
         }
-        if (item.status !== "reviewing") {
+        if (item.status !== "reviewing" && item.status !== "waiting-resource") {
           return yield* new VibeInvalidRequestError({
-            detail: `A Vibe Reviewer can only revise resource estimates while the item is under active review (current status: "${item.status}").`,
+            detail: `A Vibe Reviewer can only manage resource leases while the item is under active review (current status: "${item.status}").`,
           });
         }
-        const reviews = yield* store
-          .listItemReviews(item.itemId)
-          .pipe(Effect.mapError(storeFailure("reading item reviews")));
-        const assignedOpenReview = reviews.find(
-          (review) =>
-            review.reviewerThreadId === threadId &&
-            review.status === "running" &&
-            review.completedAt === null &&
-            (item.activeReviewId === null || review.reviewId === item.activeReviewId),
-        );
-        if (!assignedOpenReview) {
+        if (
+          review.status !== "running" ||
+          review.completedAt !== null ||
+          review.grades.length > 0 ||
+          item.activeReviewId !== review.reviewId
+        ) {
           return yield* new VibeInvalidRequestError({
             detail:
-              "Only the active open Vibe Reviewer assigned to this item can revise its resource estimates.",
+              "Only the active open Vibe Reviewer assigned to this item can manage its device resource leases.",
           });
         }
         return { item, role: "Reviewer" as const };
@@ -5581,6 +5600,19 @@ export const make = Effect.gen(function* () {
       }
       if (outcome.waitForProcessStop) {
         yield* sweepStoppingLeaseProcesses(outcome.itemId);
+      }
+      if (
+        outcome.threadsToInterrupt.some(isVibeReviewThreadId) &&
+        !(yield* hasUnsettledHeldLeaseProcess(outcome.itemId))
+      ) {
+        const revokedItem = Option.getOrNull(
+          yield* store
+            .getItem(outcome.itemId)
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>())),
+        );
+        if (revokedItem !== null) {
+          yield* cleanUpItemReviewWorktreeBestEffort(revokedItem);
+        }
       }
       yield* reconcileResourceLeases();
       const affected = new Set<ProjectId>(outcome.changedProjects);
@@ -10375,7 +10407,11 @@ export const make = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               let reviewCancelled = false;
-              if (returningToQueue && item.status === "reviewing" && item.activeReviewId !== null) {
+              if (
+                returningToQueue &&
+                (item.status === "reviewing" || item.status === "waiting-resource") &&
+                item.activeReviewId !== null
+              ) {
                 const abandoned = yield* abandonActiveReview(
                   item,
                   now,
@@ -10441,7 +10477,8 @@ export const make = Effect.gen(function* () {
                       if (vibeReviewIsNext(item)) return item.resumeNote;
                       const base = resolvingMerge
                         ? "Returned to the queue while finishing its merge. Pick the merge resolution up where you left off."
-                        : item.status === "reviewing"
+                        : item.status === "reviewing" ||
+                            (item.status === "waiting-resource" && item.activeReviewId !== null)
                           ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
                           : "Returned to the queue while in progress. Pick up right where you left off.";
                       const priorSteering = extractQueuedSteeringSection(item.resumeNote);
@@ -12788,7 +12825,9 @@ export const make = Effect.gen(function* () {
             Effect.gen(function* () {
               const now = yield* nowIso;
               const abandoned =
-                vibeItemAwaitsReviewerEditDecision(item) || ownerQuestion
+                vibeItemAwaitsReviewerEditDecision(item) ||
+                ownerQuestion ||
+                (item.status === "waiting-resource" && item.activeReviewId !== null)
                   ? yield* abandonActiveReview(item, now)
                   : null;
               if (heldReleases.length > 0) {
@@ -14033,7 +14072,10 @@ export const make = Effect.gen(function* () {
   )(function* ({ item, now, position, reviewReason, priorityPreemption }) {
     const threadIds = [item.advisorThreadId, item.workerThreadId].filter((id) => id !== null);
     let reviewCancelled = false;
-    if (item.status === "reviewing" && item.activeReviewId !== null) {
+    if (
+      (item.status === "reviewing" || item.status === "waiting-resource") &&
+      item.activeReviewId !== null
+    ) {
       const abandoned = yield* abandonActiveReview(item, now, reviewReason);
       if (abandoned.reviewerThreadId !== null) threadIds.push(abandoned.reviewerThreadId);
       reviewCancelled = abandoned.invalidated;
@@ -19573,6 +19615,20 @@ export const make = Effect.gen(function* () {
           yield* store
             .saveItem(progressedItem)
             .pipe(Effect.mapError(storeFailure("recording reviewer progress")));
+          const releasedLeases = yield* store
+            .deleteItemResourceLeases(progressedItem.itemId)
+            .pipe(
+              Effect.mapError(
+                storeFailure("releasing device resource leases on review submission"),
+              ),
+            );
+          if (releasedLeases.length > 0) {
+            yield* addNote({
+              item: progressedItem,
+              kind: "system",
+              text: `Released device resource lease on review submission: ${releasedLeases.map((entry) => entry.resourceName).join(", ")}.`,
+            });
+          }
           yield* addNote({
             item: progressedItem,
             kind: "system",
@@ -19586,10 +19642,29 @@ export const make = Effect.gen(function* () {
               VIBE_NOTE_MAX_LENGTH,
             ),
           });
-          return progressedItem;
+          const affectedProjects =
+            releasedLeases.length > 0
+              ? new Set<ProjectId>([
+                  progressedItem.projectId,
+                  ...(yield* store.listBoards().pipe(Effect.orElseSucceed(() => []))).map(
+                    (entry) => entry.projectId,
+                  ),
+                ])
+              : new Set<ProjectId>();
+          return { item: progressedItem, affectedProjects, releasedAny: releasedLeases.length > 0 };
         }),
       ),
-    ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
+    ).pipe(
+      Effect.flatMap(({ item, affectedProjects, releasedAny }) =>
+        Effect.gen(function* () {
+          yield* reconcileResourceLeases();
+          if (releasedAny) {
+            yield* notifyLeaseChanges(affectedProjects, true);
+          }
+          yield* finishChange(item.projectId);
+        }),
+      ),
+    );
 
   /** Saves a stop that survives a restart and holds new starts until the chat has stopped. */
   const savePauseInterrupt = (projectId: ProjectId, threadId: ThreadId) =>

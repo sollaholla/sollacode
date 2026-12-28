@@ -1069,6 +1069,29 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
   }
 }
 
+/** True while a `waiting-resource` item is owned by an active review rather than a Builder. */
+export function isVibeReviewerResourceWait(
+  item: Pick<VibeItem, "status"> & {
+    readonly resourceWait?: VibeItem["resourceWait"] | undefined;
+  },
+  reviews?: ReadonlyArray<Pick<VibeReview, "status">> | undefined,
+): boolean {
+  if (item.status !== "waiting-resource") return false;
+  if (item.resourceWait?.role === "reviewer") return true;
+  if (item.resourceWait?.role === "builder") return false;
+  return reviews?.some((review) => review.status === "running") === true;
+}
+
+/** Board column an item shows in, keeping Reviewer resource waits in `in-review`. */
+export function vibeColumnForItem(
+  item: Pick<VibeItem, "status"> & {
+    readonly resourceWait?: VibeItem["resourceWait"] | undefined;
+  },
+  reviews?: ReadonlyArray<Pick<VibeReview, "status">> | undefined,
+): VibeColumn {
+  return isVibeReviewerResourceWait(item, reviews) ? "in-review" : vibeColumnForStatus(item.status);
+}
+
 /** Built-in editable device resource presets offered in Vibe settings. */
 export const VIBE_DEVICE_RESOURCE_PRESETS = [
   {
@@ -3511,6 +3534,7 @@ type VibeWorkflowChatItemInput = Pick<
   "itemId" | "status" | "workerThreadId" | "advisorThreadId" | "releaseThreadId" | "attention"
 > & {
   readonly deployRecovery?: VibeItem["deployRecovery"] | undefined;
+  readonly resourceWait?: VibeItem["resourceWait"] | undefined;
 };
 
 type VibeWorkflowChatReviewInput = Pick<
@@ -3578,10 +3602,10 @@ export function resolveVibeItemWorkflowChats(input: {
       }
     }
   }
+  const isReviewerResourceWait = isVibeReviewerResourceWait(item, reviews);
+  const isReviewStage = item.status === "reviewing" || isReviewerResourceWait;
   const latestReviewIsPending =
-    item.status === "reviewing" &&
-    latestReview !== undefined &&
-    latestReview.reviewerThreadExists === false;
+    isReviewStage && latestReview !== undefined && latestReview.reviewerThreadExists === false;
   if (latestExistingReview?.reviewerThreadId) {
     pushChat({
       role: "reviewer",
@@ -3589,7 +3613,7 @@ export function resolveVibeItemWorkflowChats(input: {
       label: "Review chat",
       shortLabel: "Review",
       detail: latestExistingReview.round > 0 ? `R${latestExistingReview.round}` : undefined,
-      active: item.status === "reviewing" && !latestReviewIsPending,
+      active: isReviewStage && !latestReviewIsPending,
     });
   }
 
@@ -3637,6 +3661,11 @@ export function resolveVibeItemWorkflowChats(input: {
   switch (item.status) {
     case "reviewing":
       primaryChat = (!latestReviewIsPending ? byRole("reviewer") : null) ?? byRole("builder");
+      break;
+    case "waiting-resource":
+      primaryChat = isReviewerResourceWait
+        ? ((!latestReviewIsPending ? byRole("reviewer") : null) ?? byRole("builder"))
+        : byRole("builder");
       break;
     case "working":
       primaryChat = byRole("advisor") ?? byRole("builder");

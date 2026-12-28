@@ -1051,4 +1051,138 @@ describe("VibeHostResources", () => {
       await act(async () => root.unmount());
     }
   });
+
+  it("displays Reviewer role badges alongside Builder leases in the device pool strip and detail panel and supports revoking Reviewer leases", async () => {
+    const root = createRoot(container);
+    const gpuName = VibeHostResourceName.make("GPU");
+    const reviewerHolderLeaseId = VibeResourceLeaseId.make("lease-reviewer-held");
+    const reviewerWaiterLeaseId = VibeResourceLeaseId.make("lease-reviewer-wait");
+    const builderHolderLeaseId = VibeResourceLeaseId.make("lease-builder-held");
+    const states: ReadonlyArray<VibeHostResourceState> = [
+      {
+        name: gpuName,
+        mode: "percentage",
+        kind: "preset",
+        presetId: "gpu",
+        capacity: NonNegativeInt.make(90),
+        budgetCap: NonNegativeInt.make(90),
+        used: NonNegativeInt.make(90),
+        excess: NonNegativeInt.make(0),
+        overBudget: false,
+        holders: [
+          {
+            leaseId: builderHolderLeaseId,
+            resource: gpuName,
+            state: "held",
+            origin: "reserved",
+            amount: NonNegativeInt.make(40),
+            unit: "percent",
+            projectId,
+            itemId: VibeItemId.make("item-builder"),
+            itemTitle: "Build shaders",
+            threadId: ThreadId.make("vibe-item:item-builder"),
+            position: null,
+            requestedAt: IsoDateTime.make("2026-12-28T10:00:00.000Z"),
+            grantedAt: IsoDateTime.make("2026-12-28T10:00:00.000Z"),
+          },
+          {
+            leaseId: reviewerHolderLeaseId,
+            resource: gpuName,
+            state: "held",
+            origin: "on-demand",
+            amount: NonNegativeInt.make(50),
+            unit: "percent",
+            projectId,
+            itemId: VibeItemId.make("item-reviewer"),
+            itemTitle: "Verify temporal ghosting",
+            threadId: ThreadId.make("vibe-review:item-reviewer"),
+            position: null,
+            requestedAt: IsoDateTime.make("2026-12-28T10:01:00.000Z"),
+            grantedAt: IsoDateTime.make("2026-12-28T10:01:00.000Z"),
+          },
+        ],
+        queue: [
+          {
+            leaseId: reviewerWaiterLeaseId,
+            resource: gpuName,
+            state: "waiting",
+            origin: "reserved",
+            amount: NonNegativeInt.make(50),
+            unit: "percent",
+            priorityAllocated: true,
+            projectId,
+            itemId: VibeItemId.make("item-reviewer-wait"),
+            itemTitle: "Audit shadow cascade",
+            threadId: ThreadId.make("vibe-review:item-reviewer-wait"),
+            position: NonNegativeInt.make(1),
+            requestedAt: IsoDateTime.make("2026-12-28T10:02:00.000Z"),
+            grantedAt: null,
+          },
+        ],
+      },
+    ];
+    try {
+      await act(async () => {
+        root.render(
+          <VibeHostResourcesStrip
+            environmentId={environmentId}
+            projectId={projectId}
+            resources={states}
+          />,
+        );
+      });
+
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-host-resource-GPU"]',
+      )!;
+      await act(async () => {
+        trigger.click();
+      });
+
+      const builderRow = document.body.querySelector<HTMLElement>(
+        `[data-testid="vibe-host-resource-holder-${builderHolderLeaseId}"]`,
+      )!;
+      const reviewerHolderRow = document.body.querySelector<HTMLElement>(
+        `[data-testid="vibe-host-resource-holder-${reviewerHolderLeaseId}"]`,
+      )!;
+      const reviewerWaiterRow = document.body.querySelector<HTMLElement>(
+        `[data-testid="vibe-host-resource-waiter-${reviewerWaiterLeaseId}"]`,
+      )!;
+      expect(builderRow.querySelector('[data-lease-role="reviewer"]')).toBeNull();
+      expect(reviewerHolderRow.querySelector('[data-lease-role="reviewer"]')?.textContent).toBe(
+        "Reviewer",
+      );
+      expect(reviewerWaiterRow.querySelector('[data-lease-role="reviewer"]')?.textContent).toBe(
+        "Reviewer",
+      );
+
+      const revokeButton = reviewerHolderRow.querySelector<HTMLButtonElement>(
+        'button[aria-label="Revoke GPU reservation for Verify temporal ghosting"]',
+      )!;
+      await act(async () => {
+        revokeButton.click();
+      });
+      expect(fixture.revokeResourceLease).toHaveBeenCalledWith({
+        environmentId,
+        input: { projectId, leaseId: reviewerHolderLeaseId },
+      });
+
+      // Detail-panel live leases also label Reviewer leases cleanly.
+      const onRevokeLease = vi.fn();
+      await act(async () => {
+        root.render(
+          <VibeRequiredResourcesSelector
+            availableResources={[]}
+            selected={[]}
+            onChange={vi.fn()}
+            activeLeases={[states[0]!.holders[1]!]}
+            onRevokeLease={onRevokeLease}
+          />,
+        );
+      });
+      expect(container.querySelector('[data-lease-role="reviewer"]')?.textContent).toBe("Reviewer");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });

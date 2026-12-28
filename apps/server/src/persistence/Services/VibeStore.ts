@@ -1653,6 +1653,7 @@ export interface VibeStoreShape {
   }) => Effect.Effect<VibeResourceLeaseRow, ProjectionRepositoryError>;
   readonly updateResourceLease: (input: {
     readonly leaseId: VibeResourceLeaseId;
+    readonly threadId?: ThreadId;
     readonly state: VibeResourceLeaseState;
     readonly origin?: VibeResourceLeaseOrigin;
     readonly amount?: number;

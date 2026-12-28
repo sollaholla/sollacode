@@ -220,12 +220,14 @@ import { isProcessShuttingDown, watchProcessShutdown } from "../provider/process
 import {
   checkDeployAdmission,
   describeGrantedLeases,
+  extractReviewResourceWaitResumeNote,
   loadEffectiveDeviceResources,
   acquireItemRequiredResourcesTx,
   pendingResourceWaitThreadId,
   planDeviceHandover,
   readPriorityDeviceLine,
   reconcileHostResourceLeasesTx,
+  stripReviewResourceWaitResumeNote,
   type DeviceUse,
 } from "./hostResources.ts";
 import {
@@ -2181,14 +2183,31 @@ export const make = Effect.gen(function* () {
   ) =>
     boards
       .withLock(
-        Effect.gen(function* () {
-          const current = yield* store.getReview(review.reviewId);
-          if (Option.isNone(current) || current.value.status !== "running") return null;
-          const next = patch(current.value, yield* nowIso);
-          if (next === null) return null;
-          yield* store.saveReview(next);
-          return next;
-        }),
+        store.withTransaction(
+          Effect.gen(function* () {
+            const current = yield* store.getReview(review.reviewId);
+            if (Option.isNone(current) || current.value.status !== "running") return null;
+            const next = patch(current.value, yield* nowIso);
+            if (next === null) return null;
+            yield* store.saveReview(next);
+            if (next.reviewerThreadId !== current.value.reviewerThreadId) {
+              const leases = yield* store.listItemResourceLeases(current.value.itemId);
+              for (const lease of leases) {
+                if (lease.threadId !== current.value.reviewerThreadId) continue;
+                yield* store.updateResourceLease({
+                  leaseId: lease.leaseId,
+                  threadId: next.reviewerThreadId,
+                  state: lease.state,
+                  processToken: lease.processToken,
+                  holderEpoch: lease.holderEpoch,
+                  processObserved: lease.processObserved,
+                  grantedAt: lease.grantedAt,
+                });
+              }
+            }
+            return next;
+          }),
+        ),
       )
       .pipe(Effect.mapError(storeFailure("saving the review")));
 
@@ -2944,7 +2963,7 @@ export const make = Effect.gen(function* () {
       readonly review: VibeReviewRecord;
     } & (
       | { readonly kind: "resume"; readonly turnId: TurnId; readonly interrupted: boolean }
-      | { readonly kind: "initial" | "nudge" | "switch" }
+      | { readonly kind: "initial" | "nudge" | "switch" | "resource-resume" }
       | { readonly kind: "shared-reply"; readonly turnId: TurnId }
       | { readonly kind: "retry"; readonly observed: MissedStart }
     );
@@ -3060,7 +3079,16 @@ export const make = Effect.gen(function* () {
             )
               return;
           }
-          if (followUp.kind === "retry" || followUp.kind === "resume") {
+          if (followUp.kind === "resource-resume") {
+            yield* store.saveReview({
+              ...current,
+              promptMessageId: input.messageId,
+              promptDispatchedAt: createdAt,
+              promptAttempts: 0,
+              nudgedAt: null,
+            });
+            settleSeen.delete(input.threadId);
+          } else if (followUp.kind === "retry" || followUp.kind === "resume") {
             yield* store.saveReview({
               ...current,
               promptMessageId: input.messageId,
@@ -4797,7 +4825,7 @@ export const make = Effect.gen(function* () {
                   updatedAt: now,
                 };
                 yield* store.saveItem(capped);
-                return capped;
+                return { item: capped, devices: null };
               }
               yield* store.insertReview(review);
               const next: VibeItemRecord = {
@@ -4813,20 +4841,60 @@ export const make = Effect.gen(function* () {
                 updatedAt: now,
               };
               yield* store.saveItem(next);
-              return next;
+              const needsReviewDevices =
+                !review.fastMode && (current.requiredResources?.length ?? 0) > 0;
+              const devices = needsReviewDevices
+                ? yield* acquireItemRequiredResourcesTx({
+                    store,
+                    item: next,
+                    threadId: review.reviewerThreadId,
+                    now: IsoDateTime.make(now),
+                    addSystemNote: (target, text) =>
+                      store.insertNote({
+                        noteId: VibeNoteId.make(NodeCrypto.randomUUID()),
+                        itemId: target.itemId,
+                        kind: "system",
+                        text,
+                        createdAt: IsoDateTime.make(now),
+                      }),
+                    readLeaseTurn: boards.readLeaseTurn,
+                  })
+                : null;
+              const savedItem =
+                devices?.status === "waiting"
+                  ? Option.getOrElse(yield* store.getItem(next.itemId), () => ({
+                      ...next,
+                      status: "waiting-resource" as const,
+                      attention: null,
+                      updatedAt: now,
+                    }))
+                  : next;
+              return { item: savedItem, devices };
             }),
           ),
         )
         .pipe(Effect.mapError(storeFailure("starting the review")));
       if (saved === null) return;
-      yield* boards.changed(item.projectId);
-      if (saved.status === "needs-you") {
-        yield* note(saved, `Needs you: ${saved.attention?.message ?? ""}`);
+      const changedProjects = new Set<ProjectId>([
+        item.projectId,
+        ...(saved.devices?.changedProjects ?? []),
+      ]);
+      for (const pid of changedProjects) {
+        yield* boards.changed(pid);
+      }
+      if (saved.item.status === "needs-you") {
+        yield* note(saved.item, `Needs you: ${saved.item.attention?.message ?? ""}`);
         return;
       }
       yield* boards.wake;
+      if (saved.devices?.status === "waiting") {
+        if (checked !== null) {
+          yield* note(saved.item, checked);
+        }
+        return;
+      }
       yield* note(
-        saved,
+        saved.item,
         (reusingWarmReviewer
           ? `Review round ${round} continuing in reviewer side chat (preserving prompt cache).`
           : board.reuseChats !== false
@@ -6410,6 +6478,7 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.mapError(storeFailure("invalidating stale review evidence")));
     if (saved) {
       yield* cleanupReviewWorktree(item);
+      yield* boards.reconcileResourceLeases();
       yield* note(saved, detail);
       yield* boards.changed(item.projectId);
     }
@@ -7338,6 +7407,7 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.mapError(storeFailure("closing review to needs-you")));
     if (saved !== null) {
       yield* cleanupReviewWorktree(input.item);
+      yield* boards.reconcileResourceLeases();
       yield* note(saved, `Needs you: ${input.message}`);
       yield* boards.changed(input.item.projectId);
     }
@@ -7779,6 +7849,33 @@ export const make = Effect.gen(function* () {
                 moved,
                 `The Reviewer's question from round ${review.round} is still open in its chat. This ticket isn't waiting for it, and any later round uses a new Reviewer chat.`,
               );
+            return;
+          }
+          const pendingResourceResume = extractReviewResourceWaitResumeNote(item.resumeNote);
+          if (pendingResourceResume !== null) {
+            const resumeMessageId = MessageId.make(
+              `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-resource:${review.reviewId}:${randomSuffix()}`,
+            );
+            const sent = yield* dispatchTurn({
+              commandId: `vibe-review-resource:${resumeMessageId}`,
+              threadId: review.reviewerThreadId,
+              messageId: resumeMessageId,
+              reviewerFollowUp: { kind: "resource-resume", review },
+              text: `${pendingResourceResume.prompt}\n\n${reviewInstructions(item, review)}`,
+              ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
+            }).pipe(Effect.orElseSucceed(() => false));
+            if (sent) {
+              yield* patchItem(item, (latest, now) =>
+                latest.status === "reviewing" && latest.activeReviewId === review.reviewId
+                  ? {
+                      ...latest,
+                      resumeNote: stripReviewResourceWaitResumeNote(latest.resumeNote),
+                      updatedAt: now,
+                    }
+                  : null,
+              );
+              yield* note(item, "Resumed reviewer after device resource wait cleared.");
+            }
             return;
           }
           const remindReviewer = (failedTurn?: TurnId) => {
@@ -10753,6 +10850,13 @@ export const make = Effect.gen(function* () {
         const displaced: typeof started = [];
         /** Notes about devices, for items that neither started nor stopped. */
         const deviceNotes: typeof started = [];
+        /** Lease-granted on-demand Reviewer resume turns to dispatch once the board lock releases. */
+        const reviewerResumes: Array<{
+          readonly item: VibeItemRecord;
+          readonly review: VibeReviewRecord;
+          readonly messageId: MessageId;
+          readonly text: string;
+        }> = [];
         const slotsTaken = () => active.length + started.length - displaced.length;
         const running = runningItems(active).length;
         const memoryHeld = () =>
@@ -10896,6 +11000,19 @@ export const make = Effect.gen(function* () {
         }
         const turnWindingDown = (waiting: VibeItemRecord) =>
           Effect.gen(function* () {
+            if (waiting.activeReviewId !== null) {
+              const activeReview = Option.getOrNull(
+                yield* store.getReview(VibeReviewId.make(waiting.activeReviewId)),
+              );
+              if (
+                activeReview !== null &&
+                activeReview.status === "running" &&
+                activeReview.completedAt === null
+              ) {
+                const shell = Option.getOrNull(yield* getShell(activeReview.reviewerThreadId));
+                return shell !== null && vibeThreadHasActiveTurn(shell);
+              }
+            }
             if (waiting.workerThreadId === null) return false;
             const shell = Option.getOrNull(yield* getShell(waiting.workerThreadId));
             return shell !== null && vibeThreadHasActiveTurn(shell);
@@ -10910,6 +11027,16 @@ export const make = Effect.gen(function* () {
             const grantedLeases = itemLeases.filter((entry) => entry.state === "granted");
             if (grantedLeases.length === 0) return null;
             if (yield* turnWindingDown(waiting)) return { item: waiting, start: null };
+            const activeReview =
+              waiting.activeReviewId === null
+                ? null
+                : Option.getOrNull(
+                    yield* store.getReview(VibeReviewId.make(waiting.activeReviewId)),
+                  );
+            const isReviewerWait =
+              activeReview !== null &&
+              activeReview.status === "running" &&
+              activeReview.completedAt === null;
             const start = (swapOut: VibeItemRecord | null) =>
               Effect.gen(function* () {
                 const now = yield* nowIso;
@@ -10917,6 +11044,85 @@ export const make = Effect.gen(function* () {
                   itemLeases,
                   deviceResources,
                 );
+                if (isReviewerWait) {
+                  const isPreStartReview = activeReview.promptDispatchedAt === null;
+                  const resumeMessageId = isPreStartReview
+                    ? activeReview.promptMessageId
+                    : MessageId.make(
+                        `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-resource:${activeReview.reviewId}:${randomSuffix()}`,
+                      );
+                  const resumed: VibeItemRecord = {
+                    ...waiting,
+                    status: "reviewing",
+                    attention: null,
+                    resumeNote: stripReviewResourceWaitResumeNote(waiting.resumeNote),
+                    workerActivityState: "running",
+                    lastWorkerActivityAt: now,
+                    consecutiveInterruptCount: NonNegativeInt.make(0),
+                    updatedAt: now,
+                  };
+                  const resumedReview: VibeReviewRecord = isPreStartReview
+                    ? activeReview
+                    : {
+                        ...activeReview,
+                        promptMessageId: resumeMessageId,
+                        promptDispatchedAt: now,
+                        promptAttempts: 0,
+                        nudgedAt: null,
+                      };
+                  const swap = yield* store.withTransaction(
+                    Effect.gen(function* () {
+                      const swap = yield* saveStart(resumed, swapOut, now);
+                      if (!isPreStartReview) {
+                        yield* store.saveReview(resumedReview);
+                      }
+                      for (const grantedLease of grantedLeases) {
+                        yield* store.updateResourceLease({
+                          leaseId: grantedLease.leaseId,
+                          threadId: activeReview.reviewerThreadId,
+                          state: "held",
+                          processToken: null,
+                          holderEpoch: store.runtimeEpoch,
+                          processObserved: false,
+                          grantedAt: grantedLease.grantedAt ?? now,
+                        });
+                      }
+                      return swap;
+                    }),
+                  );
+                  if (!isPreStartReview) {
+                    const resumeText = [
+                      ...(granted
+                        ? [
+                            `Device resource lease granted for "${granted}". You now hold the lease. Continue your review using "${granted}", call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it, and submit your grades with \`vibe_submit_review\` when ready.`,
+                          ]
+                        : []),
+                      ...(off
+                        ? [
+                            `The owner turned off "${off}" in device settings, so it has no limit right now. Continue your review without waiting for "${off}" and submit your grades with \`vibe_submit_review\` when ready.`,
+                          ]
+                        : []),
+                      reviewInstructions(resumed, resumedReview),
+                    ]
+                      .filter((line) => line.length > 0)
+                      .join("\n\n");
+                    reviewerResumes.push({
+                      item: resumed,
+                      review: resumedReview,
+                      messageId: resumeMessageId,
+                      text: resumeText,
+                    });
+                  }
+                  for (const b of allBoards) resourceWaitChangedProjects.add(b.projectId);
+                  yield* finishStart(
+                    resumed,
+                    isPreStartReview
+                      ? `${summary} Starting review.`
+                      : `${summary} Resuming review.`,
+                    swap,
+                  );
+                  return;
+                }
                 const isPreStartWait =
                   waiting.workerThreadId === null || waiting.workspaceKind === null;
                 const resumed: VibeItemRecord = {
@@ -10938,7 +11144,7 @@ export const make = Effect.gen(function* () {
                           : []),
                         ...(off
                           ? [
-                              `The owner turned off "${off}" in device settings, so it has no limit right now. Proceed with the work that needed "${off}" without waiting for it.`,
+                              `The owner turned off "${off}" in device settings, so it has no limit right now. Proceed with the work that needed "${off}" without waiting for "${off}".`,
                             ]
                           : []),
                       ].join(" "),
@@ -11440,7 +11646,7 @@ export const make = Effect.gen(function* () {
             progressed = true;
           }
         }
-        return { started, displaced, deviceNotes, resourceWaitChangedProjects };
+        return { started, displaced, deviceNotes, resourceWaitChangedProjects, reviewerResumes };
       }),
     );
     const notifiedProjects = new Set<ProjectId>();
@@ -11449,6 +11655,26 @@ export const make = Effect.gen(function* () {
       spaceRetries.delete(item.itemId);
       yield* boards.changed(item.projectId);
       yield* note(item, noteText);
+    }
+    for (const { item, review, messageId, text } of claimed.reviewerResumes) {
+      settleSeen.delete(review.reviewerThreadId);
+      summarizedSettledThreads.delete(review.reviewerThreadId);
+      const context = liveContexts.get(item.projectId);
+      const storedBoard = allBoards.find((entry) => entry.projectId === item.projectId);
+      const reviewerModel =
+        context && storedBoard
+          ? yield* resolveItemReviewerModel(item, storedBoard, context).pipe(
+              Effect.orElseSucceed(() => null),
+            )
+          : null;
+      yield* dispatchTurn({
+        commandId: `vibe-review-resource:${messageId}`,
+        threadId: review.reviewerThreadId,
+        messageId,
+        reviewerFollowUp: { kind: "initial", review },
+        text,
+        ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
+      }).pipe(Effect.ignoreCause({ log: true }));
     }
     for (const { item, noteText } of [...claimed.displaced, ...claimed.deviceNotes]) {
       notifiedProjects.add(item.projectId);

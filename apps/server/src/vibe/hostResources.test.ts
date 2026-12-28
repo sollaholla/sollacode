@@ -22,11 +22,13 @@ import {
 } from "@t3tools/contracts";
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { vi } from "vite-plus/test";
 
@@ -48,9 +50,11 @@ import { planDeviceHandover, serverHeldLeases } from "./hostResources.ts";
 import type { JobOwner } from "./posixJobs.ts";
 import { clearCancelledVibeDeploy, VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import { setCachedVibeDeviceHardwareForTest } from "./hostHardware.ts";
-import { VibeScheduler, VibeSchedulerLive } from "./VibeScheduler.ts";
+import { reviewRevision } from "./reviewEvidence.ts";
+import { VIBE_SETTLE_STABLE_MS, VibeScheduler, VibeSchedulerLive } from "./VibeScheduler.ts";
 
 const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
+const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
 const isVibeToolError = Schema.is(VibeToolError);
 const projectA = ProjectId.make("project-acme-a");
 const projectB = ProjectId.make("project-acme-b");
@@ -4719,5 +4723,990 @@ describe("Memory for Solla's typecheck at hand-in", () => {
         assert.strictEqual(reserved.ok, true);
       }),
     ),
+  );
+});
+
+describe("Vibe Reviewer host resource leases", () => {
+  const withWorld = <A, E>(
+    test: (
+      world: HarnessWorld,
+      dirs: ReturnType<typeof makeTempDirs>,
+    ) => Effect.Effect<A, E, VibeBoards | VibeScheduler | VibeStore | SqlClient.SqlClient>,
+  ) =>
+    Effect.acquireUseRelease(
+      Effect.sync(makeTempDirs),
+      (dirs) => {
+        const world = makeWorld(dirs.rootA, dirs.rootB);
+        return test(world, dirs).pipe(
+          Effect.provide(buildServerLayer({ world, runtimeEpoch: "epoch-rev-1" })),
+        );
+      },
+      (dirs) => Effect.sync(dirs.cleanup),
+    );
+
+  const settleTurnCompleted = (
+    world: HarnessWorld,
+    threadId: ThreadId,
+    completedAt: string,
+    turnId = "turn-1",
+  ) => {
+    const existing = world.shells.get(threadId);
+    if (!existing) return;
+    world.shells.set(threadId, {
+      ...existing,
+      session: existing.session
+        ? { ...existing.session, status: "ready", activeTurnId: null, updatedAt: completedAt }
+        : null,
+      latestTurn: {
+        turnId: turnId as never,
+        state: "completed",
+        requestedAt: completedAt,
+        startedAt: completedAt,
+        completedAt,
+        assistantMessageId: null,
+      },
+      updatedAt: completedAt,
+    });
+  };
+
+  const submitWorkWithInspection = Effect.fn("test.submitWorkWithInspection")(function* (
+    boards: typeof VibeBoards.Service,
+    workerThreadId: ThreadId,
+    summary: string,
+    fast = false,
+  ) {
+    if (fast) {
+      yield* boards.submitWork({ threadId: workerThreadId, summary });
+      return;
+    }
+    const statusText = yield* boards.reportProgress({
+      threadId: workerThreadId,
+      text: "Check inspection status.",
+      inspection: { action: "status" },
+    });
+    const parsed = decodeJson(statusText ?? "{}") as {
+      readonly revision?: string;
+      readonly criteria?: ReadonlyArray<{ readonly id: string }>;
+    };
+    const revision = parsed.revision;
+    if (revision) {
+      const checks = (parsed.criteria ?? [{ id: "C1" }]).map((c) => ({
+        criterion: c.id as `C${number}`,
+        kind: "behavior" as const,
+        status: "passed" as const,
+        expected: "Shader lighting pass outputs non-zero specular intensity without clipping.",
+        risk: "Shader lighting pass could drop specular highlights or clip to black under load.",
+        steps:
+          "Rendered lighting test scene in headless harness and read back shader lighting output.",
+        observed: "Shader lighting pass rendered specular intensity 0.72 with zero clipped pixels.",
+        artifact: "src/lighting.ts:42",
+      }));
+      if (checks.length > 0) {
+        yield* boards.reportProgress({
+          threadId: workerThreadId,
+          text: "Recorded inspection checks.",
+          inspection: { action: "record", revision, checks },
+        });
+      }
+      yield* boards.submitWork({
+        threadId: workerThreadId,
+        summary,
+        inspectionRevision: revision,
+      });
+      return revision;
+    }
+    yield* boards.submitWork({ threadId: workerThreadId, summary });
+    return null;
+  });
+
+  const handInAndStartReview = Effect.fn("test.handInAndStartReview")(function* (
+    world: HarnessWorld,
+    boards: typeof VibeBoards.Service,
+    scheduler: typeof VibeScheduler.Service,
+    store: typeof VibeStore.Service,
+    itemId: VibeItemId,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const working = Option.getOrThrow(yield* store.getItem(itemId));
+    assert.strictEqual(working.status, "working");
+    const workerThreadId = working.workerThreadId!;
+    const inspectionRevision = yield* submitWorkWithInspection(
+      boards,
+      workerThreadId,
+      "Implemented and verified.",
+      working.fastMode === true,
+    );
+    const completedAt = DateTime.formatIso(yield* DateTime.now);
+    const turnId = `turn-builder-${itemId}-${working.promptSeq}`;
+    if (working.promptMessageId) {
+      yield* sql`
+        INSERT OR REPLACE INTO projection_turns
+          (thread_id, turn_id, pending_message_id, state, requested_at, started_at, completed_at, checkpoint_files_json)
+        VALUES (
+          ${workerThreadId}, ${turnId}, ${working.promptMessageId}, 'completed',
+          ${completedAt}, ${completedAt}, ${completedAt}, '[]'
+        )
+      `;
+    }
+    settleTurnCompleted(world, workerThreadId, completedAt, turnId);
+    yield* scheduler.drain;
+    yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS + 1));
+    yield* drainTimes(scheduler, 5);
+    const updated = Option.getOrThrow(yield* store.getItem(itemId));
+    const review =
+      updated.activeReviewId !== null
+        ? Option.getOrNull(yield* store.getReview(updated.activeReviewId as never))
+        : null;
+    return { item: updated, review, inspectionRevision };
+  });
+
+  it.effect(
+    "allows active assigned Reviewer on-demand request, status, revise, and release via vibe_resource_lease, rejects closed/stale/unrelated review threads, and releases idle ended-turn holds",
+    () =>
+      withWorld((world) =>
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const gpu = VibeHostResourceName.make("GPU");
+          const editor = VibeHostResourceName.make("Unity Editor");
+          yield* boards.updateBoard({
+            projectId: projectA,
+            maxConcurrentAgents: NonNegativeInt.make(2),
+            hostResources: [
+              { name: gpu, mode: "percentage", capacity: NonNegativeInt.make(90) },
+              { name: editor, mode: "count", capacity: NonNegativeInt.make(1) },
+            ],
+          });
+
+          const created = yield* boards.createItem({
+            projectId: projectA,
+            title: "Verify shader lighting",
+            description: "Small.",
+          });
+          yield* drainTimes(scheduler, 4);
+          const { item, review } = yield* handInAndStartReview(
+            world,
+            boards,
+            scheduler,
+            store,
+            created.itemId,
+          );
+          assert.strictEqual(item.status, "reviewing");
+          assert.isNotNull(review);
+          const reviewerThreadId = review!.reviewerThreadId;
+          assert.isNotNull(review!.promptDispatchedAt);
+
+          // 1. Active Reviewer requests an on-demand lease -> granted & bound to reviewerThreadId.
+          const req = yield* callResourceLease(reviewerThreadId, {
+            action: "request",
+            resource: "Unity Editor",
+          });
+          assert.strictEqual(req.result.status, "granted");
+          const heldLeases = yield* store.listItemResourceLeases(created.itemId);
+          assert.strictEqual(heldLeases.length, 1);
+          assert.strictEqual(heldLeases[0]?.threadId, reviewerThreadId);
+          assert.strictEqual(heldLeases[0]?.origin, "on-demand");
+          assert.strictEqual(heldLeases[0]?.state, "held");
+
+          // 2. Reconciling while the Reviewer turn is active keeps on-demand Reviewer lease valid.
+          yield* boards.reconcileResourceLeases();
+          assert.strictEqual((yield* store.listItemResourceLeases(created.itemId)).length, 1);
+
+          // 3. Reviewer inspects live status.
+          const statusRes = yield* callResourceLease(reviewerThreadId, { action: "status" });
+          assert.strictEqual(statusRes.result.status, "ok");
+          const editorEntry = statusRes.result.resources?.find((r) => r.name === "Unity Editor");
+          assert.strictEqual(editorEntry?.myState, "held");
+          assert.strictEqual(editorEntry?.used, 1);
+
+          // 4. Reviewer revises requiredResources live -> creates reserved lease bound to reviewerThreadId.
+          const reviseRes = yield* callResourceLease(reviewerThreadId, {
+            action: "revise",
+            requiredResources: [{ resource: "GPU", amount: 40, unit: "percent" }],
+          });
+          assert.strictEqual(reviseRes.result.status, "updated");
+          const bothLeases = yield* store.listItemResourceLeases(created.itemId);
+          assert.strictEqual(bothLeases.length, 2);
+          assert.isTrue(bothLeases.every((lease) => lease.threadId === reviewerThreadId));
+
+          // 5. Unrelated review thread is rejected for request, release, status, and revise.
+          const unrelatedReviewer = ThreadId.make("vibe-review:unrelated-item:1");
+          for (const action of ["request", "release", "status", "revise"] as const) {
+            const rejected = yield* Effect.result(
+              callResourceLease(unrelatedReviewer, {
+                action,
+                ...(action === "request" ? { resource: "GPU", amount: 20, unit: "percent" } : {}),
+                ...(action === "revise" ? { requiredResources: [] } : {}),
+              }),
+            );
+            assert.strictEqual(
+              rejected._tag,
+              "Failure",
+              `Expected ${action} to reject unrelated review thread`,
+            );
+          }
+
+          // 6. Builder cannot release the Reviewer's leases during active review.
+          const builderRelease = yield* Effect.result(
+            callResourceLease(item.workerThreadId!, {
+              action: "release",
+              resource: "Unity Editor",
+            }),
+          );
+          assert.strictEqual(builderRelease._tag, "Failure");
+
+          // 7. Reviewer releases GPU via revise=[] and tests idle ended-turn on-demand release on Unity Editor.
+          yield* callResourceLease(reviewerThreadId, { action: "revise", requiredResources: [] });
+          assert.strictEqual((yield* store.listItemResourceLeases(created.itemId)).length, 1);
+          settleTurnCompleted(world, reviewerThreadId, "2099-01-01T00:00:00.000Z");
+          yield* boards.reconcileResourceLeases();
+          assert.deepStrictEqual(yield* store.listItemResourceLeases(created.itemId), []);
+
+          // 8. Re-acquire and explicitly release via action='release'.
+          world.shells.set(reviewerThreadId, {
+            ...world.shells.get(reviewerThreadId)!,
+            session: {
+              ...world.shells.get(reviewerThreadId)!.session!,
+              status: "running",
+            },
+          });
+          yield* callResourceLease(reviewerThreadId, {
+            action: "request",
+            resource: "Unity Editor",
+          });
+          const rel = yield* callResourceLease(reviewerThreadId, {
+            action: "release",
+            resource: "Unity Editor",
+          });
+          assert.strictEqual(rel.result.status, "released");
+          assert.deepStrictEqual(yield* store.listItemResourceLeases(created.itemId), []);
+
+          // 9. Closed review thread is rejected for all actions.
+          yield* store.saveReview({
+            ...review!,
+            status: "passed",
+            completedAt: IsoDateTime.make("2026-12-28T12:10:00.000Z"),
+          });
+          for (const action of ["request", "release", "status", "revise"] as const) {
+            const rejected = yield* Effect.result(
+              callResourceLease(reviewerThreadId, {
+                action,
+                ...(action === "request" ? { resource: "GPU", amount: 20, unit: "percent" } : {}),
+                ...(action === "revise" ? { requiredResources: [] } : {}),
+              }),
+            );
+            assert.strictEqual(
+              rejected._tag,
+              "Failure",
+              `Expected ${action} to reject closed review thread`,
+            );
+          }
+        }),
+      ),
+  );
+
+  it.effect(
+    "parks contended Reviewer request in waiting-resource, frees the concurrency slot, waits for reviewer wind-down without review-not-submitted, and resumes reviewerThreadId in reviewing",
+    () =>
+      withWorld((world) =>
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const gpu = VibeHostResourceName.make("GPU");
+          yield* boards.updateBoard({
+            projectId: projectA,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            hostResources: [{ name: gpu, mode: "percentage", capacity: NonNegativeInt.make(90) }],
+          });
+          yield* boards.updateBoard({
+            projectId: projectB,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+          });
+
+          // Project B Builder holds GPU 50%.
+          const holderB = yield* boards.createItem({
+            projectId: projectB,
+            title: "Project B GPU worker",
+            description: "Small.",
+          });
+          const item1 = yield* boards.createItem({
+            projectId: projectA,
+            title: "Item under review",
+            description: "Small.",
+          });
+          yield* drainTimes(scheduler, 4);
+          const holderBThread = Option.getOrThrow(
+            yield* store.getItem(holderB.itemId),
+          ).workerThreadId!;
+          const grantB = yield* callResourceLease(holderBThread, {
+            action: "request",
+            resource: "GPU",
+            amount: 50,
+            unit: "percent",
+          });
+          assert.strictEqual(grantB.result.status, "granted");
+
+          // Item 1 hands in and starts reviewing on project A (using its 1 slot).
+          const { review: review1 } = yield* handInAndStartReview(
+            world,
+            boards,
+            scheduler,
+            store,
+            item1.itemId,
+          );
+          assert.isNotNull(review1);
+          const reviewerThreadId = review1!.reviewerThreadId;
+          const initialPromptMsgId = review1!.promptMessageId;
+          const initialDispatchedAt = review1!.promptDispatchedAt;
+          assert.isNotNull(initialDispatchedAt);
+
+          // Queue routine item 2 on project A (cannot start while slot is held by review 1).
+          const item2 = yield* boards.createItem({
+            projectId: projectA,
+            title: "Routine queued item",
+            description: "Small.",
+          });
+          yield* drainTimes(scheduler, 2);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getItem(item2.itemId)).status,
+            "queued",
+          );
+
+          // Reviewer 1 requests GPU 50% (50 + 50 > 90) -> enters waiting-resource, frees slot!
+          const waitRes = yield* callResourceLease(reviewerThreadId, {
+            action: "request",
+            resource: "GPU",
+            amount: 50,
+            unit: "percent",
+          });
+          assert.strictEqual(waitRes.result.status, "waiting");
+          assert.strictEqual(waitRes.result.position, 1);
+
+          const snapWhileWaiting = yield* boards.snapshot(projectA);
+          const waitingCard = snapWhileWaiting.items.find((i) => i.itemId === item1.itemId);
+          assert.strictEqual(waitingCard?.status, "waiting-resource");
+          assert.strictEqual(waitingCard?.resourceWait?.role, "reviewer");
+          assert.strictEqual(waitingCard?.resourceWait?.state, "waiting");
+          assert.strictEqual(waitingCard?.resourceWait?.position, 1);
+
+          // Routine item 2 claims the freed concurrency slot immediately while Reviewer 1 waits!
+          yield* drainTimes(scheduler, 3);
+          const workingItem2 = Option.getOrThrow(yield* store.getItem(item2.itemId));
+          assert.strictEqual(workingItem2.status, "working");
+
+          // Project B releases GPU -> Reviewer 1's lease becomes granted, but turn 1 is still active.
+          yield* callResourceLease(holderBThread, { action: "release", resource: "GPU" });
+          assert.strictEqual(
+            (yield* store.listItemResourceLeases(item1.itemId))[0]?.state,
+            "granted",
+          );
+          // Move item 2 out of the slot so slot is free, while Reviewer 1's turn 1 is STILL running.
+          yield* boards.moveItem({ itemId: item2.itemId, beforeItemId: null });
+          yield* boards.updateBoard({ projectId: projectA, status: "running", autoDequeue: true });
+          const turnStartsBeforeWindDown = world.commands.filter(
+            (c) => c.type === "thread.turn.start" && c.threadId === reviewerThreadId,
+          ).length;
+          yield* drainTimes(scheduler, 2);
+          // turnWindingDown saw reviewerThreadId still running -> stays waiting-resource, no premature dispatch!
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getItem(item1.itemId)).status,
+            "waiting-resource",
+          );
+          assert.strictEqual(
+            world.commands.filter(
+              (c) => c.type === "thread.turn.start" && c.threadId === reviewerThreadId,
+            ).length,
+            turnStartsBeforeWindDown,
+          );
+
+          // Reviewer 1 finishes turn 1 with AGENT_STOP -> settled without grading (no review-not-submitted!).
+          settleTurnCompleted(world, reviewerThreadId, "2026-12-28T12:00:05.000Z");
+
+          // Next drain runs grantedLead -> resumes Reviewer 1 into `reviewing` and dispatches to reviewerThreadId!
+          yield* drainTimes(scheduler, 2);
+          const resumedItem = Option.getOrThrow(yield* store.getItem(item1.itemId));
+          const resumedReview = Option.getOrThrow(yield* store.getReview(review1!.reviewId));
+          assert.strictEqual(resumedItem.status, "reviewing");
+          assert.strictEqual(resumedItem.attention, null);
+          assert.strictEqual(resumedItem.activeReviewId, review1!.reviewId);
+          assert.strictEqual(resumedReview.status, "running");
+          assert.notStrictEqual(resumedReview.promptMessageId, initialPromptMsgId);
+          assert.isNotNull(resumedReview.promptDispatchedAt);
+
+          const reviewerTurnStarts = world.commands.filter(
+            (c): c is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
+              c.type === "thread.turn.start" && c.threadId === reviewerThreadId,
+          );
+          assert.strictEqual(reviewerTurnStarts.length, turnStartsBeforeWindDown + 1);
+          const resumeTurn = reviewerTurnStarts.at(-1)!;
+          assert.strictEqual(resumeTurn.message.messageId, resumedReview.promptMessageId);
+          assert.include(resumeTurn.message.text, 'Device resource lease granted for "GPU (50%)"');
+
+          // Held lease is bound to reviewerThreadId and survives reconciliation.
+          yield* boards.reconcileResourceLeases();
+          const leasesAfterResume = yield* store.listItemResourceLeases(item1.itemId);
+          assert.strictEqual(leasesAfterResume.length, 1);
+          assert.strictEqual(leasesAfterResume[0]?.state, "held");
+          assert.strictEqual(leasesAfterResume[0]?.threadId, reviewerThreadId);
+        }),
+      ),
+  );
+
+  it.effect(
+    "applies Goes first priority preemption for a contended Reviewer and resumes the Reviewer in reviewing",
+    () =>
+      withWorld((world) =>
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const gpu = VibeHostResourceName.make("GPU");
+          yield* boards.updateBoard({
+            projectId: projectA,
+            maxConcurrentAgents: NonNegativeInt.make(2),
+            hostResources: [{ name: gpu, mode: "percentage", capacity: NonNegativeInt.make(90) }],
+          });
+
+          const ordinary = yield* boards.createItem({
+            projectId: projectA,
+            title: "Ordinary GPU build",
+            description: "Small.",
+            requiredResources: [
+              { resource: gpu, amount: NonNegativeInt.make(50), unit: "percent" },
+            ],
+          });
+          const priorityTicket = yield* boards.createItem({
+            projectId: projectA,
+            title: "Urgent review ticket",
+            description: "Small.",
+            priorityResourceAllocation: true,
+          });
+          yield* drainTimes(scheduler, 4);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getItem(ordinary.itemId)).status,
+            "working",
+          );
+
+          // Urgent ticket hands in and enters reviewing.
+          const { review: urgentReview } = yield* handInAndStartReview(
+            world,
+            boards,
+            scheduler,
+            store,
+            priorityTicket.itemId,
+          );
+          assert.isNotNull(urgentReview);
+          const reviewerThreadId = urgentReview!.reviewerThreadId;
+
+          // Urgent Reviewer requests GPU 50% -> enters waiting-resource, ends its turn.
+          const req = yield* callResourceLease(reviewerThreadId, {
+            action: "request",
+            resource: "GPU",
+            amount: 50,
+            unit: "percent",
+          });
+          assert.strictEqual(req.result.status, "waiting");
+          settleTurnCompleted(world, reviewerThreadId, "2026-12-28T12:00:05.000Z");
+
+          // Scheduler freeDevices preempts the ordinary GPU holder and grants GPU to the urgent Reviewer!
+          const ordinaryThreadId = Option.getOrThrow(
+            yield* store.getItem(ordinary.itemId),
+          ).workerThreadId!;
+          yield* drainTimes(scheduler, 4);
+          const afterOrdinary = Option.getOrThrow(yield* store.getItem(ordinary.itemId));
+          const afterUrgent = Option.getOrThrow(yield* store.getItem(priorityTicket.itemId));
+          assert.isTrue(
+            world.commands.some(
+              (c) => c.type === "thread.turn.interrupt" && c.threadId === ordinaryThreadId,
+            ),
+          );
+          // Ordinary holder was paused and now waits behind the urgent Reviewer for GPU.
+          assert.strictEqual(afterOrdinary.status, "waiting-resource");
+          assert.strictEqual(afterUrgent.status, "reviewing");
+          const urgentLeases = yield* store.listItemResourceLeases(priorityTicket.itemId);
+          assert.strictEqual(urgentLeases.length, 1);
+          assert.strictEqual(urgentLeases[0]?.state, "held");
+          assert.strictEqual(urgentLeases[0]?.threadId, reviewerThreadId);
+        }),
+      ),
+  );
+
+  it.effect(
+    "returns a waiting-resource Reviewer cleanly to reviewing when releasing its wait or turning off saved reservations",
+    () =>
+      withWorld((world) =>
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const gpu = VibeHostResourceName.make("GPU");
+          yield* boards.updateBoard({
+            projectId: projectA,
+            maxConcurrentAgents: NonNegativeInt.make(2),
+            hostResources: [{ name: gpu, mode: "percentage", capacity: NonNegativeInt.make(90) }],
+          });
+          yield* boards.updateBoard({
+            projectId: projectB,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+          });
+
+          // Project B holds GPU 50%.
+          const holderB = yield* boards.createItem({
+            projectId: projectB,
+            title: "Project B holder",
+            description: "Small.",
+            requiredResources: [
+              { resource: gpu, amount: NonNegativeInt.make(50), unit: "percent" },
+            ],
+          });
+          const itemA = yield* boards.createItem({
+            projectId: projectA,
+            title: "Reviewer release-wait test",
+            description: "Small.",
+          });
+          yield* drainTimes(scheduler, 4);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getItem(holderB.itemId)).status,
+            "working",
+          );
+
+          // 1. Mid-review on-demand wait cleared by Reviewer calling release -> returns to reviewing (not queued).
+          const { review } = yield* handInAndStartReview(
+            world,
+            boards,
+            scheduler,
+            store,
+            itemA.itemId,
+          );
+          assert.isNotNull(review);
+          const reviewerThreadId = review!.reviewerThreadId;
+          const waited = yield* callResourceLease(reviewerThreadId, {
+            action: "request",
+            resource: "GPU",
+            amount: 50,
+            unit: "percent",
+          });
+          assert.strictEqual(waited.result.status, "waiting");
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getItem(itemA.itemId)).status,
+            "waiting-resource",
+          );
+          yield* callResourceLease(reviewerThreadId, { action: "release", resource: "GPU" });
+          const afterRelease = Option.getOrThrow(yield* store.getItem(itemA.itemId));
+          assert.strictEqual(afterRelease.status, "reviewing");
+          assert.strictEqual(afterRelease.activeReviewId, review!.reviewId);
+
+          // 2. Pre-start Reviewer wait cleared when owner turns off saved reservations -> resumes reviewing (not queued).
+          const itemC = yield* boards.createItem({
+            projectId: projectA,
+            title: "Pre-start review wait cleared",
+            description: "Small.",
+            requiredResources: [
+              { resource: gpu, amount: NonNegativeInt.make(50), unit: "percent" },
+            ],
+          });
+          // Temporarily release B so itemC's Builder can run and submit, then B re-acquires before startReview.
+          const holderBThread = Option.getOrThrow(
+            yield* store.getItem(holderB.itemId),
+          ).workerThreadId!;
+          yield* callResourceLease(holderBThread, { action: "release", resource: "GPU" });
+          yield* drainTimes(scheduler, 4);
+          const workingC = Option.getOrThrow(yield* store.getItem(itemC.itemId));
+          assert.strictEqual(workingC.status, "working");
+          yield* submitWorkWithInspection(boards, workingC.workerThreadId!, "Done.");
+          const sql = yield* SqlClient.SqlClient;
+          const doneAtC = DateTime.formatIso(yield* DateTime.now);
+          if (workingC.promptMessageId) {
+            yield* sql`
+              INSERT OR REPLACE INTO projection_turns
+                (thread_id, turn_id, pending_message_id, state, requested_at, started_at, completed_at, checkpoint_files_json)
+              VALUES (
+                ${workingC.workerThreadId!}, ${`turn-c-${workingC.promptSeq}`}, ${workingC.promptMessageId}, 'completed',
+                ${doneAtC}, ${doneAtC}, ${doneAtC}, '[]'
+              )
+            `;
+          }
+          settleTurnCompleted(
+            world,
+            workingC.workerThreadId!,
+            doneAtC,
+            `turn-c-${workingC.promptSeq}`,
+          );
+          // Project B re-takes GPU 50% before startReview runs.
+          yield* callResourceLease(holderBThread, {
+            action: "request",
+            resource: "GPU",
+            amount: 50,
+            unit: "percent",
+          });
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS + 1));
+          yield* drainTimes(scheduler, 4);
+          const waitingC = Option.getOrThrow(yield* store.getItem(itemC.itemId));
+          assert.strictEqual(waitingC.status, "waiting-resource");
+          assert.isNotNull(waitingC.activeReviewId);
+
+          // Owner turns off saved reservations on itemC -> returns straight to reviewing!
+          yield* boards.updateItem({ itemId: itemC.itemId, requiredResources: [] });
+          const resumedC = Option.getOrThrow(yield* store.getItem(itemC.itemId));
+          assert.strictEqual(resumedC.status, "reviewing");
+          assert.strictEqual(resumedC.activeReviewId, waitingC.activeReviewId);
+        }),
+      ),
+  );
+
+  it.effect(
+    "pre-reserves saved requiredResources on non-fast review start and skips pre-reservation on fastMode reviews while allowing on-demand requests",
+    () =>
+      withWorld((world) =>
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const gpu = VibeHostResourceName.make("GPU");
+          const cpu = VibeHostResourceName.make("CPU");
+          yield* boards.updateBoard({
+            projectId: projectA,
+            maxConcurrentAgents: NonNegativeInt.make(2),
+            hostResources: [
+              { name: gpu, mode: "percentage", capacity: NonNegativeInt.make(90) },
+              { name: cpu, mode: "percentage", capacity: NonNegativeInt.make(90) },
+            ],
+          });
+          yield* boards.updateBoard({
+            projectId: projectB,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+          });
+
+          // 1. Non-fast ticket with saved GPU 50%: when GPU is free on review start, Reviewer reserves it immediately.
+          const standardItem = yield* boards.createItem({
+            projectId: projectA,
+            title: "Standard heavy review",
+            description: "Small.",
+            requiredResources: [
+              { resource: gpu, amount: NonNegativeInt.make(50), unit: "percent" },
+            ],
+          });
+          yield* drainTimes(scheduler, 4);
+          const { item: stdReviewing, review: stdReview } = yield* handInAndStartReview(
+            world,
+            boards,
+            scheduler,
+            store,
+            standardItem.itemId,
+          );
+          assert.strictEqual(stdReviewing.status, "reviewing");
+          assert.isNotNull(stdReview);
+          const stdLeases = yield* store.listItemResourceLeases(standardItem.itemId);
+          assert.strictEqual(stdLeases.length, 1);
+          assert.strictEqual(stdLeases[0]?.origin, "reserved");
+          assert.strictEqual(stdLeases[0]?.state, "held");
+          assert.strictEqual(stdLeases[0]?.threadId, stdReview!.reviewerThreadId);
+
+          // 2. Fast-mode ticket with saved GPU 50%: even while GPU 50% is ALREADY held by standardItem's Reviewer,
+          //    fast-mode review skips pre-reservation and starts reviewing immediately, yet still allows on-demand request!
+          const fastItem = yield* boards.createItem({
+            projectId: projectB,
+            title: "Fast static review",
+            description: "Small.",
+            fastMode: true,
+            requiredResources: [
+              { resource: gpu, amount: NonNegativeInt.make(50), unit: "percent" },
+            ],
+          });
+          // Release standardItem briefly so fastItem's Builder can start, submit, and release GPU.
+          yield* callResourceLease(stdReview!.reviewerThreadId, {
+            action: "release",
+            resource: "GPU",
+          });
+          yield* drainTimes(scheduler, 4);
+          const fastWorking = Option.getOrThrow(yield* store.getItem(fastItem.itemId));
+          assert.strictEqual(fastWorking.status, "working");
+          yield* submitWorkWithInspection(boards, fastWorking.workerThreadId!, "Quick fix.", true);
+          const sql = yield* SqlClient.SqlClient;
+          const doneAtFast = DateTime.formatIso(yield* DateTime.now);
+          if (fastWorking.promptMessageId) {
+            yield* sql`
+              INSERT OR REPLACE INTO projection_turns
+                (thread_id, turn_id, pending_message_id, state, requested_at, started_at, completed_at, checkpoint_files_json)
+              VALUES (
+                ${fastWorking.workerThreadId!}, ${`turn-fast-${fastWorking.promptSeq}`}, ${fastWorking.promptMessageId}, 'completed',
+                ${doneAtFast}, ${doneAtFast}, ${doneAtFast}, '[]'
+              )
+            `;
+          }
+          settleTurnCompleted(
+            world,
+            fastWorking.workerThreadId!,
+            doneAtFast,
+            `turn-fast-${fastWorking.promptSeq}`,
+          );
+
+          // Standard Reviewer re-acquires GPU 50% so GPU is busy when fastItem starts review.
+          const stdReacquire = yield* callResourceLease(stdReview!.reviewerThreadId, {
+            action: "request",
+            resource: "GPU",
+            amount: 50,
+            unit: "percent",
+          });
+          assert.strictEqual(stdReacquire.result.status, "granted");
+
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS + 1));
+          yield* drainTimes(scheduler, 5);
+          const fastReviewing = Option.getOrThrow(yield* store.getItem(fastItem.itemId));
+          const fastReview = Option.getOrThrow(
+            yield* store.getReview(fastReviewing.activeReviewId as never),
+          );
+          assert.strictEqual(fastReviewing.status, "reviewing");
+          assert.strictEqual(fastReview.fastMode, true);
+          assert.deepStrictEqual(yield* store.listItemResourceLeases(fastItem.itemId), []);
+
+          // Fast Reviewer can still request an on-demand lease (e.g. CPU 20%) if needed.
+          const fastOnDemand = yield* callResourceLease(fastReview.reviewerThreadId, {
+            action: "request",
+            resource: "CPU",
+            amount: 20,
+            unit: "percent",
+          });
+          assert.strictEqual(fastOnDemand.result.status, "granted");
+          assert.strictEqual(
+            (yield* store.listItemResourceLeases(fastItem.itemId))[0]?.threadId,
+            fastReview.reviewerThreadId,
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "releases Reviewer leases on submitReview and review cancel, and revoking a Reviewer lease interrupts reviewerThreadId while respecting unsettled tracked processes",
+    () =>
+      withWorld((world, dirs) =>
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const editor = VibeHostResourceName.make("Unity Editor");
+          yield* boards.updateBoard({
+            projectId: projectA,
+            maxConcurrentAgents: NonNegativeInt.make(3),
+            hostResources: [{ name: editor, mode: "count", capacity: NonNegativeInt.make(1) }],
+          });
+          yield* boards.updateBoard({
+            projectId: projectB,
+            maxConcurrentAgents: NonNegativeInt.make(2),
+          });
+
+          // 1. Automatic release on submitReview promotes a waiting Builder immediately.
+          const reviewed = yield* boards.createItem({
+            projectId: projectA,
+            title: "Reviewed item holding Unity",
+            description: "Acceptance:\n- Shader lighting pass runs without clipping.",
+          });
+          const waiter = yield* boards.createItem({
+            projectId: projectB,
+            title: "Waiting builder",
+            description: "Small.",
+          });
+          yield* drainTimes(scheduler, 4);
+          const { item: revItem1, review: rev1 } = yield* handInAndStartReview(
+            world,
+            boards,
+            scheduler,
+            store,
+            reviewed.itemId,
+          );
+          assert.isNotNull(rev1);
+          const revRevision = reviewRevision(revItem1, rev1!);
+          const revThread1 = rev1!.reviewerThreadId;
+          yield* callResourceLease(revThread1, { action: "request", resource: "Unity Editor" });
+          const waiterThread = Option.getOrThrow(
+            yield* store.getItem(waiter.itemId),
+          ).workerThreadId!;
+          const waiterReq = yield* callResourceLease(waiterThread, {
+            action: "request",
+            resource: "Unity Editor",
+          });
+          assert.strictEqual(waiterReq.result.status, "waiting");
+
+          yield* boards.reportProgress({
+            threadId: revThread1,
+            text: "Independently checked C1.",
+            inspection: {
+              action: "review",
+              criterion: "C1",
+              revision: revRevision!,
+              expected:
+                "Shader lighting pass outputs non-zero specular intensity without clipping.",
+              observation:
+                "Verified shader lighting output in review worktree: specular intensity measured 0.72 without clipping.",
+              artifact: "src/lighting.ts:42",
+              discrepancy: false,
+            },
+          });
+          yield* boards.submitReview({
+            threadId: revThread1,
+            grades: [{ discipline: "Correctness", grade: "A+", findings: "" }],
+            summary: "Looks great.",
+            evidence: {
+              revision: revRevision!,
+              reconciliation: "Independent reviewer observation matched builder check on C1.",
+              checks: [
+                {
+                  criterion: "C1",
+                  kind: "inspection",
+                  source: "reviewer",
+                  status: "passed",
+                  steps:
+                    "Inspected src/lighting.ts:42 and verified shader lighting output in review worktree.",
+                  result: "Shader lighting pass produced 0.72 specular intensity with no clipping.",
+                  artifact: "src/lighting.ts:42",
+                },
+              ],
+            },
+          });
+          assert.deepStrictEqual(yield* store.listItemResourceLeases(reviewed.itemId), []);
+          assert.strictEqual(
+            (yield* store.listItemResourceLeases(waiter.itemId))[0]?.state,
+            "granted",
+          );
+          // Clean up waiter's grant for next sub-test.
+          yield* boards.moveItem({ itemId: waiter.itemId, beforeItemId: null });
+          yield* boards.updateBoard({ projectId: projectB, status: "running", autoDequeue: true });
+
+          // 2. Owner revoke on active Reviewer with a live stubborn tracked process:
+          //    interrupts reviewerThreadId, pauses cleanly without stranding Reviewer chat,
+          //    keeps lease held until process settles, then promotes waiter.
+          const revokedItem = yield* boards.createItem({
+            projectId: projectA,
+            title: "Revoked reviewer item",
+            description: "Small.",
+          });
+          yield* drainTimes(scheduler, 4);
+          const { item: revItem2, review: rev2 } = yield* handInAndStartReview(
+            world,
+            boards,
+            scheduler,
+            store,
+            revokedItem.itemId,
+          );
+          assert.strictEqual(revItem2.status, "reviewing");
+          assert.isNotNull(rev2);
+          const revThread2 = rev2!.reviewerThreadId;
+
+          const lease2 = yield* callResourceLease(revThread2, {
+            action: "request",
+            resource: "Unity Editor",
+          });
+          assert.strictEqual(lease2.result.status, "granted");
+
+          // Attach a live stubborn process session to the Reviewer thread.
+          yield* store.processes!.start(revThread2, revItem2.worktreePath ?? dirs.rootA);
+          yield* store.processes!.finishLaunch(revThread2);
+          ownedCommand(
+            { command: "unity-verify", args: [], shell: false },
+            { SOLLA_THREAD_ID: revThread2 },
+          );
+          const token2 = currentSession(revThread2)!;
+          world.liveProcesses.set(token2, [
+            { pid: 4242, group: 4242, session: 4242, started: "500", executable: "unity-verify" },
+          ]);
+          world.stubbornTokens.add(token2);
+          yield* store.processes!.sweep;
+
+          // Waiter on project B queues behind revThread2.
+          const waiter2 = yield* boards.createItem({
+            projectId: projectB,
+            title: "Waiter after revoke",
+            description: "Small.",
+          });
+          yield* drainTimes(scheduler, 4);
+          const waiter2Thread = Option.getOrThrow(
+            yield* store.getItem(waiter2.itemId),
+          ).workerThreadId!;
+          const waiter2Req = yield* callResourceLease(waiter2Thread, {
+            action: "request",
+            resource: "Unity Editor",
+          });
+          assert.strictEqual(waiter2Req.result.status, "waiting");
+
+          // Owner revokes Reviewer's lease.
+          yield* boards.revokeResourceLease({
+            projectId: projectA,
+            leaseId: lease2.result.leaseId!,
+          });
+
+          // Reviewer thread was interrupted, review was invalidated, and item paused cleanly.
+          assert.isTrue(
+            world.commands.some(
+              (c) => c.type === "thread.turn.interrupt" && c.threadId === revThread2,
+            ),
+          );
+          const pausedAfterRevoke = Option.getOrThrow(yield* store.getItem(revokedItem.itemId));
+          const invalidatedReview = Option.getOrThrow(yield* store.getReview(rev2!.reviewId));
+          assert.strictEqual(pausedAfterRevoke.status, "needs-you");
+          assert.strictEqual(pausedAfterRevoke.attention?.kind, "stopped");
+          assert.strictEqual(pausedAfterRevoke.activeReviewId, null);
+          assert.strictEqual(invalidatedReview.status, "invalid");
+
+          // While stubborn tracked process is still alive, lease stays held and waiter2 stays waiting!
+          assert.strictEqual(
+            (yield* store.listItemResourceLeases(revokedItem.itemId))[0]?.state,
+            "held",
+          );
+          assert.strictEqual(
+            (yield* store.listItemResourceLeases(waiter2.itemId))[0]?.state,
+            "waiting",
+          );
+
+          // Once stubborn process exits and sweeps, lease is deleted and waiter2 promotes to granted!
+          world.stubbornTokens.delete(token2);
+          world.liveProcesses.delete(token2);
+          finishWorkerTurn(world, revThread2);
+          yield* store.processes!.sweep;
+          yield* boards.reconcileResourceLeases();
+          assert.deepStrictEqual(yield* store.listItemResourceLeases(revokedItem.itemId), []);
+          assert.strictEqual(
+            (yield* store.listItemResourceLeases(waiter2.itemId))[0]?.state,
+            "granted",
+          );
+
+          // 3. Cancelling a review via moveItem back to queue also releases Reviewer leases immediately.
+          const cancelItem = yield* boards.createItem({
+            projectId: projectA,
+            title: "Cancelled review item",
+            description: "Small.",
+          });
+          yield* boards.moveItem({ itemId: waiter2.itemId, beforeItemId: null });
+          yield* drainTimes(scheduler, 4);
+          const { review: rev3 } = yield* handInAndStartReview(
+            world,
+            boards,
+            scheduler,
+            store,
+            cancelItem.itemId,
+          );
+          assert.isNotNull(rev3);
+          yield* callResourceLease(rev3!.reviewerThreadId, {
+            action: "request",
+            resource: "Unity Editor",
+          });
+          assert.strictEqual((yield* store.listItemResourceLeases(cancelItem.itemId)).length, 1);
+          yield* boards.moveItem({ itemId: cancelItem.itemId, beforeItemId: null });
+          assert.deepStrictEqual(yield* store.listItemResourceLeases(cancelItem.itemId), []);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getReview(rev3!.reviewId)).status,
+            "invalid",
+          );
+        }),
+      ),
   );
 });
