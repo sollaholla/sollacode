@@ -838,6 +838,13 @@ export function vibeReviewerNudgePrompt(): string {
   return ["Your review has not been submitted yet.", reviewSubmissionPrompt].join("\n");
 }
 
+/** Tells a Reviewer that its folder changed since its last prompt. Null is the project's folder. */
+export function vibeReviewFolderNote(folder: string | null, rebuilt: boolean): string {
+  return rebuilt
+    ? `Your review folder had gone missing, so Vibe rebuilt it at the reviewed commit: ${folder}. Files you had made there are gone, including builds and notes.`
+    : `Your review folder had gone missing and could not be rebuilt. You now work in ${folder ?? "the project's folder"}, which is not disposable. Read only: do not edit, create, delete or commit any file there. ${VIBE_TEMP_SCRATCH_RULE}`;
+}
+
 /** One ticket of a merge group, for the release check of all of them together. */
 export interface VibeReleaseGroupMember {
   readonly itemId: string;

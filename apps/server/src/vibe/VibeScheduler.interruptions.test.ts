@@ -491,6 +491,7 @@ describe("interrupted reviewer", () => {
   };
 
   const folderMissing = "The review folder is missing, so the provider could not start.";
+  const rebuiltNote = "Files you had made there are gone, including builds and notes.";
 
   const pauseFailedStart = Effect.fn("test.pauseFailedStart")(function* (
     world: World,
@@ -522,6 +523,7 @@ describe("interrupted reviewer", () => {
         assert.strictEqual(NodeFS.readFileSync(marker, "utf8"), "kept");
         assert.strictEqual(turnStarts(world).length, starts + 1);
         assert.strictEqual(lastTurnStart(world).threadId, threadId);
+        assert.notInclude(lastTurnStart(world).message.text, rebuiltNote);
         assert.strictEqual((yield* getItem(itemId)).activeReviewId, review.reviewId);
       }),
     ),
@@ -701,7 +703,9 @@ describe("interrupted reviewer", () => {
               .map((turn) => turn.threadId),
             [threadId],
           );
-          assert.include(lastTurnStart(world).message.text, expected);
+          const { text } = lastTurnStart(world).message;
+          assert.include(text, expected);
+          assert.include(text, `rebuilt it at the reviewed commit: ${folder}. ${rebuiltNote}`);
           assert.strictEqual(gitOutput(folder, "rev-parse", "HEAD"), review.reviewedCommit);
           assert.strictEqual(reviewFolderOf(world, threadId), folder);
           const item = yield* getItem(itemId);
@@ -719,10 +723,8 @@ describe("interrupted reviewer", () => {
   it.effect("keeps a review open while its missing folder waits for disk space", () =>
     withReviewerEditRepo((world) =>
       Effect.gen(function* () {
-        const { boards, scheduler, itemId, review, folder, folderAtSend } = yield* awaitFollowUp(
-          world,
-          "an interrupted turn",
-        );
+        const { boards, scheduler, itemId, review, threadId, folder, folderAtSend } =
+          yield* awaitFollowUp(world, "an interrupted turn");
         // More room than any test machine has.
         yield* boards.updateBoard({
           projectId,
@@ -742,6 +744,16 @@ describe("interrupted reviewer", () => {
         yield* scheduler.drain;
         assert.deepEqual(folderAtSend, [true]);
         assert.isUndefined(yield* spaceWaitOf(itemId));
+
+        // The Reviewer hears about the rebuilt folder once.
+        const { message } = lastTurnStart(world);
+        assert.include(message.text, rebuiltNote);
+        yield* recordEvent(threadId, 3, message.messageId);
+        yield* interruptReview(world, threadId, message.messageId);
+        yield* drainSettled;
+        yield* afterGrace;
+        assert.deepEqual(folderAtSend, [true, true]);
+        assert.notInclude(lastTurnStart(world).message.text, rebuiltNote);
       }),
     ),
   );
@@ -760,6 +772,11 @@ describe("interrupted reviewer", () => {
           assert.isFalse(NodeFS.existsSync(folder));
           assert.strictEqual(world.shells.get(threadId)?.worktreePath, item.worktreePath);
           assert.strictEqual(lastFolderMove(world, threadId)?.branch, item.branch);
+          // Its first prompt called the folder disposable. This one is the Builder's.
+          assert.include(
+            lastTurnStart(world).message.text,
+            `You now work in ${item.worktreePath}, which is not disposable. Read only`,
+          );
           assert.strictEqual(turnStarts(world).length, starts + 1);
           assert.strictEqual(item.status, "reviewing");
         }),

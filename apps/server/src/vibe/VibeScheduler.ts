@@ -411,6 +411,7 @@ import {
   reviewSubmissionPrompt,
   vibeReviewerFollowUpPrompt,
   vibeReviewerNudgePrompt,
+  vibeReviewFolderNote,
   vibeReviewerPrompt,
   vibeWorkerMergeResolutionPrompt,
   vibeWorkerResumePrompt,
@@ -2285,9 +2286,12 @@ export const make = Effect.gen(function* () {
     reviewCheckouts.set(itemId, fresh);
     return fresh;
   };
+  /** What a Reviewer has to know about a folder that changed under it, for its next prompt. */
+  const reviewFolderNotes = new Map<VibeItemId, string>();
   const forgetReviewCheckout = (item: Pick<VibeItemRecord, "itemId" | "projectId">) =>
     Effect.suspend(() => {
       reviewCheckouts.delete(item.itemId);
+      reviewFolderNotes.delete(item.itemId);
       return boards.setSpaceWait(item, "reviewing", null);
     });
 
@@ -2508,6 +2512,7 @@ export const make = Effect.gen(function* () {
       reviewCheckouts.delete(item.itemId);
       return true;
     }
+    reviewFolderNotes.set(item.itemId, vibeReviewFolderNote(folder, checkout.kind === "ready"));
     yield* boards.wake;
     return false;
   });
@@ -3131,6 +3136,8 @@ export const make = Effect.gen(function* () {
         }
         const createdAt = yield* nowIso;
         const followUp = input.reviewerFollowUp;
+        const folderNote =
+          followUp && Option.isSome(item) ? reviewFolderNotes.get(item.value.itemId) : undefined;
         if (followUp) {
           // Preparing a diff or switching models can race a stop or a verdict.
           // Recheck the source prompt under the board lock before replacing it.
@@ -3256,7 +3263,7 @@ export const make = Effect.gen(function* () {
           message: {
             messageId: input.messageId,
             role: "user",
-            text: input.text,
+            text: folderNote ? `${input.text}\n\n${folderNote}` : input.text,
             inputOrigin: "agent-loop",
             attachments: [...(attachments ?? [])],
           },
@@ -3265,6 +3272,7 @@ export const make = Effect.gen(function* () {
           interactionMode: "agent",
           createdAt,
         });
+        if (folderNote && Option.isSome(item)) reviewFolderNotes.delete(item.value.itemId);
         return true;
       }),
     );
