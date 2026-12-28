@@ -547,34 +547,49 @@ describe("what a row says an item is waiting on", () => {
     assert.match(waiting ?? "", /^Waiting on 长+… \(item-9\)$/u);
   });
 
-  it("names the item to start, and keeps its ID and reason when the titles are long", () => {
+  it("names a stuck item or blocker, and keeps its ID and reason when the titles are long", () => {
     const title = "长".repeat(200);
     const waiter = item("item-1", {
       status: "waiting-merge",
       mergeWait: { ...mergeWait, targetItemTitle: title },
     });
     const parked = item("item-9", { title, status: "merging", workspaceKind: "worktree" });
-    const blocker = item("item-5", { title, status: "queued", mergePriority: true });
-    const rows = (autoDequeue: boolean) => {
-      const base = snapshotOf([waiter, parked, blocker]);
+    const queuedBlocker = item("item-5", { title, status: "queued", mergePriority: true });
+    const stoppedBlocker = item("item-5", { title, status: "needs-you", mergePriority: true });
+    const rows = (items: ReadonlyArray<VibeItem>, autoDequeue: boolean) => {
+      const base = snapshotOf(items);
       return vibeBoardOverviewReply({
         snapshot: { ...base, board: { ...base.board, autoDequeue } },
         summary: "Board.",
         nowMs,
       }).board.items?.map((row) => row.waitingOn);
     };
-    const [waiting, merging, queued] = rows(false) ?? [];
+    // A runnable queued blocker starts by itself on Manual as well as Auto.
+    assert.match(
+      rows([waiter, parked, queuedBlocker], false)?.[0] ?? "",
+      /^Waiting on 长+… \(item-9\)$/u,
+    );
+    assert.match(
+      rows([waiter, parked, queuedBlocker], true)?.[0] ?? "",
+      /^Waiting on 长+… \(item-9\)$/u,
+    );
+    // A stopped blocker still names itself with its ID and reason on both Manual and Auto.
+    const [waiting, merging, blocked] = rows([waiter, parked, stoppedBlocker], false) ?? [];
     assert.match(
       waiting ?? "",
-      /^Waiting on 长+… to merge\. It is held up by 长+…, which is queued and needs Start\. \(item-5\)$/u,
+      /^Waiting on 长+… to merge\. It is held up by 长+…, which needs you\. \(item-5\)$/u,
     );
     assert.match(
       merging ?? "",
-      /^Waiting to merge, held up by 长+…, which is queued and needs Start\. \(item-5\)$/u,
+      /^Waiting to merge, held up by 长+…, which needs you\. \(item-5\)$/u,
     );
-    assert.isUndefined(queued);
-    // On Auto the blocker starts by itself, so the ordinary wording stays.
-    assert.match(rows(true)?.[0] ?? "", /^Waiting on 长+… \(item-9\)$/u);
+    assert.strictEqual(blocked, "The owner");
+    // An ordinary queued item on Manual still reports needs Start.
+    const queuedOrdinary = item("item-9", { title, status: "queued" });
+    assert.match(
+      rows([waiter, queuedOrdinary], false)?.[0] ?? "",
+      /^Waiting on 长+…, which is queued and needs Start\. \(item-9\)$/u,
+    );
   });
 });
 

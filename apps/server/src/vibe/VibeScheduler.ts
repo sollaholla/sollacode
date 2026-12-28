@@ -130,6 +130,7 @@ import {
   vibeGradeRank,
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
+  vibeItemHoldsBoard,
   vibeCanActivate,
   vibeCanResume,
   isVibeUsageLimitedAttention,
@@ -10661,6 +10662,11 @@ export const make = Effect.gen(function* () {
     /** Items this pass leaves queued. Grows while the queue is searched for one that fits. */
     const waitingForSpace = new Set<VibeItemId>();
     const tightDiskBoards = new Set<ProjectId>();
+    const isNonRunnableDeployHold = (item: Pick<VibeItemRecord, "deployRecovery">) =>
+      item.deployRecovery?.capacityHold === true || item.deployRecovery?.targetBranch === null;
+    const isRunnableQueuedMergePriority = (
+      item: Pick<VibeItemRecord, "status" | "mergePriority" | "mergeAfter" | "deployRecovery">,
+    ) => vibeItemHoldsBoard(item) && !isNonRunnableDeployHold(item);
     const probeWorktreeHeadroom = (boardsToProbe: ReadonlyArray<VibeStoredBoard>) =>
       Effect.gen(function* () {
         for (const board of boardsToProbe) {
@@ -10689,7 +10695,9 @@ export const make = Effect.gen(function* () {
             (item) =>
               (board.autoDequeue !== false ||
                 spaceRetries.has(item.itemId) ||
-                item.preemptedAt != null) &&
+                item.preemptedAt != null ||
+                isRunnableQueuedMergePriority(item)) &&
+              !isNonRunnableDeployHold(item) &&
               !vibeItemHoldVetoed(item) &&
               (item.startedAt !== null ||
                 item.workerThreadId !== null ||
@@ -11591,41 +11599,37 @@ export const make = Effect.gen(function* () {
             )
               continue;
             if (memoryHeld()) continue;
-            // On a manual board only items the owner already started (space-wait retries or
-            // holders paused for priority preemption) may resume by themselves.
+            // On a manual board only runnable merge-priority holds and items the owner already
+            // started (space-wait retries or holders paused for priority preemption) may start
+            // or resume by themselves.
             let nextId: VibeItemId | null;
-            if (manualBoard) {
+            if (gate.blockerId !== null) {
+              nextId = gate.blockerQueued && !gate.blockerIsCapacityHold ? gate.blockerId : null;
+            } else if (manualBoard) {
               const spaceRetryId =
                 [...spaceRetries].find(
                   ([itemId, retry]) =>
-                    retry.manual &&
-                    retry.projectId === projectId &&
-                    !waitingForSpace.has(itemId) &&
-                    (gate.blockerId === null || gate.blockerId === itemId),
+                    retry.manual && retry.projectId === projectId && !waitingForSpace.has(itemId),
                 )?.[0] ?? null;
               if (spaceRetryId !== null) {
                 nextId = spaceRetryId;
               } else {
-                const preemptedId = yield* store.nextQueuedItemId(
-                  projectId,
-                  yield* nowIso,
-                  waitingForSpace,
-                  { onlyPreempted: true },
-                );
-                nextId =
-                  preemptedId !== null &&
-                  (gate.blockerId === null || gate.blockerId === preemptedId)
-                    ? preemptedId
-                    : null;
+                nextId = yield* store.nextQueuedItemId(projectId, yield* nowIso, waitingForSpace, {
+                  onlyPreempted: true,
+                });
               }
             } else {
-              nextId =
-                gate.blockerId ??
-                (yield* store.nextQueuedItemId(projectId, yield* nowIso, waitingForSpace));
+              nextId = yield* store.nextQueuedItemId(projectId, yield* nowIso, waitingForSpace);
             }
             if (nextId === null) continue;
             const next = Option.getOrNull(yield* store.getItem(nextId));
-            if (next === null || next.status !== "queued" || isVibeContained(next)) continue;
+            if (
+              next === null ||
+              next.status !== "queued" ||
+              isVibeContained(next) ||
+              isNonRunnableDeployHold(next)
+            )
+              continue;
             // Pausing can requeue an item while its merge step is still landing. Let that
             // step finish first; it wakes the scheduler when it does.
             if ((yield* Ref.get(inFlightItems)).has(nextId)) continue;

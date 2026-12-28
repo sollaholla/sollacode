@@ -5106,6 +5106,8 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
             (entry) => entry.deployRecovery?.releaseId === second.releaseId,
           );
           assert.ok(recoveryBeforeHold?.deployRecovery);
+          assert.strictEqual(recoveryBeforeHold.status, "working");
+          yield* boards.moveItem({ itemId: recoveryBeforeHold.itemId, beforeItemId: null });
           yield* boards.decideHold(
             {
               itemId: recoveryBeforeHold.itemId,

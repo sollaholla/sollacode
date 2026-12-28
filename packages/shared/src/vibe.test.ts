@@ -298,13 +298,24 @@ describe("vibe columns", () => {
     expect(hold(queued, { boardStatus: "paused" })).toBe(
       "The board is paused. Resume it to start the blocker.",
     );
-    expect(hold(queued, { autoDequeue: false })).toBe("Start the blocker manually to continue.");
+    expect(hold(queued, { boardStatus: "paused", autoDequeue: false })).toBe(
+      "The board is paused. Resume it to start the blocker.",
+    );
+    expect(hold(queued, { autoDequeue: false })).toBe(
+      "It starts as soon as an agent slot frees up. Other board work waits until it lands.",
+    );
+    expect(
+      hold({ status: "queued", mergeResolution: null, deployRecovery }, { autoDequeue: false }),
+    ).toBe("It takes the next free agent slot. New starts and merges wait until it finishes.");
     const usagePause = {
       itemId: VibeItemId.make("usage-paused"),
       status: "needs-you" as const,
       attention: { kind: "usage-limit" as const, message: "Builder paused on a usage limit.", at },
     };
     expect(hold(queued, { items: [usagePause] })).toContain(
+      "does not start on its own while another item is paused on a usage limit. Escalate it",
+    );
+    expect(hold(queued, { autoDequeue: false, items: [usagePause] })).toContain(
       "does not start on its own while another item is paused on a usage limit. Escalate it",
     );
     // A Reviewer pause does not stop pickup, so it does not explain the wait.
@@ -490,19 +501,57 @@ describe("vibe columns", () => {
       expect(stuckOn([waiter, target], board)).toBe(expected);
     });
 
-    it("names the queued blocker for everything its hold keeps waiting", () => {
+    it("names a stuck blocker for everything its hold keeps waiting, while runnable queued blockers start on Manual too", () => {
       const parked = item("B", "merging");
-      expect(stuckOn([waiter, parked, blocker])).toBe("C needs-start start");
+      // A runnable queued blocker starts automatically on both Manual and Auto boards.
+      expect(stuckOn([waiter, parked, blocker])).toBeNull();
       expect(stuckOn([waiter, parked, blocker], auto)).toBeNull();
-      expect(stuckOn([waiter, item("B", "queued"), blocker])).toBe("C needs-start start");
-      expect(stuckOn([item("A", "merging"), blocker])).toBe("C needs-start start");
-      expect(stuckOn([item("A", "waiting-resource"), blocker])).toBe("C needs-start start");
-      expect(stuckOn([item("A", "waiting-merge", waitingOn("B", "ready")), blocker])).toBe(
-        "C needs-start start",
+      expect(stuckOn([waiter, item("B", "queued"), blocker])).toBeNull();
+      expect(stuckOn([item("A", "merging"), blocker])).toBeNull();
+      expect(stuckOn([item("A", "waiting-resource"), blocker])).toBeNull();
+      expect(stuckOn([item("A", "waiting-merge", waitingOn("B", "ready")), blocker])).toBeNull();
+      // A runnable queued blocker on Manual still reports paused boards, usage limits, and non-runnable/stopped holds.
+      expect(stuckOn([waiter, parked, blocker], { boardStatus: "paused" })).toBe(
+        "C board-paused open",
+      );
+      expect(stuckOn([waiter, parked, blocker, usagePaused])).toBe("U usage-limit open");
+      expect(
+        stuckOn([
+          waiter,
+          parked,
+          item("C", "queued", {
+            mergePriority: true,
+            deployRecovery: { ...deployRecovery, capacityHold: true },
+          }),
+        ]),
+      ).toBe("C hold-decision open");
+      expect(
+        stuckOn([
+          waiter,
+          parked,
+          item("C", "queued", {
+            mergePriority: true,
+            deployRecovery: { ...deployRecovery, targetBranch: null },
+          }),
+        ]),
+      ).toBe("C hold-decision open");
+      expect(stuckOn([waiter, parked, { ...blocker, status: "needs-you" }])).toBe(
+        "C needs-you open",
       );
       expect(stuckOn([waiter, parked, { ...blocker, status: "needs-you" }], auto)).toBe(
         "C needs-you open",
       );
+      // A merge-priority item whose own merge is held on purpose does not hold the board, so Manual still needs Start.
+      expect(
+        stuckOn([
+          waiter,
+          item("B", "queued", {
+            mergePriority: true,
+            mergeResolution,
+            mergeAfter: { condition: { kind: "release" }, mergeWhenMet: false, setAt: at },
+          }),
+        ]),
+      ).toBe("B needs-start start");
       // A blocker or an audit that is running gets there by itself.
       expect(stuckOn([waiter, parked, { ...blocker, status: "working" }])).toBeNull();
       expect(stuckOn([waiter, { ...parked, releaseAuditRunning: true }, blocker])).toBeNull();
@@ -584,11 +633,13 @@ describe("vibe columns", () => {
       expect(
         words(after({ kind: "release" }, { metAt: at }), [], { boardStatus: "paused" }),
       ).toEqual(["Ready to merge, but the board is paused.", "Ready to merge · Board paused"]);
-      // Once the hold is over, a stopped priority ticket is what keeps the merge waiting.
+      // Once the hold is over, a runnable queued priority ticket starts on its own, while a
+      // stopped priority ticket is what keeps the merge waiting.
       const over = after({ kind: "release" }, { metAt: at });
-      expect(words(over, [blocker])).toEqual([
-        "Waiting to merge, held up by Ticket C, which is queued and needs Start.",
-        "Waiting to merge behind Ticket C · Needs Start",
+      expect(words(over, [blocker])).toBeNull();
+      expect(words(over, [{ ...blocker, status: "needs-you" }])).toEqual([
+        "Waiting to merge, held up by Ticket C, which needs you.",
+        "Waiting to merge behind Ticket C · Needs you",
       ]);
       expect(words(over, [blocker], { boardStatus: "paused" })).toEqual([
         "Ready to merge, but the board is paused.",
@@ -708,18 +759,22 @@ describe("vibe columns", () => {
         "Waiting on Ticket B, which is queued and needs Start.",
         "Waiting on Ticket B · Needs Start",
       ]);
-      expect(words([waiter, item("B", "merging"), blocker])).toEqual([
-        "Waiting on Ticket B to merge. It is held up by Ticket C, which is queued and needs Start.",
-        "Held up by Ticket C · Needs Start",
+      const stoppedBlocker = { ...blocker, status: "needs-you" as const };
+      expect(words([waiter, item("B", "merging"), blocker])).toBeNull();
+      expect(words([waiter, item("B", "merging"), stoppedBlocker])).toEqual([
+        "Waiting on Ticket B to merge. It is held up by Ticket C, which needs you.",
+        "Held up by Ticket C · Needs you",
       ]);
-      expect(words([item("A", "merging"), blocker])).toEqual([
-        "Waiting to merge, held up by Ticket C, which is queued and needs Start.",
-        "Waiting to merge behind Ticket C · Needs Start",
+      expect(words([item("A", "merging"), blocker])).toBeNull();
+      expect(words([item("A", "merging"), stoppedBlocker])).toEqual([
+        "Waiting to merge, held up by Ticket C, which needs you.",
+        "Waiting to merge behind Ticket C · Needs you",
       ]);
       const ready = item("A", "waiting-merge", waitingOn("B", "ready"));
-      expect(words([ready, blocker])).toEqual([
-        "Ready to resume, but held up by Ticket C, which is queued and needs Start.",
-        "Held up by Ticket C · Needs Start",
+      expect(words([ready, blocker])).toBeNull();
+      expect(words([ready, stoppedBlocker])).toEqual([
+        "Ready to resume, but held up by Ticket C, which needs you.",
+        "Held up by Ticket C · Needs you",
       ]);
       expect(words([ready], { boardStatus: "paused" })).toEqual([
         "Ready to resume, but the board is paused.",
@@ -808,7 +863,7 @@ describe("vibe columns", () => {
       "It is running now. New starts and merges wait until it finishes.",
     );
     expect(hold("queued", [building], { autoDequeue: false })).toBe(
-      "Start the blocker manually to continue. 1 running item carries on; new starts and merges wait until it finishes.",
+      "It takes the next free agent slot. 1 running item carries on; new starts and merges wait until it finishes.",
     );
     expect(hold("queued", [], { boardStatus: "paused" })).toBe(
       "The board is paused. Resume it to start the blocker.",

@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
+  CommandId,
   NonNegativeInt,
   VibeHostResourceName,
   VibeReleaseId,
@@ -25,6 +26,7 @@ import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { VibeStore, type VibeItemRecord } from "../persistence/Services/VibeStore.ts";
+import { HOST_MEMORY_CACHE_MS } from "./hostMemory.ts";
 import { VIBE_PROMPT_START_STALL_MS, VibeBoards } from "./VibeBoards.ts";
 import {
   VIBE_MERGE_STALL_MS,
@@ -49,6 +51,7 @@ import {
   projectId,
   runGit,
   settleTurn,
+  spaceWaitOf,
   startItem,
   turnStarts,
 } from "./VibeScheduler.test-fixture.ts";
@@ -1713,6 +1716,415 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
           assert.isNull(after.attention);
         }),
       ),
+    );
+  });
+
+  describe("queued merge-priority auto-dequeue on Manual boards", () => {
+    it.effect(
+      "auto-dequeues queued merge-resolution and runnable deploy-recovery holds on Manual boards while ordinary and untouched Goes-first items stay queued",
+      () =>
+        deployRecoveryFixture(() =>
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* boards.updateBoard({
+              projectId,
+              status: "running",
+              autoDequeue: false,
+              maxConcurrentAgents: NonNegativeInt.make(1),
+            });
+
+            const ordinary = yield* boards.createItem({
+              projectId,
+              title: "Ordinary queued ticket",
+              description: "",
+            });
+            const goesFirst = yield* boards.createItem({
+              projectId,
+              title: "Untouched goes-first ticket",
+              description: "",
+              priorityResourceAllocation: true,
+            });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
+            assert.strictEqual((yield* getItem(goesFirst.itemId)).status, "queued");
+
+            // Fill the single slot, then queue a merge-resolution hold. It waits while busy
+            // and auto-dequeues as soon as the slot frees up.
+            const occupant = yield* boards.createItem({
+              projectId,
+              title: "Occupant",
+              description: "",
+            });
+            yield* boards.startItem(occupant.itemId);
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(occupant.itemId)).status, "working");
+
+            const mergeBlocker = yield* boards.createItem({
+              projectId,
+              title: "Merge conflict hold",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(mergeBlocker.itemId)),
+              mergePriority: true,
+              mergeResolution: {
+                source: "merge-conflict",
+                targetBranch: "main",
+                conflictFiles: ["app.txt"],
+                reviewedCommit: null,
+                detail: "Resolve conflict with main.",
+                since: now,
+              },
+            });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(mergeBlocker.itemId)).status, "queued");
+
+            // Free the slot -> merge-resolution blocker starts automatically on Manual.
+            yield* store.saveItem({
+              ...(yield* getItem(occupant.itemId)),
+              status: "done",
+              completedAt: now,
+            });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(mergeBlocker.itemId)).status, "working");
+            assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
+            assert.strictEqual((yield* getItem(goesFirst.itemId)).status, "queued");
+            assert.isFalse((yield* boards.snapshot(projectId)).board.autoDequeue);
+
+            // Finish the merge blocker, then fail a deploy -> runnable deploy-recovery hold
+            // auto-dequeues on the same Manual board while other queued items stay queued.
+            yield* store.saveItem({
+              ...(yield* getItem(mergeBlocker.itemId)),
+              status: "done",
+              mergePriority: false,
+              mergeResolution: null,
+              completedAt: now,
+            });
+            const failed = yield* launchTestDeploy("v1.0.0");
+            yield* boards.submitDeployResult({
+              threadId: failed.threadId,
+              status: "failed",
+              failureCategory: "rollout",
+              summary: "Rollout failed.",
+            });
+            yield* scheduler.drain;
+            const recovery = (yield* boards.snapshot(projectId)).items.find(
+              (entry) => entry.deployRecovery?.releaseId === failed.releaseId,
+            );
+            assert.ok(recovery);
+            assert.strictEqual(recovery.status, "working");
+            assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
+            assert.strictEqual((yield* getItem(goesFirst.itemId)).status, "queued");
+            assert.isFalse((yield* boards.snapshot(projectId)).board.autoDequeue);
+          }),
+        ),
+    );
+
+    it.effect(
+      "does not auto-dequeue vetoed, cancelled, merge-held, non-runnable, paused, usage-limited, or interrupt-held holds on Manual boards",
+      () =>
+        deployRecoveryFixture((world) =>
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* boards.updateBoard({
+              projectId,
+              status: "running",
+              autoDequeue: false,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+            });
+
+            // 1. Vetoed hold (mergePriority: false, holdVetoedAt set) stays queued.
+            const vetoed = yield* boards.createItem({
+              projectId,
+              title: "Vetoed hold",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(vetoed.itemId)),
+              mergePriority: false,
+              mergeResolution: {
+                source: "release-kickback",
+                targetBranch: "main",
+                conflictFiles: [],
+                reviewedCommit: null,
+                detail: "Needs fix.",
+                since: now,
+                holdVetoedAt: now,
+              },
+            });
+
+            // 2. Cancelled hold (mergePriority: false) stays queued.
+            const cancelled = yield* boards.createItem({
+              projectId,
+              title: "Cancelled hold",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(cancelled.itemId)),
+              mergePriority: true,
+              mergeResolution: {
+                source: "release-kickback",
+                targetBranch: "main",
+                conflictFiles: [],
+                reviewedCommit: null,
+                detail: "Needs fix.",
+                since: now,
+              },
+            });
+            yield* boards.decideHold(
+              { itemId: cancelled.itemId, decision: "cancel", expectedFailedAt: now },
+              "Owner",
+            );
+
+            // 3. Merge-priority item whose merge is held on purpose does not hold the board.
+            const mergeHeld = yield* boards.createItem({
+              projectId,
+              title: "Held merge priority",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(mergeHeld.itemId)),
+              mergePriority: true,
+            });
+            yield* store.setMergeAfter(mergeHeld.itemId, {
+              condition: { kind: "release" },
+              mergeWhenMet: false,
+              setAt: now,
+              setBy: { kind: "owner" },
+            });
+
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(vetoed.itemId)).status, "queued");
+            assert.strictEqual((yield* getItem(cancelled.itemId)).status, "queued");
+            assert.strictEqual((yield* getItem(mergeHeld.itemId)).status, "queued");
+
+            // 4. Non-runnable capacityHold deploy hold never auto-dequeues.
+            const capacityHold = yield* boards.createItem({
+              projectId,
+              title: "Capacity hold",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(capacityHold.itemId)),
+              mergePriority: true,
+              deployRecovery: {
+                releaseId: VibeReleaseId.make("rel-capacity"),
+                targetBranch: "main",
+                deployThreadId: null,
+                failedAt: now,
+                manual: true,
+                capacityHold: true,
+              },
+            });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(capacityHold.itemId)).status, "queued");
+            assert.isUndefined(yield* spaceWaitOf(capacityHold.itemId));
+            yield* store.saveItem({
+              ...(yield* getItem(capacityHold.itemId)),
+              mergePriority: false,
+            });
+
+            // 5. Non-runnable targetBranch === null deploy hold never auto-dequeues.
+            const noBranchHold = yield* boards.createItem({
+              projectId,
+              title: "No target branch hold",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(noBranchHold.itemId)),
+              mergePriority: true,
+              deployRecovery: {
+                releaseId: VibeReleaseId.make("rel-no-branch"),
+                targetBranch: null,
+                deployThreadId: null,
+                failedAt: now,
+                manual: true,
+              },
+            });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(noBranchHold.itemId)).status, "queued");
+            assert.isUndefined(yield* spaceWaitOf(noBranchHold.itemId));
+            yield* store.saveItem({
+              ...(yield* getItem(noBranchHold.itemId)),
+              mergePriority: false,
+            });
+
+            // 6. Runnable hold stays queued while board is paused, usage-limited, or has pending interrupts.
+            const runnable = yield* boards.createItem({
+              projectId,
+              title: "Runnable merge hold",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(runnable.itemId)),
+              mergePriority: true,
+              mergeResolution: {
+                source: "merge-conflict",
+                targetBranch: "main",
+                conflictFiles: ["app.txt"],
+                reviewedCommit: null,
+                detail: null,
+                since: now,
+              },
+            });
+
+            // 6a. Paused board.
+            yield* boards.updateBoard({ projectId, status: "paused" });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(runnable.itemId)).status, "queued");
+
+            // 6b. Usage-limited board.
+            const limited = yield* boards.createItem({
+              projectId,
+              title: "Usage paused",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(limited.itemId)),
+              status: "needs-you",
+              attention: {
+                kind: "usage-limit",
+                message: "Builder paused on a usage limit.",
+                at: now,
+              },
+            });
+            yield* boards.updateBoard({ projectId, status: "running" });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(runnable.itemId)).status, "queued");
+            yield* store.saveItem({
+              ...(yield* getItem(limited.itemId)),
+              status: "done",
+              attention: null,
+              completedAt: now,
+            });
+
+            // 6c. Pending interrupts.
+            const interruptThread = ThreadId.make("vibe-worker:pending-interrupt");
+            const interruptCommandId = CommandId.make("vibe-pause:pending-manual-hold");
+            world.deferInterrupts.add(interruptThread);
+            yield* store.savePendingInterrupt({
+              projectId,
+              threadId: interruptThread,
+              commandId: interruptCommandId,
+              requestedAt: now,
+            });
+            yield* scheduler.drain;
+            assert.isTrue((yield* boards.activationGate(projectId)).pendingInterrupts);
+            assert.strictEqual((yield* getItem(runnable.itemId)).status, "queued");
+
+            // Once interrupts clear, the runnable hold auto-dequeues while the rest stay queued.
+            world.deferInterrupts.delete(interruptThread);
+            for (const entry of yield* store.listPendingInterrupts(projectId)) {
+              yield* store.recordInterruptOutcome({
+                threadId: entry.threadId,
+                commandId: entry.commandId,
+                stopped: true,
+              });
+            }
+            assert.isFalse((yield* boards.activationGate(projectId)).pendingInterrupts);
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(runnable.itemId)).status, "working");
+            assert.strictEqual((yield* getItem(vetoed.itemId)).status, "queued");
+            assert.strictEqual((yield* getItem(cancelled.itemId)).status, "queued");
+            assert.strictEqual((yield* getItem(mergeHeld.itemId)).status, "queued");
+          }),
+        ),
+    );
+
+    it.effect(
+      "evaluates memory-hold and disk-space checks for runnable queued merge-priority holds on Manual boards",
+      () =>
+        deployRecoveryFixture((world) => {
+          const previousMinFree = process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+          return Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* boards.updateBoard({
+              projectId,
+              status: "running",
+              autoDequeue: false,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+            });
+
+            const running = yield* boards.createItem({
+              projectId,
+              title: "Running work",
+              description: "",
+            });
+            yield* boards.startItem(running.itemId);
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(running.itemId)).status, "working");
+
+            const blocker = yield* boards.createItem({
+              projectId,
+              title: "Runnable deploy recovery",
+              description: "",
+            });
+            const ordinary = yield* boards.createItem({
+              projectId,
+              title: "Ordinary queued item",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(blocker.itemId)),
+              mergePriority: true,
+              deployRecovery: {
+                releaseId: VibeReleaseId.make("rel-runnable"),
+                targetBranch: "main",
+                deployThreadId: null,
+                failedAt: now,
+                manual: false,
+              },
+            });
+
+            // 1. Low memory holds the runnable blocker with a memory badge, leaving ordinary untouched.
+            world.hostMemory = { freePercent: 5, lowPercent: 25 };
+            yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(blocker.itemId)).status, "queued");
+            assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
+            assert.include((yield* spaceWaitOf(blocker.itemId))?.message ?? "", "low on memory");
+            assert.isUndefined(yield* spaceWaitOf(ordinary.itemId));
+
+            // 2. Low disk holds the runnable blocker with a disk-space badge, leaving ordinary untouched.
+            world.hostMemory = { freePercent: 60, lowPercent: 25 };
+            yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+            process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = String(Number.MAX_SAFE_INTEGER);
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(blocker.itemId)).status, "queued");
+            assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
+            assert.include(
+              (yield* spaceWaitOf(blocker.itemId))?.message ?? "",
+              "starts it automatically",
+            );
+            assert.isUndefined(yield* spaceWaitOf(ordinary.itemId));
+
+            // 3. Once disk headroom returns, the blocker auto-dequeues while ordinary stays queued.
+            process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "1";
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(blocker.itemId)).status, "working");
+            assert.isUndefined(yield* spaceWaitOf(blocker.itemId));
+            assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (previousMinFree === undefined) {
+                  delete process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+                } else {
+                  process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = previousMinFree;
+                }
+              }),
+            ),
+          );
+        }),
     );
   });
 });

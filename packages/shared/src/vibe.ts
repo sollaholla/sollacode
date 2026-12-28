@@ -2156,7 +2156,6 @@ function describeVibeBlockerState(input: Parameters<typeof describeVibeBoardHold
     case "queued":
       if (input.boardStatus === "paused")
         return "The board is paused. Resume it to start the blocker.";
-      if (!input.autoDequeue) return "Start the blocker manually to continue.";
       if (
         input.items.some(
           (item) => item.status === "needs-you" && isVibeUsageLimitedAttention(item.attention),
@@ -2355,12 +2354,15 @@ export function findVibeStuckWaits(input: {
         if (vibeItemHoldVetoed(item)) return stoppedAt(item, "hold-vetoed");
         if (input.boardStatus === "paused") return stoppedAt(item, "board-paused");
         const heldBySchedule = isVibeItemHeldBySchedule(item, nowMs);
-        // A started ticket that waits for disk space starts by itself, on Manual too.
+        // A started ticket waiting for disk space, or a runnable merge-priority hold, starts by
+        // itself on Manual too.
         if (!item.spaceWait) {
           if (heldBySchedule && isVibeItemSchedulePaused(item)) {
             return stoppedAt(item, "schedule-paused", "start");
           }
-          if (!autoDequeue) return stoppedAt(item, "needs-start", "start");
+          if (!autoDequeue && !vibeItemHoldsBoard(item)) {
+            return stoppedAt(item, "needs-start", "start");
+          }
         }
         return usageLimited && !heldBySchedule ? stoppedAt(usageLimited, "usage-limit") : null;
       }

@@ -1419,7 +1419,10 @@ describe("VibeBoardPage", () => {
       expect(container.querySelector('[aria-label="Queue hold"]')?.textContent).toContain(
         "Queue held for Item recovery",
       );
-      expect(container.textContent).toContain("Start the blocker manually to continue.");
+      expect(container.textContent).toContain(
+        "It takes the next free agent slot. New starts and merges wait until it finishes.",
+      );
+      expect(container.textContent).not.toContain("Start the blocker manually to continue.");
       expect(startButton(held)?.disabled).toBe(true);
       expect(startButton(blocker)?.disabled).toBe(false);
 
@@ -14304,8 +14307,8 @@ describe("VibeBoardPage", () => {
       }
     });
 
-    it("names the blocker on a parked merge and on the ticket waiting for it", async () => {
-      const board = await open({
+    it("does not flag a runnable queued blocker as Needs Start on Manual, and names a stopped blocker", async () => {
+      const queuedBoard = await open({
         autoDequeue: false,
         usesWorktrees: true,
         items: [
@@ -14315,17 +14318,42 @@ describe("VibeBoardPage", () => {
         ],
       });
       try {
-        expect(board.badge()?.textContent).toBe("Held up by Fix login redirect · Needs Start");
-        expect(board.badge("target")?.textContent).toBe(
-          "Waiting to merge behind Fix login redirect · Needs Start",
-        );
-        await act(async () => board.unblock("target")!.click());
-        expect(fixture.startItem).toHaveBeenCalledExactlyOnceWith({
-          environmentId: ENV_ID,
-          input: { itemId: "blocker" },
-        });
+        expect(queuedBoard.badge()).toBeNull();
+        expect(queuedBoard.badge("target")).toBeNull();
       } finally {
-        await board.close();
+        await queuedBoard.close();
+      }
+
+      const stoppedBoard = await open({
+        autoDequeue: false,
+        usesWorktrees: true,
+        items: [
+          waiting,
+          { ...target, status: "merging", workspaceKind: "worktree" },
+          {
+            ...makeItem("blocker", "needs-you"),
+            title: "Fix login redirect",
+            mergePriority: true,
+            attention: {
+              kind: "turn-failed",
+              message: "Builder stopped.",
+              at: "2026-12-10T10:00:00.000Z",
+            },
+          },
+        ],
+      });
+      try {
+        expect(stoppedBoard.badge()?.textContent).toBe("Held up by Fix login redirect · Needs you");
+        expect(stoppedBoard.badge("target")?.textContent).toBe(
+          "Waiting to merge behind Fix login redirect · Needs you",
+        );
+        await act(async () => stoppedBoard.unblock("target")!.click());
+        expect(fixture.startItem).not.toHaveBeenCalled();
+        expect(
+          stoppedBoard.container.querySelector('[aria-label="Item details"]')?.textContent,
+        ).toBe("Fix login redirect");
+      } finally {
+        await stoppedBoard.close();
       }
     });
   });
