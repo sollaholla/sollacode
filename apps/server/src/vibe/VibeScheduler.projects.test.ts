@@ -1161,6 +1161,204 @@ describe("Vibe project lookups in a scheduler pass", () => {
     ),
   );
 
+  it.effect(
+    "a runnable board blocker preempts across boards when global slots are full, beats priority-allocated tickets, and spares held or folder boards",
+    () =>
+      withProjects(
+        ["busy", "filler", "held", "plain", "rival"],
+        (world, [busy, filler, held, plain, rival]) =>
+          Effect.gen(function* () {
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            // Put "plain" on a detached HEAD so Vibe runs it in folder mode without auto-bootstrapping Git.
+            assert.strictEqual(runGit(plain!.folder, ["checkout", "--detach", "HEAD"]).exitCode, 0);
+            yield* boards.updateBoard({ projectId: busy!.id, maxConcurrentAgents: 32 });
+            yield* boards.updateBoard({ projectId: filler!.id, maxConcurrentAgents: 32 });
+            yield* boards.updateBoard({ projectId: held!.id, maxConcurrentAgents: 2 });
+            yield* boards.updateBoard({ projectId: plain!.id, maxConcurrentAgents: 1 });
+            yield* boards.updateBoard({ projectId: rival!.id, maxConcurrentAgents: 1 });
+
+            // Start 1 folder-mode active item on `plain`.
+            const plainItem = yield* boards.createItem({
+              projectId: plain!.id,
+              title: "Folder work",
+              description: "",
+            });
+            // Start 1 ordinary active item on `held`, plus a queued hold on `held` (held by a
+            // non-runnable capacityHold so `held` has its own active gate.blockerId !== null).
+            const heldWork = yield* boards.createItem({
+              projectId: held!.id,
+              title: "Held board work",
+              description: "",
+            });
+            const seed = yield* boards.createItem({
+              projectId: busy!.id,
+              title: "Seed",
+              description: "",
+            });
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(plainItem.itemId)).workspaceKind, "folder");
+            const template = yield* getItem(seed.itemId);
+            // Keep `seed` as the sole ordinary low-priority item on `busy` (with a real live
+            // worktree on disk), and fill the remaining global slots across `busy` (31 + seed = 32)
+            // and `filler` (rest) with priority-allocated blockers so an equal priority-allocated
+            // rival cannot preempt them.
+            const seedStartedAt = "2026-06-01T10:59:00.000Z" as VibeItemRecord["startedAt"];
+            yield* store.saveItem({
+              ...template,
+              priority: "low",
+              startedAt: seedStartedAt,
+            });
+
+            const heldBlocker = yield* boards.createItem({
+              projectId: held!.id,
+              title: "Held board blocker",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(heldBlocker.itemId)),
+              mergePriority: true,
+              deployRecovery: {
+                releaseId: VibeReleaseId.make("held-cap"),
+                targetBranch: "main",
+                deployThreadId: null,
+                failedAt: template.createdAt,
+                manual: true,
+                capacityHold: true,
+              },
+            });
+
+            const busySynthetic = 31;
+            const fillerSynthetic = VIBE_MAX_CONCURRENT_AGENTS_GLOBAL - 3 - busySynthetic;
+            const addSynthetic = (targetProject: ProjectId, prefix: string, count: number) =>
+              Effect.gen(function* () {
+                for (let index = 0; index < count; index += 1) {
+                  const id = VibeItemId.make(`${prefix}-${index}`);
+                  yield* store.insertItem({
+                    ...template,
+                    itemId: id,
+                    projectId: targetProject,
+                    title: `${prefix} ${index}`,
+                    position: index + 2,
+                    workerThreadId: ThreadId.make(`${VIBE_WORKER_THREAD_ID_PREFIX}${id}`),
+                    promptMessageId: MessageId.make(`prompt-${id}`),
+                    priority: "blocker",
+                    priorityResourceAllocation: true,
+                    startedAt:
+                      `2026-06-01T10:00:${String(index).padStart(2, "0")}.000Z` as VibeItemRecord["startedAt"],
+                  });
+                }
+              });
+            yield* addSynthetic(busy!.id, "busy", busySynthetic);
+            yield* addSynthetic(filler!.id, "filler", fillerSynthetic);
+            const chat = world.shells.get(template.workerThreadId!)!;
+            for (const targetProject of [busy!.id, filler!.id]) {
+              for (const { workerThreadId } of yield* store.listProjectItemsByStatus(
+                targetProject,
+                ["working"],
+              ))
+                world.shells.set(workerThreadId!, { ...chat, id: workerThreadId! });
+            }
+            yield* boards.updateBoard({ projectId: busy!.id, autoDequeue: false });
+
+            // Queue both an Auto-dequeue priority-allocated blocker-priority ticket on `rival`
+            // and a runnable deploy-recovery blocker on `projectId`.
+            const rivalAllocated = yield* boards.createItem({
+              projectId: rival!.id,
+              title: "Allocated rival",
+              description: "",
+              priorityResourceAllocation: true,
+              priority: "blocker",
+            });
+            const blocker = yield* boards.createItem({
+              projectId,
+              title: "Resolve failed deploy for v10.0.0",
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(blocker.itemId)),
+              priority: "blocker",
+              mergePriority: true,
+              deployRecovery: {
+                releaseId: VibeReleaseId.make("global-recovery"),
+                targetBranch: "main",
+                deployThreadId: null,
+                failedAt: template.createdAt,
+                manual: false,
+              },
+            });
+
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(blocker.itemId)).status, "working");
+            // The board blocker ran before allocatedBoards and won the sole ordinary slot,
+            // so the rival priority-allocated ticket had no lower-ranked holder left to pause.
+            assert.strictEqual((yield* getItem(rivalAllocated.itemId)).status, "queued");
+            // Neither the folder-mode board nor the board with its own hold was touched.
+            assert.strictEqual((yield* getItem(plainItem.itemId)).status, "working");
+            assert.strictEqual((yield* getItem(heldWork.itemId)).status, "working");
+            // The ordinary low-priority item (`seed`) on `busy` was displaced and stamped with preemptedAt.
+            const displaced = yield* store.listProjectItemsByStatus(busy!.id, ["queued"]);
+            assert.lengthOf(displaced, 1);
+            assert.strictEqual(displaced[0]!.itemId, seed.itemId);
+            assert.ok(displaced[0]!.preemptedAt);
+
+            // Pause rival so we verify the displaced item on Manual board `busy` auto-resumes
+            // once the blocker finishes and frees the global slot.
+            yield* boards.updateBoard({ projectId: rival!.id, status: "paused" });
+            yield* store.saveItem({
+              ...(yield* getItem(blocker.itemId)),
+              status: "done",
+              mergePriority: false,
+            });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(displaced[0]!.itemId)).status, "working");
+            assert.isUndefined((yield* getItem(displaced[0]!.itemId)).preemptedAt);
+          }),
+      ),
+  );
+
+  it.effect("never preempts active work on a folder-mode board for a queued blocker", () =>
+    withProjects(["plain"], (_world, [plain]) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        assert.strictEqual(runGit(plain!.folder, ["checkout", "--detach", "HEAD"]).exitCode, 0);
+        const active = yield* boards.createItem({
+          projectId: plain!.id,
+          title: "Active folder task",
+          description: "",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(active.itemId)).status, "working");
+        assert.strictEqual((yield* getItem(active.itemId)).workspaceKind, "folder");
+
+        const blocker = yield* boards.createItem({
+          projectId: plain!.id,
+          title: "Folder blocker",
+          description: "",
+        });
+        yield* store.saveItem({
+          ...(yield* getItem(blocker.itemId)),
+          priority: "blocker",
+          mergePriority: true,
+          deployRecovery: {
+            releaseId: VibeReleaseId.make("folder-recovery"),
+            targetBranch: "main",
+            deployThreadId: null,
+            failedAt: active.createdAt,
+            manual: false,
+          },
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(active.itemId)).status, "working");
+        assert.strictEqual((yield* getItem(blocker.itemId)).status, "queued");
+      }),
+    ),
+  );
+
   it.effect("resolves a project's folder once per pass, however many items it has", () =>
     withProjects([], (world) =>
       Effect.gen(function* () {

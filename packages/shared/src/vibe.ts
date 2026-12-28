@@ -2089,7 +2089,6 @@ export function isVibeUsageLimitedAttention(attention: VibeItem["attention"]): b
 
 /**
  * Items being built, reviewed or audited for release now, leaving out `exceptId`.
- * A failed deploy does not stop them.
  */
 export function countVibeRunningItems(
   items: ReadonlyArray<Pick<VibeItem, "itemId" | "status" | "releaseAuditRunning">>,
@@ -2115,15 +2114,17 @@ export function formatVibeRecoveryHoldScope(runningItems: number, until: string)
 
 /**
  * The queue-hold banner's second line: what the board's blocker is doing and,
- * when it cannot move by itself, the one thing the owner must do. A deploy
- * recovery also says how many items carry on beside it. `items` is the board's
- * item list, also used to spot a usage-limit pause: pickup skips such a board,
- * so only Escalate starts the blocker.
+ * when it cannot move by itself, the one thing the owner must do. A running or
+ * paused deploy recovery also says how many other running items carry on beside
+ * it; a runnable queued blocker says it pauses a running item to start right
+ * away when slots are full (or waits for a free slot if none can safely be
+ * paused). `items` is the board's item list, also used to spot a usage-limit
+ * pause: pickup skips such a board, so only Escalate starts the blocker.
  */
 export function describeVibeBoardHold(input: {
   readonly blocker: Pick<VibeItem, "itemId" | "status" | "deployRecovery" | "mergeResolution">;
   readonly boardStatus: "running" | "paused" | null | undefined;
-  /** Optional compatibility field; runnable blockers auto-dequeue regardless of lane mode. */
+  /** When false (Manual dequeue), runnable blockers wait for the next free slot instead of preempting. */
   readonly autoDequeue?: boolean | undefined;
   readonly items: ReadonlyArray<
     Pick<VibeItem, "itemId" | "status" | "attention" | "releaseAuditRunning">
@@ -2135,6 +2136,18 @@ export function describeVibeBoardHold(input: {
   if (!blocker.deployRecovery || input.boardStatus === "paused") return state;
   const cannotRun =
     blocker.deployRecovery.capacityHold === true || blocker.deployRecovery.targetBranch === null;
+  const usageLimited = input.items.some(
+    (item) => item.status === "needs-you" && isVibeUsageLimitedAttention(item.attention),
+  );
+  if (
+    blocker.status === "queued" &&
+    !cannotRun &&
+    !vibeItemHoldStopped(blocker) &&
+    input.autoDequeue !== false &&
+    !usageLimited
+  ) {
+    return `${state} New starts and merges wait until it finishes.`;
+  }
   const running = countVibeRunningItems(input.items, blocker.itemId);
   return `${state} ${formatVibeRecoveryHoldScope(running, cannotRun ? "you do" : "it finishes")}`;
 }
@@ -2169,9 +2182,14 @@ function describeVibeBlockerState(input: Parameters<typeof describeVibeBoardHold
       ) {
         return "It does not start on its own while another item is paused on a usage limit. Escalate it to start it now.";
       }
+      if (input.autoDequeue === false) {
+        return isRecovery
+          ? "It takes the next free agent slot."
+          : "It starts as soon as an agent slot frees up. Other board work waits until it lands.";
+      }
       return isRecovery
-        ? "It takes the next free agent slot."
-        : "It starts as soon as an agent slot frees up. Other board work waits until it lands.";
+        ? "It pauses a running item to start immediately when slots are full, or waits for the next free slot if none can safely be paused."
+        : "It pauses a running item to start immediately when slots are full, or waits for the next free slot if none can safely be paused. Other board work waits until it lands.";
     case "waiting-resource":
       return isRecovery
         ? "It is waiting for a host resource."

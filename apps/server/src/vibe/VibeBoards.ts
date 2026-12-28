@@ -362,6 +362,7 @@ import {
   vibeHoldStaleToken,
   vibeItemHoldVetoed,
   vibeItemHoldsAgentSlot,
+  vibeItemHoldsBoard,
   countVibeRunningItems,
   formatVibeRecoveryHoldScope,
   vibeCanActivate,
@@ -2808,27 +2809,34 @@ const pauseRefusal = (replaceItem: VibeItemRecord): string | null => {
 };
 
 /**
- * The active items a ticket with priority resource allocation may pause, best choice first.
- * Ordinary items go before other allocated ones, then lowest ticket priority, building
- * before in review, and the most recently started, so nearly finished work is kept. An item
- * the ticket does not outrank is never listed, so equal tickets cannot take turns.
+ * The active items a board-holding blocker or a ticket with priority resource allocation may
+ * pause, best choice first. A runnable board-holding blocker (`vibeItemHoldsBoard`) outranks
+ * every non-hold active item; among allocated tickets, ordinary items go before other allocated
+ * ones, then lowest ticket priority, building before in review, and the most recently started,
+ * so nearly finished work is kept. An item the incoming ticket does not outrank is never listed,
+ * so equal tickets cannot take turns.
  *
  * Stricter than an owner's own swap: it also leaves alone any item its release already
  * touched, a reviewer edit the owner accepted, and folder items, whose half-done edits the
  * next ticket would inherit. `busy` items are in the middle of a scheduler step. The caller
- * passes only items on running worktree boards without holds, interrupts, or usage limits.
+ * passes only items on running worktree boards without other holds, interrupts, or usage limits.
  */
 export const listPriorityPauseOrder = (
   run: VibeItemRecord,
   active: ReadonlyArray<VibeItemRecord>,
   busy: ReadonlySet<VibeItemId>,
-): ReadonlyArray<VibeItemRecord> =>
-  active
+): ReadonlyArray<VibeItemRecord> => {
+  const runnableBoardHold =
+    vibeItemHoldsBoard(run) &&
+    run.deployRecovery?.capacityHold !== true &&
+    run.deployRecovery?.targetBranch !== null;
+  return active
     .filter(
       (item) =>
         item.itemId !== run.itemId &&
         pauseRefusal(item) === null &&
-        vibeAllocationOutranks(vibeAllocationRank(run), vibeAllocationRank(item)) &&
+        (runnableBoardHold ||
+          vibeAllocationOutranks(vibeAllocationRank(run), vibeAllocationRank(item))) &&
         item.mergeResolution == null &&
         item.releaseThreadId === null &&
         item.releaseDecision === null &&
@@ -2843,6 +2851,7 @@ export const listPriorityPauseOrder = (
         (right.startedAt ?? "").localeCompare(left.startedAt ?? "") ||
         left.itemId.localeCompare(right.itemId),
     );
+};
 
 /**
  * Where a queued item goes to sit ahead of the ordinary work in `queue` (sorted, without
@@ -21171,12 +21180,22 @@ export const make = Effect.gen(function* () {
         Effect.map((auditing) => ({ ...entry, releaseAuditRunning: auditing })),
       ),
     );
+    const runnableQueued =
+      blocksBoard &&
+      next.status === "queued" &&
+      next.deployRecovery?.capacityHold !== true &&
+      next.deployRecovery?.targetBranch !== null;
+    const runningItems = countVibeRunningItems(itemsNow, next.itemId);
     const pauseSummary = `${paused.count === 0 ? "" : " Paused this item's active run."}${
       blocksBoard
-        ? ` ${formatVibeRecoveryHoldScope(
-            countVibeRunningItems(itemsNow, next.itemId),
-            next.deployRecovery?.capacityHold ? "you decide on this hold" : "it finishes",
-          )}`
+        ? runnableQueued
+          ? runningItems > 0
+            ? " If all agent slots are full, Vibe pauses a safely pausable running item to start it immediately (or waits for the next free slot when none can safely be paused); new starts and merges wait until it finishes."
+            : " New starts and merges wait until it finishes."
+          : ` ${formatVibeRecoveryHoldScope(
+              runningItems,
+              next.deployRecovery?.capacityHold ? "you decide on this hold" : "it finishes",
+            )}`
         : ""
     }`;
     yield* writeNote({
