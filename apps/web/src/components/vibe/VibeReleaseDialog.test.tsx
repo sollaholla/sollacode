@@ -35,6 +35,8 @@ const fixture = vi.hoisted(() => ({
   releaseHistoryAtom: vi.fn(),
   deployAttemptsAtom: vi.fn(),
   acknowledgeCommand: vi.fn(async () => ({ _tag: "Success" })),
+  resumePausedCommand: vi.fn(async () => ({ _tag: "Success" })),
+  stopPausedCommand: vi.fn(async () => ({ _tag: "Success" })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   lastChatMarkdownProps: null as Record<string, unknown> | null,
 }));
@@ -72,15 +74,18 @@ vi.mock("../../state/vibe", () => ({
     updateBoard: { _tag: "updateBoard" },
     deployRelease: { _tag: "deployRelease" },
     acknowledgeDeployFailure: { _tag: "acknowledgeDeployFailure" },
+    resumePausedDeploy: { _tag: "resumePausedDeploy" },
+    stopPausedDeploy: { _tag: "stopPausedDeploy" },
   },
 }));
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) => {
     if (command === "vibe-test-path-exists") return fixture.browseRequest;
-    if ((command as { _tag?: string } | undefined)?._tag === "acknowledgeDeployFailure") {
-      return fixture.acknowledgeCommand;
-    }
+    const tag = (command as { _tag?: string } | undefined)?._tag;
+    if (tag === "acknowledgeDeployFailure") return fixture.acknowledgeCommand;
+    if (tag === "resumePausedDeploy") return fixture.resumePausedCommand;
+    if (tag === "stopPausedDeploy") return fixture.stopPausedCommand;
     return fixture.noopCommand;
   },
 }));
@@ -5506,6 +5511,153 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         root.unmount();
       });
       container.remove();
+    }
+  });
+
+  it("renders paused-on-usage-limit deploys in Deploy and History with Resume, Mark failed, and Abandon deploy actions at desktop and phone widths", async () => {
+    fixture.resumePausedCommand.mockClear();
+    fixture.stopPausedCommand.mockClear();
+    const pausedAt = "2026-12-28T15:00:00.000Z" as VibeReleaseHistoryEntry["createdAt"];
+    const pausedRelease: VibeReleaseHistoryEntry = {
+      releaseId: "rel-paused-ui" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v0.1.99" as VibeReleaseHistoryEntry["releaseVersion"],
+      status: "shipped",
+      autoApproved: true,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Ship mobile navigation"],
+      landedCommits: ["abcdef1234567890"],
+      createdAt: "2026-12-28T14:00:00.000Z" as VibeReleaseHistoryEntry["createdAt"],
+      shippedAt: "2026-12-28T14:05:00.000Z" as VibeReleaseHistoryEntry["shippedAt"],
+      deployStatus: "running",
+      deployPaused: {
+        reason: "usage-limit",
+        message: "Deploy Agent paused on a provider usage limit. Providers with headroom: Backup.",
+        at: pausedAt,
+      },
+      deployThreadId: "vibe-deploy:proj-acme" as ThreadId,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: "2026-12-28T14:06:00.000Z" as VibeReleaseHistoryEntry["deployStartedAt"],
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+    };
+    fixture.previewResult = AsyncResult.success({
+      ...makePreview(""),
+      deployPrompt: "Run deploy verification.",
+      recentReleases: [pausedRelease],
+    });
+    fixture.releaseHistoryAtom.mockImplementation(() =>
+      Atom.make(AsyncResult.success({ releases: [pausedRelease], next: null })),
+    );
+
+    const container = document.createElement("div");
+    container.style.width = "375px";
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="auto"
+              deployPrompt="Run deploy verification."
+              recentReleases={[pausedRelease]}
+              activeDeployTotal={1}
+              failedDeployTotal={0}
+              onOpenThread={() => {}}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const panel = document.body.querySelector('[role="tabpanel"]') as HTMLElement;
+      expect(panel.textContent).toContain("Deploy paused · usage limit");
+      expect(panel.textContent).toContain("Paused on usage limit");
+      expect(panel.textContent).toContain("Providers with headroom: Backup.");
+      expect(panel.textContent).not.toContain("Deploying…");
+
+      const resumeBtn = Array.from(panel.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes("Resume deploy"),
+      );
+      expect(resumeBtn).toBeDefined();
+      await act(async () => {
+        resumeBtn?.click();
+      });
+      expect(fixture.resumePausedCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          releaseId: "rel-paused-ui",
+          expectedPausedAt: pausedAt,
+        },
+      });
+
+      // Test deliberate Abandon deploy flow via confirmation dialog.
+      const abandonBtn = Array.from(panel.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes("Abandon deploy"),
+      );
+      expect(abandonBtn).toBeDefined();
+      await act(async () => {
+        abandonBtn?.click();
+      });
+      expect(document.body.textContent).toContain("Abandon paused deploy v0.1.99?");
+      const confirmAbandon = Array.from(document.body.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === "Abandon deploy" && button !== abandonBtn,
+      );
+      expect(confirmAbandon).toBeDefined();
+      await act(async () => {
+        confirmAbandon?.click();
+      });
+      expect(fixture.stopPausedCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          releaseId: "rel-paused-ui",
+          expectedPausedAt: pausedAt,
+          mode: "abandon",
+        },
+      });
+
+      // Test deliberate Mark failed flow via confirmation dialog.
+      const failBtn = Array.from(panel.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes("Mark failed"),
+      );
+      expect(failBtn).toBeDefined();
+      await act(async () => {
+        failBtn?.click();
+      });
+      expect(document.body.textContent).toContain("Mark paused deploy v0.1.99 failed?");
+      const confirmFail = Array.from(document.body.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === "Mark deploy failed",
+      );
+      expect(confirmFail).toBeDefined();
+      await act(async () => {
+        confirmFail?.click();
+      });
+      expect(fixture.stopPausedCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          releaseId: "rel-paused-ui",
+          expectedPausedAt: pausedAt,
+          mode: "fail",
+        },
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      fixture.releaseHistoryAtom.mockReset();
     }
   });
 });

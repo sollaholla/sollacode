@@ -7,6 +7,7 @@ import {
   type OrchestrationEvent,
 } from "@t3tools/contracts";
 import { parseResponseApprovalPrompt } from "@t3tools/shared/responseApprovalPrompt";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { isUsageLockedError } from "@t3tools/shared/threadPause";
 import { describeVibeAttention } from "@t3tools/shared/vibeAttention";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
@@ -278,6 +279,28 @@ export const WebPushReactorLive = Layer.effectDiscard(
                     body: `${item.title}: ${describeVibeAttention(item).sentence}`,
                     path: `/vibe/${encodeURIComponent(environmentId)}/${encodeURIComponent(board.projectId)}`,
                     createdAt: item.at,
+                  });
+                }
+                for (const paused of board.pausedDeploys ?? []) {
+                  const tag = `vibe-deploy-paused:${paused.releaseId}`;
+                  const key = `vibe-deploy-paused:${paused.releaseId}:${paused.at}`;
+                  currentKeys.set(tag, key);
+                  const releaseLabel = paused.releaseVersion
+                    ? `Merge ${paused.releaseVersion}`
+                    : "Deploy";
+                  const message = redactSensitiveTextInline(paused.message).trim();
+                  const clippedMessage =
+                    message.length <= MAX_REQUEST_PUSH_BODY_CHARS
+                      ? message
+                      : `${message.slice(0, MAX_REQUEST_PUSH_BODY_CHARS - 1).trimEnd()}…`;
+                  yield* push.publish({
+                    key,
+                    tag,
+                    kind: "request",
+                    title: "Deploy paused on usage limit",
+                    body: `${releaseLabel}: ${clippedMessage}`,
+                    path: `/vibe/${encodeURIComponent(environmentId)}/${encodeURIComponent(board.projectId)}`,
+                    createdAt: paused.at,
                   });
                 }
               }

@@ -1,19 +1,15 @@
-import type { VibeReleaseHistoryEntry } from "@t3tools/contracts";
 import { ClockIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { cn } from "../../lib/utils";
-import { computeDeployEtaProgress } from "./vibeDeployEta";
+import { computeDeployEtaProgress, type DeployEtaEntry } from "./vibeDeployEta";
 
 const FAST_TICK_MS = 5_000;
 const STANDARD_TICK_MS = 15_000;
 const FAST_TICK_THRESHOLD_MS = 2 * 60_000;
 
 export interface VibeDeployEtaProgressProps {
-  readonly entry: Pick<
-    VibeReleaseHistoryEntry,
-    "deployStatus" | "deployStartedAt" | "deployEstimatedCompletionAt"
-  >;
+  readonly entry: DeployEtaEntry;
   readonly variant?: "banner" | "card" | undefined;
   readonly className?: string | undefined;
   /** Optional clock override for deterministic tests. */
@@ -29,7 +25,10 @@ export function VibeDeployEtaProgress({
   nowMs: nowMsOverride,
   timeZone,
 }: VibeDeployEtaProgressProps) {
-  const active = entry.deployStatus === "running" && Boolean(entry.deployEstimatedCompletionAt);
+  const active =
+    entry.deployStatus === "running" &&
+    entry.deployPaused == null &&
+    Boolean(entry.deployEstimatedCompletionAt);
   const [liveNowMs, setLiveNowMs] = useState<number>(() => nowMsOverride ?? Date.now());
 
   useEffect(() => {

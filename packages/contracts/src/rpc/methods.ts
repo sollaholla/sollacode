@@ -311,6 +311,8 @@ export const WS_METHODS = {
   vibeReleaseDeployAttempts: "vibe.release.deployAttempts",
   vibeReleaseDeploy: "vibe.release.deploy",
   vibeReleaseAcknowledgeDeployFailure: "vibe.release.acknowledgeDeployFailure",
+  vibeReleaseResumeDeploy: "vibe.release.resumeDeploy",
+  vibeReleaseStopPausedDeploy: "vibe.release.stopPausedDeploy",
   vibeClearInterruptHold: "vibe.interrupts.clear",
   vibeResourceLeaseRevoke: "vibe.resourceLease.revoke",
   vibeItemClearMergeWait: "vibe.item.clearMergeWait",

@@ -8,6 +8,7 @@ import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-no
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   ProviderDriverKind,
+  VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
   VIBE_MAX_DEPLOY_COMPUTERS,
   VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES,
@@ -30,6 +31,7 @@ import {
   type VibeReleaseHistoryEntry,
   type VibeReleaseId,
   type VibeReleasePreviewItem,
+  type VibeStopPausedDeployMode,
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
@@ -69,6 +71,7 @@ import {
   GitCommitHorizontalIcon,
   HistoryIcon,
   LoaderCircleIcon,
+  PauseCircleIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -708,7 +711,7 @@ function TabCountChip({
   icon,
 }: {
   readonly count: number;
-  readonly tone: "emerald" | "sky" | "rose" | "muted";
+  readonly tone: "emerald" | "sky" | "amber" | "rose" | "muted";
   readonly title: string;
   readonly srPrefix?: string | undefined;
   readonly icon?: "clock" | "alert" | undefined;
@@ -724,9 +727,11 @@ function TabCountChip({
           ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
           : tone === "sky"
             ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
-            : tone === "rose"
-              ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-              : "bg-muted text-muted-foreground",
+            : tone === "amber"
+              ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+              : tone === "rose"
+                ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                : "bg-muted text-muted-foreground",
       )}
     >
       {icon === "clock" ? (
@@ -1025,7 +1030,21 @@ export function VibeReleaseDialog({
   const acknowledgeDeployFailure = useAtomCommand(vibeEnvironment.acknowledgeDeployFailure, {
     reportFailure: false,
   });
+  const resumePausedDeploy = useAtomCommand(vibeEnvironment.resumePausedDeploy, {
+    reportFailure: false,
+  });
+  const stopPausedDeploy = useAtomCommand(vibeEnvironment.stopPausedDeploy, {
+    reportFailure: false,
+  });
   const deployRelease = useAtomCommand(vibeEnvironment.deployRelease, { reportFailure: false });
+  const [pendingStopPausedDeploy, setPendingStopPausedDeploy] = useState<{
+    readonly entry: VibeReleaseHistoryEntry;
+    readonly mode: VibeStopPausedDeployMode;
+  } | null>(null);
+  const [stopPausedNote, setStopPausedNote] = useState("");
+  const [submittingStopPaused, setSubmittingStopPaused] = useState(false);
+  const stopPausedTriggerRef = useRef<HTMLElement | null>(null);
+  const stopPausedNoteId = `${idPrefix}-stop-paused-note`;
 
   const [tab, setTab] = useState<"current" | "deploy" | "history">(initialTab ?? "current");
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<VibeItemId>>(new Set());
@@ -1071,6 +1090,8 @@ export function VibeReleaseDialog({
     if (!open) {
       setMobileDeploySettingsExpanded(false);
       setMobileReleaseSettingsExpanded(false);
+      setPendingStopPausedDeploy(null);
+      setStopPausedNote("");
       return;
     }
     if (justOpened) {
@@ -1329,7 +1350,14 @@ export function VibeReleaseDialog({
     repository?.usesWorktrees === true &&
     sameVibeWorkspacePath(deployRoot, repository.repositoryRoot);
   const activeDeployments = recentReleases.filter(isActiveDeploy);
+  const pausedDeployCount = activeDeployments.filter(
+    (entry) => entry.deployStatus === "running" && entry.deployPaused != null,
+  ).length;
   const activeDeployCount = activeDeployTotal ?? activeDeployments.length;
+  const nonPausedActiveDeployCount = Math.max(0, activeDeployCount - pausedDeployCount);
+  const hasRunningNonPausedDeploy = activeDeployments.some(
+    (entry) => entry.deployStatus === "running" && entry.deployPaused == null,
+  );
   const pastReleases = recentReleases.filter((entry) => !isActiveDeploy(entry));
   const recentFailures = recentReleases.filter(hasUnacknowledgedDeployFailure);
   const failedDeployCount = failedDeployTotal ?? recentFailures.length;
@@ -1893,7 +1921,7 @@ export function VibeReleaseDialog({
 
   const releaseDeploySignature = (entry: VibeReleaseHistoryEntry | undefined): string =>
     entry
-      ? `${entry.deployStatus ?? "none"}|${entry.deployNotBefore ?? ""}|${entry.deployStartedAt ?? ""}|${entry.deployCompletedAt ?? ""}|${entry.deployThreadId ?? ""}|${entry.deployApprovalRequired ? "1" : "0"}`
+      ? `${entry.deployStatus ?? "none"}|${entry.deployPaused?.at ?? ""}|${entry.deployNotBefore ?? ""}|${entry.deployStartedAt ?? ""}|${entry.deployCompletedAt ?? ""}|${entry.deployThreadId ?? ""}|${entry.deployApprovalRequired ? "1" : "0"}`
       : "missing";
 
   const clearOptimisticReleaseQueued = (releaseId: VibeReleaseId) => {
@@ -2005,6 +2033,90 @@ export function VibeReleaseDialog({
         });
       }
     });
+  };
+
+  const handleResumePausedDeploy = async (entry: VibeReleaseHistoryEntry) => {
+    await actionGuard.run(`resume-paused-deploy:${entry.releaseId}`, async () => {
+      const result = await resumePausedDeploy({
+        environmentId,
+        input: {
+          projectId,
+          releaseId: entry.releaseId,
+          ...(entry.deployPaused?.at ? { expectedPausedAt: entry.deployPaused.at } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not resume deploy",
+          description: redactSensitiveTextInline(
+            failure instanceof Error ? failure.message : String(failure),
+          ),
+        });
+      } else {
+        toastManager.add({
+          type: "success",
+          title: "Resuming Deploy Agent in place",
+        });
+        refreshPreview();
+      }
+    });
+  };
+
+  const closeStopPausedDialog = () => {
+    setPendingStopPausedDeploy(null);
+    setStopPausedNote("");
+    queueMicrotask(() => {
+      if (stopPausedTriggerRef.current?.isConnected) {
+        stopPausedTriggerRef.current.focus();
+      }
+    });
+  };
+
+  const handleConfirmStopPausedDeploy = async () => {
+    const target = pendingStopPausedDeploy;
+    if (!target || submittingStopPaused) return;
+    setSubmittingStopPaused(true);
+    try {
+      const trimmedNote = stopPausedNote.trim();
+      const result = await stopPausedDeploy({
+        environmentId,
+        input: {
+          projectId,
+          releaseId: target.entry.releaseId,
+          ...(target.entry.deployPaused?.at
+            ? { expectedPausedAt: target.entry.deployPaused.at }
+            : {}),
+          mode: target.mode,
+          ...(trimmedNote.length > 0 ? { note: trimmedNote } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title:
+            target.mode === "abandon"
+              ? "Could not abandon paused deploy"
+              : "Could not mark deploy failed",
+          description: redactSensitiveTextInline(
+            failure instanceof Error ? failure.message : String(failure),
+          ),
+        });
+      } else {
+        toastManager.add({
+          type: "success",
+          title:
+            target.mode === "abandon" ? "Paused deploy abandoned" : "Paused deploy marked failed",
+        });
+        setPendingStopPausedDeploy(null);
+        setStopPausedNote("");
+        refreshPreview();
+      }
+    } finally {
+      setSubmittingStopPaused(false);
+    }
   };
 
   const handleDeployRelease = async (releaseId?: VibeReleaseId, cancelPending = false) => {
@@ -2204,6 +2316,12 @@ export function VibeReleaseDialog({
         onAcknowledgeDeployFailure={
           supportsHistoryPaging ? handleAcknowledgeDeployFailure : undefined
         }
+        onResumePausedDeploy={handleResumePausedDeploy}
+        onStopPausedDeploy={(targetEntry, mode, trigger) => {
+          stopPausedTriggerRef.current = trigger ?? null;
+          setStopPausedNote("");
+          setPendingStopPausedDeploy({ entry: targetEntry, mode });
+        }}
         onOpenThread={openThreadFromRelease}
       />
     );
@@ -2337,9 +2455,18 @@ export function VibeReleaseDialog({
               >
                 <CloudUploadIcon className="size-3 shrink-0" aria-hidden="true" />
                 <span>Deploy</span>
-                {activeDeployCount > 0 ? (
+                {pausedDeployCount > 0 ? (
                   <TabCountChip
-                    count={activeDeployCount}
+                    count={pausedDeployCount}
+                    tone="amber"
+                    icon="alert"
+                    title="Deploys paused on usage limit"
+                    srPrefix="Paused: "
+                  />
+                ) : null}
+                {nonPausedActiveDeployCount > 0 ? (
+                  <TabCountChip
+                    count={nonPausedActiveDeployCount}
                     tone="sky"
                     icon="clock"
                     title="Deploys in progress"
@@ -2497,24 +2624,30 @@ export function VibeReleaseDialog({
                   aria-busy={
                     actionGuard.isPending("deploy:workspace") ||
                     optimisticWorkspaceDeployQueued ||
-                    activeDeployCount > 0 ||
+                    (activeDeployCount > 0 &&
+                      !(pausedDeployCount > 0 && !hasRunningNonPausedDeploy)) ||
                     undefined
                   }
                   onClick={() => void handleDeployRelease()}
                 >
                   {actionGuard.isPending("deploy:workspace") ||
                   optimisticWorkspaceDeployQueued ||
-                  activeDeployCount > 0 ? (
+                  hasRunningNonPausedDeploy ||
+                  (activeDeployCount > 0 && pausedDeployCount === 0) ? (
                     <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />
+                  ) : pausedDeployCount > 0 ? (
+                    <PauseCircleIcon aria-hidden="true" className="size-4" />
                   ) : (
                     <CloudUploadIcon aria-hidden="true" className="size-4" />
                   )}
                   {actionGuard.isPending("deploy:workspace")
                     ? "Queueing…"
                     : optimisticWorkspaceDeployQueued || activeDeployCount > 0
-                      ? recentReleases.some((entry) => entry.deployStatus === "running")
+                      ? hasRunningNonPausedDeploy
                         ? "Deploying…"
-                        : "Queued…"
+                        : pausedDeployCount > 0
+                          ? "Deploy paused"
+                          : "Queued…"
                       : "Deploy workspace"}
                 </Button>
               </div>
@@ -3909,6 +4042,98 @@ export function VibeReleaseDialog({
             onClose={() => setMergeAnywayHeld(null)}
             onSettled={refreshPreview}
           />
+        ) : null}
+        {pendingStopPausedDeploy ? (
+          <Dialog
+            open
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen && !submittingStopPaused) {
+                closeStopPausedDialog();
+              }
+            }}
+          >
+            <DialogContent className="sm:max-w-md">
+              {(() => {
+                const { entry, mode } = pendingStopPausedDeploy;
+                const label = entry.releaseVersion ?? entry.releaseId.slice(0, 8);
+                const isAbandon = mode === "abandon";
+                return (
+                  <>
+                    <DialogHeader>
+                      <DialogTitle className="flex items-center gap-2 pr-8 text-base">
+                        <AlertTriangleIcon
+                          className={cn(
+                            "size-4 shrink-0",
+                            isAbandon ? "text-rose-500" : "text-amber-500",
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 wrap-anywhere">
+                          {isAbandon
+                            ? `Abandon paused deploy ${label}?`
+                            : `Mark paused deploy ${label} failed?`}
+                        </span>
+                      </DialogTitle>
+                      <DialogDescription className="text-xs leading-relaxed">
+                        {isAbandon
+                          ? "This ends the paused deploy without redeploying, records it as Deploy abandoned in Merge History with no red alert, spawns no recovery blocker, and unblocks any queued deploys waiting behind it."
+                          : "This ends the paused deploy and marks it as Deploy failed in Merge History so you can use Retry Deploy or clear the alert later. It does not spawn a source-defect hold or pause other items, and unblocks any queued deploys waiting behind it."}
+                      </DialogDescription>
+                    </DialogHeader>
+                    <DialogPanel className="flex flex-col gap-2">
+                      <label
+                        htmlFor={stopPausedNoteId}
+                        className="text-xs font-medium text-foreground"
+                      >
+                        Reason (optional)
+                      </label>
+                      <Textarea
+                        id={stopPausedNoteId}
+                        value={stopPausedNote}
+                        onChange={(event) => setStopPausedNote(event.target.value)}
+                        maxLength={VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH}
+                        rows={3}
+                        placeholder={
+                          isAbandon
+                            ? "Why this deploy is being abandoned…"
+                            : "Optional note recorded with the failed deploy…"
+                        }
+                        className={VIBE_TEXTAREA_CLASS}
+                        textareaClassName={VIBE_LONG_FORM_TEXTAREA_INNER_CLASS}
+                      />
+                    </DialogPanel>
+                    <DialogFooter className="flex-row items-center justify-end gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={submittingStopPaused}
+                        onClick={closeStopPausedDialog}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isAbandon ? "destructive" : "default"}
+                        disabled={submittingStopPaused}
+                        aria-busy={submittingStopPaused || undefined}
+                        onClick={() => void handleConfirmStopPausedDeploy()}
+                      >
+                        {submittingStopPaused
+                          ? isAbandon
+                            ? "Abandoning…"
+                            : "Marking failed…"
+                          : isAbandon
+                            ? "Abandon deploy"
+                            : "Mark deploy failed"}
+                      </Button>
+                    </DialogFooter>
+                  </>
+                );
+              })()}
+            </DialogContent>
+          </Dialog>
         ) : null}
       </DialogContent>
     </Dialog>

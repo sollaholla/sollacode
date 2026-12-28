@@ -13,7 +13,7 @@ import {
   NonNegativeInt,
   ProjectId,
   ThreadId,
-  type TurnId,
+  TurnId,
   VibeAttention,
   VibeAutoIntakeFailureKind,
   VibeAutoIntakeRoutedOutcome,
@@ -26,6 +26,7 @@ import {
   VibeNote,
   type VibeDeployAttempt,
   type VibeDeployDrain,
+  VibeDeployPause,
   VibeDeployStopIntent,
   type VibeRestartImpactEntry,
   type VibeDeployAttemptsInput,
@@ -385,11 +386,22 @@ export const VibeStoredDeployStatus = Schema.Union([
   Schema.Literal("approval-required"),
 ]);
 
+/** Persisted pause metadata on an active deploy, including scheduler bookkeeping stripped on the wire. */
+export const VibeStoredDeployPause = Schema.Struct({
+  ...VibeDeployPause.fields,
+  turnId: Schema.optionalKey(Schema.NullOr(TurnId)),
+  threadModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  boardModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  resumeRequestedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+});
+export type VibeStoredDeployPause = typeof VibeStoredDeployPause.Type;
+
 /** A release history entry as stored, including Deploy Agent scheduler bookkeeping. */
 export const VibeReleaseRecord = Schema.Struct({
   ...VibeReleaseHistoryEntry.fields,
   duplicateOf: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
   deployStatus: Schema.NullOr(VibeStoredDeployStatus),
+  deployPaused: Schema.optionalKey(Schema.NullOr(VibeStoredDeployPause)),
   workspaceIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
   deployExecution: Schema.optionalKey(Schema.NullOr(VibeDeployExecution)),
   deployPromptMessageId: Schema.NullOr(MessageId),
@@ -1248,7 +1260,18 @@ export interface VibeStoreShape {
       readonly deployStatus: "running" | "queued";
       readonly deployStartedAt: IsoDateTime | null;
       readonly deployEstimatedCompletionAt: IsoDateTime | null;
+      readonly isPaused: number;
       readonly count: number;
+    }>,
+    ProjectionRepositoryError
+  >;
+  readonly pausedDeploys: (projectId?: ProjectId) => Effect.Effect<
+    ReadonlyArray<{
+      readonly projectId: ProjectId;
+      readonly releaseId: VibeReleaseId;
+      readonly releaseVersion: string | null;
+      readonly deployThreadId: ThreadId | null;
+      readonly deployPaused: VibeStoredDeployPause;
     }>,
     ProjectionRepositoryError
   >;
@@ -1345,6 +1368,11 @@ export interface VibeStoreShape {
     readonly summary: string | null;
     readonly error: string | null;
     readonly completedAt: IsoDateTime;
+    readonly acknowledgedAt?: IsoDateTime | null;
+    readonly abandonedAt?: IsoDateTime | null;
+    readonly abandonNote?: string | null;
+    readonly stopIntent?: VibeDeployStopIntent | null;
+    readonly stopRecordedAt?: IsoDateTime | null;
   }) => Effect.Effect<
     {
       readonly outcome: "applied" | "idempotent-duplicate" | "conflict-or-stale";

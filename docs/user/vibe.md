@@ -509,6 +509,16 @@ The top of **Staged** shows how many deployments are queued or running, even whe
 
 When the board uses **manual deploy** mode with deployment configured and a newer merge lands, the top of **Staged** also shows a compact **Ready to deploy** card with the merge version and a direct **Deploy** button (or **Approve deploy** when approval is required). Selecting it queues that merge's Deploy Agent directly and transitions into the active deployment status once started.
 
+### Deploy paused on a usage limit
+
+When a Deploy Agent hits a provider usage limit (or runs out of credits), Vibe pauses that deployment in place instead of failing it:
+
+- **Work stays intact**: the deploy does not move to **Deploy failed**, no deploy-resolution blocker item is created, no active board items are paused, and older queued deploys are not held.
+- **Queue claim stays intact**: the paused deploy keeps its place and Deploy chat while any queued deploys behind it remain waiting in line under the board's normal queue rules.
+- **No automatic model switching**: Vibe never switches models or providers on its own. The pause notice shows the reason (and lists available providers with headroom when known) and asks you to pick a model or account with headroom.
+- **Resume in the same chat**: switch the Deploy chat's model or account directly, change the board's effective Deploy Agent model (`Deploy → Merge → Reviewer → Builder → project default`) in **Merge → Deploy**, or select **Resume deploy** once the same account's quota recovers. Vibe resumes the **same** Deploy chat with the deploy job restated and instructs the agent to verify what already completed (pushed commits, CI runs, finished test or verification gates) and continue from there without redoing finished gates. Resuming does not use up reminder or retry budgets.
+- **Visibility and ways out**: paused deploys appear as **Deploy paused** (not **Deploying…** and not **Deploy failed**) in **Merge → Deploy**, **Merge → History**, board banners, the Vibe overview, `vibe_board` `release_history`, and notifications (matching usage-limit item alerts). From **Merge → Deploy** or **Merge → History** (on desktop, web, and phone width), you can open the Deploy chat, **Resume deploy**, **Mark failed** (ends the attempt as **Deploy failed** so you can **Retry Deploy** or clear the alert later, without spawning a source-defect recovery hold), or **Abandon deploy** (records it as **Deploy abandoned** with no red alert and no redeploy). Stopping or abandoning a paused deploy unblocks any queued deploys waiting behind it.
+
 On phones, project actions, Git, Pause or Resume, and **New** sit beside the project title. Board status and host vitals stay together below it. **Merge**, **Filter**, board settings, and **Auto-tag** move together to another row when space is tight.
 
 ## Failed deployments

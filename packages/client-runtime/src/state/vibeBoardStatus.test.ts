@@ -566,6 +566,16 @@ describe("Working column activity", () => {
     expect(
       resolveVibeBoardDisplayStatus({ ...input, isHeld: true, activeDeployCount: 1 }).label,
     ).toBe("Deploying");
+    const pausedDeploy = resolveVibeBoardDisplayStatus({
+      ...input,
+      activeDeployCount: 2,
+      pausedDeployCount: 1,
+    });
+    expect(pausedDeploy.kind).toBe("deploy-paused");
+    expect(pausedDeploy.label).toBe("Deploy paused");
+    expect(formatVibeBoardDisplayStatusTitle(pausedDeploy)).toContain("usage limit");
+    expect(formatVibeBoardDisplayStatusTitle(pausedDeploy)).toContain("1 queued behind");
+    expect(rank(pausedDeploy)).toBe(0);
     for (const counts of [
       {},
       countVibeWorkingItems([{ status: "queued" }]),
