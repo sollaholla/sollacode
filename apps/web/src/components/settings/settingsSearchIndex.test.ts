@@ -119,4 +119,12 @@ describe("settingsSearchIndex", () => {
   it("finds saved passwords on every client, since any device can manage them", () => {
     expect(searchSettings("saved passwords")[0]?.tab).toBe("/settings/credentials");
   });
+
+  it("finds global standing rules by rule filenames and parity keywords", () => {
+    for (const query of ["standing rules", "global rules", "gemini.md", "agents.md", "claude.md"]) {
+      const match = searchSettings(query)[0];
+      expect(match?.title).toBe("Global standing rules");
+      expect(match?.tab).toBe("/settings/providers");
+    }
+  });
 });

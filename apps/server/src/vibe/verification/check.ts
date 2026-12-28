@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import {
   type VerificationCommand,
   type VerificationProject,
+  commandScope,
   insideCheckout,
   loadVerificationConfig,
   programProblem,
@@ -272,6 +273,38 @@ interface Head {
   readonly identity: CommitIdentity;
 }
 
+async function checkCommandPaths(
+  name: string,
+  kind: "include" | "watch",
+  paths: ReadonlyArray<string>,
+  head: Head | string,
+  run: RunStep,
+): Promise<ConfigCheck[]> {
+  const groupLabel = kind === "include" ? `${name} include roots` : `${name} watch paths`;
+  const itemPrefix = kind === "include" ? `${name} include root` : `${name} watch path`;
+  if (typeof head === "string") {
+    return [skipped(groupLabel, head)];
+  }
+  try {
+    const missing = await run(groupLabel, (signal) =>
+      missingRoots(head.store, head.identity, paths, signal),
+    );
+    if (missing === OUT_OF_TIME) {
+      return [skipped(groupLabel, NOT_CHECKED)];
+    }
+    return paths.map((entry) =>
+      missing.includes(entry)
+        ? problem(
+            `${itemPrefix} ${entry}`,
+            `Not in the repository's HEAD (${head.identity.commit.slice(0, 12)}).`,
+          )
+        : ok(`${itemPrefix} ${entry}`, `Present at HEAD (${head.identity.commit.slice(0, 12)}).`),
+    );
+  } catch (error) {
+    return [problem(groupLabel, `HEAD could not be read: ${refusal(error)}.`)];
+  }
+}
+
 async function checkCommand(
   project: VerificationProject,
   command: VerificationCommand,
@@ -289,36 +322,22 @@ async function checkCommand(
         ? ok(`${name} program`, "argv[0] exists and is an accepted native program.")
         : problem(`${name} program`, "argv[0] does not exist."),
   );
+  const scope = commandScope(command);
+  checks.push(
+    ok(
+      `${name} scope`,
+      scope === "whole-system"
+        ? "whole-system (post-merge deploy gate on targetBranch; excluded from per-branch required blockers)."
+        : "item (per-branch review and merge check).",
+    ),
+  );
   if (command.unsupported)
     checks.push(skipped(`${name} runs`, "The owner marked this command unsupported here."));
-  if (!command.includeRoots) return checks;
-  if (typeof head === "string") {
-    checks.push(skipped(`${name} include roots`, head));
-    return checks;
+  if (command.includeRoots) {
+    checks.push(...(await checkCommandPaths(name, "include", command.includeRoots, head, run)));
   }
-  const roots = command.includeRoots;
-  try {
-    const missing = await run(`${name} include roots`, (signal) =>
-      missingRoots(head.store, head.identity, roots, signal),
-    );
-    if (missing === OUT_OF_TIME) {
-      checks.push(skipped(`${name} include roots`, NOT_CHECKED));
-      return checks;
-    }
-    for (const root of roots)
-      checks.push(
-        missing.includes(root)
-          ? problem(
-              `${name} include root ${root}`,
-              `Not in the repository's HEAD (${head.identity.commit.slice(0, 12)}).`,
-            )
-          : ok(
-              `${name} include root ${root}`,
-              `Present at HEAD (${head.identity.commit.slice(0, 12)}).`,
-            ),
-      );
-  } catch (error) {
-    checks.push(problem(`${name} include roots`, `HEAD could not be read: ${refusal(error)}.`));
+  if (command.watchPaths) {
+    checks.push(...(await checkCommandPaths(name, "watch", command.watchPaths, head, run)));
   }
   return checks;
 }
@@ -424,7 +443,10 @@ async function checkProject(
             ? ok("git version", version.version)
             : problem("git version", `${version.version}; git 2.44 or newer is required.`),
         );
-        if (version.supported && project.commands.some((command) => command.includeRoots)) {
+        if (
+          version.supported &&
+          project.commands.some((command) => command.includeRoots || command.watchPaths)
+        ) {
           const commit = headCommit(trust.root);
           if (!commit) head = "The repository's HEAD could not be read from .git.";
           else

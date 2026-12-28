@@ -41,11 +41,13 @@ import {
   readPersistedCwd,
   readPersistedModelSelection,
   readPersistedScratchDir,
+  readSollaGlobalRulesHashForProvider,
   readSollaInstructionHashForProvider,
   readSollaKnownToolsForProvider,
   resumeChangedSessionId,
   toValidationError,
   withoutSollaKnownToolsForProvider,
+  withSollaGlobalRulesHashForProvider,
   withSollaInstructionHashForProvider,
   withSollaKnownToolsForProvider,
   type ProviderServiceMethod,
@@ -234,6 +236,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
           ? {
               sollaIntroducedProviders: [],
               sollaInstructionHashesByProvider: {},
+              sollaGlobalRulesHashesByProvider: {},
               sollaKnownToolsByProvider: withoutSollaKnownToolsForProvider(
                 input.binding.runtimePayload,
                 bindingInstanceId,
@@ -607,6 +610,27 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
                   : {};
               })()
             : undefined;
+      const nextSollaGlobalRulesHashesByProvider: Record<string, string> | undefined =
+        !resumingExistingSession
+          ? {}
+          : ownerChanged
+            ? persistedBinding.provider === resolvedProvider &&
+              persistedBinding.providerInstanceId !== undefined
+              ? (() => {
+                  const previousGlobalRulesHash = readSollaGlobalRulesHashForProvider(
+                    persistedBinding.runtimePayload,
+                    persistedBinding.providerInstanceId,
+                  );
+                  return previousGlobalRulesHash !== undefined
+                    ? withSollaGlobalRulesHashForProvider(
+                        persistedBinding.runtimePayload,
+                        resolvedInstanceId,
+                        previousGlobalRulesHash,
+                      )
+                    : {};
+                })()
+              : {}
+            : undefined;
       const continuingPreviousOwnerSession =
         resumingExistingSession &&
         ownerChanged &&
@@ -643,6 +667,9 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
           : {}),
         ...(nextSollaInstructionHashesByProvider !== undefined
           ? { sollaInstructionHashesByProvider: nextSollaInstructionHashesByProvider }
+          : {}),
+        ...(nextSollaGlobalRulesHashesByProvider !== undefined
+          ? { sollaGlobalRulesHashesByProvider: nextSollaGlobalRulesHashesByProvider }
           : {}),
         ...(nextSollaKnownToolsByProvider !== undefined
           ? { sollaKnownToolsByProvider: nextSollaKnownToolsByProvider }

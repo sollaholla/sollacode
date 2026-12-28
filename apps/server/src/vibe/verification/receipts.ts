@@ -38,6 +38,9 @@ export const ReceiptArtifact = Schema.Struct({
 });
 export type ReceiptArtifact = typeof ReceiptArtifact.Type;
 
+export const InputScope = Schema.Literals(["traced", "include-roots", "full-tree"]);
+export type InputScope = typeof InputScope.Type;
+
 const WorktreeState = Schema.Struct({
   head: Text(64),
   trackedClean: Schema.Boolean,
@@ -54,6 +57,8 @@ export const VerificationReceipt = Schema.Struct({
   tree: Schema.optionalKey(Text(64)),
   commandId: Text(64),
   commandHash: Text(64),
+  inputHash: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))),
+  inputScope: Schema.optionalKey(InputScope),
   required: Schema.Boolean,
   snapshot: Schema.optionalKey(
     Schema.Struct({
@@ -132,6 +137,7 @@ export const newReceiptId = () => NodeCrypto.randomBytes(16).toString("hex");
 export interface ReceiptStore {
   readonly receipts: string;
   readonly artifacts: string;
+  readonly ledger: string;
 }
 
 /** The store under the Solla state directory, created private on first use. */
@@ -139,7 +145,8 @@ export function openReceiptStore(stateDir: string): ReceiptStore | undefined {
   const root = ensurePrivateDirectory(NodePath.join(stateDir, "vibe-verification"));
   const receipts = root && ensurePrivateDirectory(NodePath.join(root, "receipts"));
   const artifacts = root && ensurePrivateDirectory(NodePath.join(root, "artifacts"));
-  return receipts && artifacts ? { receipts, artifacts } : undefined;
+  const ledger = root && ensurePrivateDirectory(NodePath.join(root, "ledger"));
+  return receipts && artifacts && ledger ? { receipts, artifacts, ledger } : undefined;
 }
 
 export function saveReceipt(store: ReceiptStore, receipt: VerificationReceipt) {
@@ -407,6 +414,22 @@ export async function artifactsIntact(
   return true;
 }
 
+const receiptPassesChecks = (receipt: VerificationReceipt): boolean => {
+  const tests = receipt.unittest;
+  return (
+    receipt.status === "passed" &&
+    receipt.process?.exitCode === 0 &&
+    receipt.selfTest?.passed === true &&
+    (tests === undefined ||
+      (tests.ok &&
+        tests.ran > 0 &&
+        tests.failures === 0 &&
+        tests.errors === 0 &&
+        tests.skipped === 0 &&
+        tests.unexpectedSuccesses === 0))
+  );
+};
+
 /**
  * Whether a receipt proves its command passed at `commit` under the current
  * command definition. Skipped, errored or unparsed unit tests do not count.
@@ -417,20 +440,29 @@ export async function receiptProves(
   expected: { readonly commit: string; readonly commandHash: string },
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const tests = receipt.unittest;
   return (
-    receipt.status === "passed" &&
     receipt.commit === expected.commit &&
     receipt.commandHash === expected.commandHash &&
-    receipt.process?.exitCode === 0 &&
-    receipt.selfTest?.passed === true &&
-    (tests === undefined ||
-      (tests.ok &&
-        tests.ran > 0 &&
-        tests.failures === 0 &&
-        tests.errors === 0 &&
-        tests.skipped === 0 &&
-        tests.unexpectedSuccesses === 0)) &&
+    receiptPassesChecks(receipt) &&
+    (await artifactsIntact(store, receipt, signal))
+  );
+}
+
+/**
+ * Whether a passing receipt proves the exact same command and content-hashed
+ * inputs across commits, with every recorded artifact still intact.
+ */
+export async function receiptProvesInputHash(
+  store: ReceiptStore,
+  receipt: VerificationReceipt,
+  expected: { readonly commandHash: string; readonly inputHash: string },
+  signal?: AbortSignal,
+): Promise<boolean> {
+  return (
+    receipt.inputHash !== undefined &&
+    receipt.inputHash === expected.inputHash &&
+    receipt.commandHash === expected.commandHash &&
+    receiptPassesChecks(receipt) &&
     (await artifactsIntact(store, receipt, signal))
   );
 }

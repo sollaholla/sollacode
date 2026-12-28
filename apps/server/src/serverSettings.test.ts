@@ -107,6 +107,19 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         ServerSettingsModule.redactServerSettingsForClient(settings, { showHostPaths });
       assert.strictEqual(shown(true).backupWorktreesDir, folder);
       assert.strictEqual(shown(false).backupWorktreesDir, "");
+
+      yield* service.updateSettings({ globalStandingRules: "Keep commits clean." });
+      const withRules = yield* service.getSettings;
+      assert.strictEqual(
+        ServerSettingsModule.redactServerSettingsForClient(withRules, { showHostPaths: true })
+          .globalStandingRules,
+        "Keep commits clean.",
+      );
+      assert.strictEqual(
+        ServerSettingsModule.redactServerSettingsForClient(withRules, { showHostPaths: false })
+          .globalStandingRules,
+        "",
+      );
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 

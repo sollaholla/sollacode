@@ -451,7 +451,7 @@ const MAX_OBJECT_BATCH_BYTES = 48 * 1024 * 1024;
  * refused before git materializes it. Git does not hash loose objects when it
  * reads them, so a rewritten commit or tree file would otherwise go unnoticed.
  */
-async function readVerifiedObjects(
+export async function readVerifiedObjects(
   store: ObjectStore,
   format: ObjectFormat,
   oids: ReadonlyArray<string>,
@@ -459,6 +459,7 @@ async function readVerifiedObjects(
   signal?: AbortSignal,
   maxSingleBytes = MAX_TREE_OBJECT_BYTES,
 ): Promise<Map<string, Buffer>> {
+  if (oids.length === 0) return new Map();
   const request = {
     store,
     format,
@@ -619,10 +620,10 @@ export interface SnapshotLimits {
 
 // `ignoreBOM` keeps a leading U+FEFF: names must stay exactly as committed.
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const MAX_TREE_DEPTH = 64;
+export const MAX_TREE_DEPTH = 64;
 
 /** Entries of a verified tree object: `<mode> <name>\0<raw id>` repeated. */
-function* parseTree(body: Buffer, oidBytes: number) {
+export function* parseTree(body: Buffer, oidBytes: number) {
   let offset = 0;
   while (offset < body.length) {
     const space = body.indexOf(0x20, offset);
@@ -651,7 +652,7 @@ const MAX_SYMLINK_TARGET_BYTES = 4096;
  * path. Returns `{ resolved, exact }` when the target stays strictly inside
  * the repository, or `undefined` if it is absolute, malformed, or escapes.
  */
-function resolveIntraRepoSymlinkTarget(
+export function resolveIntraRepoSymlinkTarget(
   linkPath: string,
   rawTargetBytes: Buffer,
 ): { readonly resolved: string; readonly exact: boolean } | undefined {
@@ -689,7 +690,7 @@ function resolveIntraRepoSymlinkTarget(
   return { resolved, exact };
 }
 
-async function lookupVerifiedTreeEntry(
+export async function lookupVerifiedTreeEntry(
   store: ObjectStore,
   identity: CommitIdentity,
   repoPath: string,
@@ -1045,6 +1046,217 @@ export async function writeSnapshot(
     clearTimeout(deadline);
     signal?.removeEventListener("abort", onAbort);
   }
+}
+
+export interface CommitTreeEntry {
+  readonly mode: string;
+  readonly name: string;
+  readonly oid: string;
+}
+
+export interface CommitFileEntry {
+  readonly path: string;
+  readonly oid: string;
+  readonly mode: string;
+}
+
+export interface CommitTreeReader {
+  readonly identity: CommitIdentity;
+  lookup(repoPath: string): Promise<CommitTreeEntry | undefined>;
+  listDirectory(dirPath: string): Promise<ReadonlyArray<CommitTreeEntry> | undefined>;
+  walkSubtree(
+    rootPath: string,
+    limits: { readonly maxFiles: number; readonly maxDepth?: number },
+  ): Promise<
+    | { readonly ok: true; readonly files: ReadonlyArray<CommitFileEntry> }
+    | { readonly ok: false; readonly reason: string }
+  >;
+  readBlob(oid: string, maxBytes: number): Promise<Buffer | undefined>;
+  readBlobs(
+    oids: ReadonlyArray<string>,
+    maxSingleBytes: number,
+  ): Promise<Map<string, Buffer> | undefined>;
+}
+
+const MAX_READER_CACHED_BLOB_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Cached, verified reader over one commit's trees and blobs. Every tree and
+ * blob read is checked against its git object id using `readVerifiedObjects`.
+ */
+export function createCommitTreeReader(
+  store: ObjectStore,
+  identity: CommitIdentity,
+  signal?: AbortSignal,
+): CommitTreeReader {
+  const oidBytes = identity.objectFormat === "sha1" ? 20 : 32;
+  const treeEntriesCache = new Map<string, ReadonlyArray<CommitTreeEntry>>();
+  const treeMapCache = new Map<string, ReadonlyMap<string, CommitTreeEntry>>();
+  const blobCache = new Map<string, Buffer>();
+  let cachedBlobBytes = 0;
+
+  const ensureTrees = async (oids: ReadonlyArray<string>): Promise<void> => {
+    const missing = [...new Set(oids)].filter((oid) => !treeEntriesCache.has(oid));
+    if (missing.length === 0) return;
+    const objects = await readVerifiedObjects(
+      store,
+      identity.objectFormat,
+      missing,
+      "tree",
+      signal,
+    );
+    for (const oid of missing) {
+      const body = objects.get(oid);
+      if (!body) throw new SnapshotRefused("tree not found");
+      const entries = [...parseTree(body, oidBytes)];
+      treeEntriesCache.set(oid, entries);
+      const byName = new Map<string, CommitTreeEntry>();
+      for (const entry of entries) byName.set(entry.name, entry);
+      treeMapCache.set(oid, byName);
+    }
+  };
+
+  const lookup = async (repoPath: string): Promise<CommitTreeEntry | undefined> => {
+    if (!repoPath) return { mode: "40000", name: "", oid: identity.tree };
+    const segments = repoPath.split("/");
+    let treeOid = identity.tree;
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index]!;
+      if (!segment || segment === "." || segment === "..") return undefined;
+      await ensureTrees([treeOid]);
+      const match = treeMapCache.get(treeOid)?.get(segment);
+      if (!match) return undefined;
+      if (index === segments.length - 1) return match;
+      if (match.mode !== "40000") return undefined;
+      treeOid = match.oid;
+    }
+    return undefined;
+  };
+
+  const listDirectory = async (
+    dirPath: string,
+  ): Promise<ReadonlyArray<CommitTreeEntry> | undefined> => {
+    const entry = await lookup(dirPath);
+    if (!entry || entry.mode !== "40000") return undefined;
+    await ensureTrees([entry.oid]);
+    return treeEntriesCache.get(entry.oid);
+  };
+
+  const walkSubtree: CommitTreeReader["walkSubtree"] = async (rootPath, limits) => {
+    const maxDepth = limits.maxDepth ?? MAX_TREE_DEPTH;
+    const maxEntries = limits.maxFiles * 2;
+    let startOid = identity.tree;
+    let startPrefix = "";
+    if (rootPath) {
+      let rootEntry: CommitTreeEntry | undefined;
+      try {
+        rootEntry = await lookup(rootPath);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return {
+          ok: false,
+          reason: error instanceof SnapshotRefused ? error.reason : "tree could not be read",
+        };
+      }
+      if (!rootEntry) return { ok: true, files: [] };
+      if (rootEntry.mode !== "40000") {
+        return {
+          ok: true,
+          files: [{ path: rootPath, oid: rootEntry.oid, mode: rootEntry.mode }],
+        };
+      }
+      startOid = rootEntry.oid;
+      startPrefix = rootPath;
+    }
+
+    const files: CommitFileEntry[] = [];
+    let level: Array<{ readonly path: string; readonly oid: string }> = [
+      { path: startPrefix, oid: startOid },
+    ];
+    let expanded = 0;
+    try {
+      for (let depth = 0; level.length > 0; depth += 1) {
+        if (depth > maxDepth) return { ok: false, reason: "tree nested too deeply" };
+        await ensureTrees(level.map((node) => node.oid));
+        const next: Array<{ readonly path: string; readonly oid: string }> = [];
+        for (const node of level) {
+          const entries = treeEntriesCache.get(node.oid);
+          if (!entries) return { ok: false, reason: "tree not found" };
+          for (const entry of entries) {
+            if (++expanded > maxEntries) return { ok: false, reason: "too many tree entries" };
+            const path = node.path ? `${node.path}/${entry.name}` : entry.name;
+            if (entry.mode === "40000") {
+              next.push({ path, oid: entry.oid });
+              continue;
+            }
+            files.push({ path, oid: entry.oid, mode: entry.mode });
+            if (files.length > limits.maxFiles) return { ok: false, reason: "too many files" };
+          }
+        }
+        level = next;
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return {
+        ok: false,
+        reason: error instanceof SnapshotRefused ? error.reason : "tree could not be read",
+      };
+    }
+    files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+    return { ok: true, files };
+  };
+
+  const readBlobs: CommitTreeReader["readBlobs"] = async (oids, maxSingleBytes) => {
+    const result = new Map<string, Buffer>();
+    const uncached: string[] = [];
+    for (const oid of new Set(oids)) {
+      const cached = blobCache.get(oid);
+      if (cached !== undefined) {
+        if (cached.length > maxSingleBytes) return undefined;
+        result.set(oid, cached);
+      } else {
+        uncached.push(oid);
+      }
+    }
+    if (uncached.length > 0) {
+      let loaded: Map<string, Buffer>;
+      try {
+        loaded = await readVerifiedObjects(
+          store,
+          identity.objectFormat,
+          uncached,
+          "blob",
+          signal,
+          maxSingleBytes,
+        );
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return undefined;
+      }
+      for (const [oid, body] of loaded) {
+        result.set(oid, body);
+        if (!blobCache.has(oid) && cachedBlobBytes + body.length <= MAX_READER_CACHED_BLOB_BYTES) {
+          blobCache.set(oid, body);
+          cachedBlobBytes += body.length;
+        }
+      }
+    }
+    return result;
+  };
+
+  const readBlob: CommitTreeReader["readBlob"] = async (oid, maxBytes) => {
+    const loaded = await readBlobs([oid], maxBytes);
+    return loaded?.get(oid);
+  };
+
+  return {
+    identity,
+    lookup,
+    listDirectory,
+    walkSubtree,
+    readBlob,
+    readBlobs,
+  };
 }
 
 /** Paths that differ between two commits, tree to tree, at most `limit`. */

@@ -201,6 +201,7 @@ export interface SessionRuntimePayloadExtra {
   readonly sessionGeneration?: string;
   readonly sollaIntroducedProviders?: ReadonlyArray<string>;
   readonly sollaInstructionHashesByProvider?: Record<string, string>;
+  readonly sollaGlobalRulesHashesByProvider?: Record<string, string>;
   readonly sollaKnownToolsByProvider?: Record<string, ReadonlyArray<string>>;
 }
 
@@ -232,6 +233,9 @@ export function toRuntimePayloadFromSession(
       : {}),
     ...(extra?.sollaInstructionHashesByProvider !== undefined
       ? { sollaInstructionHashesByProvider: extra.sollaInstructionHashesByProvider }
+      : {}),
+    ...(extra?.sollaGlobalRulesHashesByProvider !== undefined
+      ? { sollaGlobalRulesHashesByProvider: extra.sollaGlobalRulesHashesByProvider }
       : {}),
     ...(extra?.sollaKnownToolsByProvider !== undefined
       ? { sollaKnownToolsByProvider: extra.sollaKnownToolsByProvider }
@@ -373,6 +377,61 @@ export function withSollaInstructionHashForProvider(
     ...readSollaInstructionHashesByProvider(runtimePayload),
     [String(providerInstanceId)]: hash,
   };
+}
+
+/**
+ * Per-provider-instance fingerprint of the global standing rules last
+ * delivered to each active session on this thread, so changes are delivered
+ * once across every provider without repeating them on unchanged turns.
+ */
+export function readSollaGlobalRulesHashesByProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+): Record<string, string> {
+  if (!runtimePayload || typeof runtimePayload !== "object" || Array.isArray(runtimePayload)) {
+    return {};
+  }
+  const raw =
+    "sollaGlobalRulesHashesByProvider" in runtimePayload
+      ? runtimePayload.sollaGlobalRulesHashesByProvider
+      : undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const trimmedKey = key.trim();
+    if (trimmedKey.length === 0 || typeof value !== "string" || value.trim().length === 0) continue;
+    result[trimmedKey] = value.trim();
+  }
+  return result;
+}
+
+export function readSollaGlobalRulesHashForProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+  providerInstanceId: ProviderInstanceId,
+): string | undefined {
+  return readSollaGlobalRulesHashesByProvider(runtimePayload)[String(providerInstanceId)];
+}
+
+export function withSollaGlobalRulesHashForProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+  providerInstanceId: ProviderInstanceId,
+  hash: string,
+): Record<string, string> {
+  return {
+    ...readSollaGlobalRulesHashesByProvider(runtimePayload),
+    [String(providerInstanceId)]: hash,
+  };
+}
+
+export function withoutSollaGlobalRulesHashForProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+  providerInstanceId: ProviderInstanceId,
+): Record<string, string> {
+  const current = readSollaGlobalRulesHashesByProvider(runtimePayload);
+  const key = String(providerInstanceId);
+  if (!(key in current)) return current;
+  const next = { ...current };
+  delete next[key];
+  return next;
 }
 
 export function normalizeToolNamesList(raw: ReadonlyArray<unknown>): ReadonlyArray<string> {

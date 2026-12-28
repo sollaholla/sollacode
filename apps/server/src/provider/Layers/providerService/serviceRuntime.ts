@@ -85,6 +85,7 @@ import {
   type ProviderValidationError,
   VIBE_DEPLOY_ADMISSION_OPERATION,
 } from "../../Errors.ts";
+import { GlobalStandingRules } from "../../globalStandingRules.ts";
 import { ProjectCheckStore } from "../../projectCheckHook.ts";
 import * as SessionAgentContext from "../../sessionAgentContext.ts";
 import { SollaSkillsStore } from "../../sollaSkills.ts";
@@ -135,6 +136,10 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
   const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
   const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
   const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
+  const serverSettings = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
+  const globalStandingRules = Option.getOrUndefined(
+    yield* Effect.serviceOption(GlobalStandingRules),
+  );
   const vibeStore = Option.getOrUndefined(yield* Effect.serviceOption(VibeStore));
   const backgroundTaskProcesses = Option.getOrUndefined(
     yield* Effect.serviceOption(BackgroundTaskProcesses),
@@ -951,6 +956,8 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
     analytics,
     registry,
     directory,
+    serverSettings,
+    globalStandingRules,
     runtimeEventPubSub,
     nowIso,
     withContextRecoveryLock,

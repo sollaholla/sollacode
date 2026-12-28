@@ -63,6 +63,7 @@ import * as ProviderSessionRuntime from "./persistence/ProviderSessionRuntime.ts
 import { ProviderAdapterRegistryLive } from "./provider/Layers/ProviderAdapterRegistry.ts";
 import * as ProviderEventLoggers from "./provider/Layers/ProviderEventLoggers.ts";
 import { ProjectCheckStoreLive } from "./provider/projectCheckHook.ts";
+import { GlobalStandingRulesLive } from "./provider/globalStandingRules.ts";
 import { SollaSkillsStoreLive } from "./provider/sollaSkills.ts";
 import { ProviderServiceLive } from "./provider/Layers/ProviderService.ts";
 import { ProviderSessionReaperLive } from "./provider/Layers/ProviderSessionReaper.ts";
@@ -370,6 +371,8 @@ const ProviderSessionDirectoryLayerLive = ProviderSessionDirectoryLive.pipe(
 // NDJSON writers and is provided at the outer runtime layer so both
 // `ProviderService` and the per-instance drivers read the same logger pair.
 const ProviderLayerLive = ProviderServiceLive.pipe(
+  Layer.provide(ServerSettingsLayerLive),
+  Layer.provide(GlobalStandingRulesLive),
   Layer.provide(VibePersistenceLive),
   Layer.provide(BackgroundTaskProcessesLive),
   Layer.provide(ProviderAdapterRegistryLive),
@@ -608,7 +611,12 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   // Provided once at the runtime level so every consumer sees the same
   // logger instances.
   Layer.provideMerge(
-    Layer.mergeAll(ProviderEventLoggers.layer, ProjectCheckStoreLive, SollaSkillsStoreLive),
+    Layer.mergeAll(
+      ProviderEventLoggers.layer,
+      ProjectCheckStoreLive,
+      SollaSkillsStoreLive,
+      GlobalStandingRulesLive,
+    ),
   ),
   // `OpenCodeDriver.create()` yields `OpenCodeRuntime`; previously the old
   // `ProviderRegistryLive` pulled `OpenCodeRuntimeLive` in for itself, but

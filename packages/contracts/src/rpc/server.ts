@@ -38,6 +38,10 @@ import {
   DatabaseStorageError,
   DatabaseStorageStatus,
   BackupWorktreesStatus,
+  GlobalStandingRulesError,
+  GlobalStandingRulesImportInput,
+  GlobalStandingRulesImportResult,
+  GlobalStandingRulesStatus,
   DatabaseReclaimResult,
   HostRepairStartError,
   HostRepairStartInput,
@@ -352,6 +356,24 @@ export const WsServerGetBackupWorktreesStatusRpc = Rpc.make(
     payload: Schema.Struct({}),
     success: BackupWorktreesStatus,
     error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+  },
+);
+
+export const WsServerGetGlobalStandingRulesStatusRpc = Rpc.make(
+  WS_METHODS.serverGetGlobalStandingRulesStatus,
+  {
+    payload: Schema.Struct({}),
+    success: GlobalStandingRulesStatus,
+    error: EnvironmentAuthorizationError,
+  },
+);
+
+export const WsServerImportGlobalStandingRulesRpc = Rpc.make(
+  WS_METHODS.serverImportGlobalStandingRules,
+  {
+    payload: GlobalStandingRulesImportInput,
+    success: GlobalStandingRulesImportResult,
+    error: Schema.Union([GlobalStandingRulesError, EnvironmentAuthorizationError]),
   },
 );
 

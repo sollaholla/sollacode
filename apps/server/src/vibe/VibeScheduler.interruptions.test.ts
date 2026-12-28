@@ -1486,32 +1486,43 @@ describe("interrupted reviewer", () => {
     ),
   );
 
-  it.effect("does not reserve device resources for a review that comes next", () =>
-    withReviewerEditRepo((world) =>
-      Effect.gen(function* () {
-        const { boards, itemId, workerThreadId } = yield* startCancellable(world);
-        const store = yield* VibeStore;
-        const builderPrompts = builderTurns(world, workerThreadId);
-        yield* boards.updateBoard({
-          projectId,
-          hostResources: [
-            { name: "GPU", mode: "percentage", capacity: 90, kind: "preset", presetId: "gpu" },
-          ],
-        });
-        yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
-        yield* boards.updateItem({
-          itemId,
-          requiredResources: [{ resource: "GPU", amount: 40, unit: "percent" }],
-        });
-        assert.lengthOf((yield* getItem(itemId)).requiredResources ?? [], 1);
-        // Auto picks it up, which is the path that reserves resources for a Builder.
-        yield* boards.updateBoard({ projectId, autoDequeue: true });
-        yield* openReview;
-        assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
-        assert.isEmpty(yield* store.listItemResourceLeases(itemId));
-        assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts);
-      }),
-    ),
+  it.effect(
+    "reserves device resources for the Reviewer without running the Builder when a review comes next",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const { boards, itemId, workerThreadId } = yield* startCancellable(world);
+          const store = yield* VibeStore;
+          const builderPrompts = builderTurns(world, workerThreadId);
+          yield* boards.updateBoard({
+            projectId,
+            hostResources: [
+              { name: "GPU", mode: "percentage", capacity: 90, kind: "preset", presetId: "gpu" },
+            ],
+          });
+          yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+          yield* boards.updateItem({
+            itemId,
+            requiredResources: [{ resource: "GPU", amount: 40, unit: "percent" }],
+          });
+          assert.lengthOf((yield* getItem(itemId)).requiredResources ?? [], 1);
+          // Auto picks it up; startQueued skips Builder leases and startReview reserves for the Reviewer.
+          yield* boards.updateBoard({ projectId, autoDequeue: true });
+          yield* openReview;
+          assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
+          const activeReview = Option.getOrThrow(yield* store.latestReview(itemId));
+          const leases = yield* store.listItemResourceLeases(itemId);
+          assert.lengthOf(leases, 1);
+          assert.strictEqual(leases[0]?.resourceName, "GPU");
+          assert.strictEqual(leases[0]?.amount, 40);
+          assert.strictEqual(leases[0]?.unit, "percent");
+          assert.strictEqual(leases[0]?.state, "held");
+          assert.strictEqual(leases[0]?.origin, "reserved");
+          assert.strictEqual(leases[0]?.threadId, activeReview.reviewerThreadId);
+          assert.notStrictEqual(leases[0]?.threadId, workerThreadId);
+          assert.strictEqual(builderTurns(world, workerThreadId), builderPrompts);
+        }),
+      ),
   );
 });
 

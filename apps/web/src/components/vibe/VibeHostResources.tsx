@@ -763,7 +763,7 @@ export function VibeRequiredResourcesSelector({
   return (
     <div
       data-testid={`${idPrefix}-selector`}
-      className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2"
+      className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className={cn(VIBE_FIELD_LABEL_CLASS, "font-semibold text-foreground/85")}>
@@ -906,7 +906,7 @@ export function VibeRequiredResourcesSelector({
       {liveLeases.length > 0 ? (
         <div
           data-testid={`${idPrefix}-live-leases`}
-          className="mt-1 flex flex-col gap-1.5 border-t border-border/50 pt-2"
+          className="mt-1 flex min-w-0 flex-col gap-1.5 border-t border-border/50 pt-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-1">
             <span className={cn(SECTION_LABEL_CLASS, "text-muted-foreground")}>
@@ -918,7 +918,7 @@ export function VibeRequiredResourcesSelector({
               </span>
             ) : null}
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {liveLeases.map((lease) => {
               const presetId = inferVibeHostResourcePresetId(lease.resource);
               const isWaiting = lease.state === "waiting";
@@ -935,7 +935,7 @@ export function VibeRequiredResourcesSelector({
                   data-testid={`${idPrefix}-live-lease-${vibeHostResourceKey(lease.resource)}`}
                   data-lease-origin={lease.origin ?? "unknown"}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-caption",
+                    "inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md border px-2 py-0.5 text-caption",
                     isWaiting
                       ? "border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-100"
                       : isOnDemand
@@ -944,13 +944,15 @@ export function VibeRequiredResourcesSelector({
                   )}
                 >
                   <PresetResourceIcon presetId={presetId} />
-                  <span className="font-medium">{lease.resource}</span>
+                  <span className="min-w-0 break-words font-medium">{lease.resource}</span>
                   {lease.amount !== undefined && lease.unit !== undefined ? (
-                    <span className="font-mono text-micro font-semibold tabular-nums">
+                    <span className="shrink-0 whitespace-nowrap font-mono text-micro font-semibold tabular-nums">
                       {formatVibeResourceAmount(lease.amount, lease.unit)}
                     </span>
                   ) : null}
-                  <span className="text-micro text-muted-foreground">{statusLabel}</span>
+                  <span className="shrink-0 whitespace-nowrap text-micro text-muted-foreground">
+                    {statusLabel}
+                  </span>
                   <LeaseRoleBadge threadId={lease.threadId} />
                   <LeaseOriginBadge origin={lease.origin} />
                   {onRevokeLease ? (
@@ -963,7 +965,7 @@ export function VibeRequiredResourcesSelector({
                           : `Revoke ${lease.resource} reservation for ${lease.itemTitle}`
                       }
                       onClick={() => onRevokeLease(lease.leaseId, lease.resource)}
-                      className="relative inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-micro font-medium text-muted-foreground hover:bg-background/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5"
+                      className="relative inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1 py-0.5 text-micro font-medium text-muted-foreground hover:bg-background/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5"
                     >
                       <XIcon aria-hidden="true" className="size-2.5" />
                       {isWaiting ? "Cancel" : "Revoke"}

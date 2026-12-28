@@ -190,6 +190,22 @@ export const BackupWorktreesBelowGb = Schema.Int.check(
 );
 export type BackupWorktreesBelowGb = typeof BackupWorktreesBelowGb.Type;
 
+export const MAX_GLOBAL_STANDING_RULES_BYTES = 16 * 1024;
+const globalStandingRulesEncoder = new TextEncoder();
+
+export const GlobalStandingRules = TrimmedString.check(
+  Schema.makeFilter(
+    (value) =>
+      globalStandingRulesEncoder.encode(value).byteLength <= MAX_GLOBAL_STANDING_RULES_BYTES,
+    {
+      title: "MaxGlobalStandingRulesBytes",
+      description: `Global standing rules must be at most 16 KiB (${MAX_GLOBAL_STANDING_RULES_BYTES} UTF-8 bytes).`,
+      message: `Global standing rules must be at most 16 KiB (${MAX_GLOBAL_STANDING_RULES_BYTES} UTF-8 bytes).`,
+    },
+  ),
+);
+export type GlobalStandingRules = typeof GlobalStandingRules.Type;
+
 export const ObservabilitySettings = Schema.Struct({
   otlpTracesUrl: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   otlpMetricsUrl: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
@@ -351,6 +367,13 @@ export const ServerSettings = Schema.Struct({
   ),
   // Solla's own Claude skills (verify before done, fresh-eyes review, plan first).
   sollaSkills: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * User-authored standing rules delivered once per provider session across all
+   * coding providers. Leave empty to let Claude and Codex use their native
+   * global rule files while Solla shares a read-only fallback with providers
+   * that do not have one on this host.
+   */
+  globalStandingRules: GlobalStandingRules.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   enableAssistantStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   backgroundActivity: BackgroundActivitySettings,
@@ -517,6 +540,7 @@ export const ServerSettingsPatch = Schema.Struct({
   claudeIdleCompaction: Schema.optionalKey(ClaudeIdleCompactionMode),
   claudeIdleCompactionKeptThreadIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   sollaSkills: Schema.optionalKey(Schema.Boolean),
+  globalStandingRules: Schema.optionalKey(GlobalStandingRules),
   enableAssistantStreaming: Schema.optionalKey(Schema.Boolean),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   backgroundActivity: Schema.optionalKey(

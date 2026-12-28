@@ -445,4 +445,18 @@ describe("RPC authorization scopes", () => {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
   });
+
+  it("gates global standing rules import and settings edits on terminal scope while allowing read-scoped status probes", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverGetGlobalStandingRulesStatus)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverImportGlobalStandingRules)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(
+      serverSettingsPatchRequiresTerminalScope({
+        globalStandingRules: "Follow conservative retest.",
+      }),
+    ).toBe(true);
+  });
 });
