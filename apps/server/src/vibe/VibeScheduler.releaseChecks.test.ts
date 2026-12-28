@@ -9,6 +9,7 @@ import {
   VIBE_RELEASE_THREAD_ID_PREFIX,
   VibeItemId,
   type ModelSelection,
+  type OrchestrationCommand,
 } from "@t3tools/contracts";
 import { isVibeMergeCancelled } from "@t3tools/shared/vibe";
 import { assert, describe, it } from "@effect/vitest";
@@ -875,6 +876,103 @@ describe("VibeScheduler shared Release Agent chat", () => {
       ),
     );
   });
+
+  it.effect("resets stale shared Merge Agent chat titles on reuse", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const sql = yield* SqlClient.SqlClient;
+        const staleTitle = "Release Agent (Vibe project)";
+        const expectedTitle = "Merge Agent (Vibe project)";
+        const updatedModel: ModelSelection = {
+          instanceId: ProviderInstanceId.make("provider-b"),
+          model: "merge-model-v2",
+        };
+        const latestModel: ModelSelection = {
+          instanceId: ProviderInstanceId.make("provider-c"),
+          model: "merge-model-v3",
+        };
+        const sharedCreates = () =>
+          world.commands.filter(
+            (command) => command.type === "thread.create" && command.threadId === sharedChat,
+          );
+        const sharedMetaUpdates = () =>
+          world.commands.filter(
+            (command): command is Extract<OrchestrationCommand, { type: "thread.meta.update" }> =>
+              command.type === "thread.meta.update" && command.threadId === sharedChat,
+          );
+        const setStaleTitle = Effect.gen(function* () {
+          const shell = world.shells.get(sharedChat);
+          assert.ok(shell);
+          world.shells.set(sharedChat, { ...shell, title: staleTitle });
+          yield* sql`
+            UPDATE projection_threads
+            SET title = ${staleTitle}
+            WHERE thread_id = ${sharedChat}
+          `;
+        });
+        const projectedTitle = Effect.gen(function* () {
+          const rows = yield* sql<{ readonly title: string }>`
+            SELECT title FROM projection_threads WHERE thread_id = ${sharedChat}
+          `;
+          return rows[0]?.title;
+        });
+
+        const first = yield* startCheckedItem(world, "help");
+        assert.lengthOf(sharedCreates(), 1);
+        assert.lengthOf(sharedMetaUpdates(), 0);
+        assert.strictEqual(world.shells.get(sharedChat)?.title, expectedTitle);
+        yield* landChecked(world, first.itemId, "The help page is ready.");
+
+        // 1. Stale title with unchanged model resets the title without a model update.
+        yield* setStaleTitle;
+        const second = yield* startCheckedItem(world, "pricing");
+        assert.lengthOf(sharedCreates(), 1);
+        assert.lengthOf(sharedMetaUpdates(), 1);
+        const titleOnlyUpdate = sharedMetaUpdates().at(-1);
+        assert.ok(titleOnlyUpdate);
+        assert.strictEqual(titleOnlyUpdate.title, expectedTitle);
+        assert.isUndefined(titleOnlyUpdate.modelSelection);
+        assert.strictEqual(world.shells.get(sharedChat)?.title, expectedTitle);
+        assert.strictEqual(yield* projectedTitle, expectedTitle);
+        yield* landChecked(world, second.itemId, "The pricing page is ready.");
+
+        // 2. Already current title with unchanged model dispatches no meta update.
+        const third = yield* startCheckedItem(world, "about");
+        assert.lengthOf(sharedCreates(), 1);
+        assert.lengthOf(sharedMetaUpdates(), 1);
+        yield* landChecked(world, third.itemId, "The about page is ready.");
+
+        // 3. Current title with a changed model updates only modelSelection.
+        yield* boards.updateBoard({ projectId, releaseModelSelection: updatedModel });
+        const fourth = yield* startCheckedItem(world, "faq");
+        assert.lengthOf(sharedCreates(), 1);
+        assert.lengthOf(sharedMetaUpdates(), 2);
+        const modelOnlyUpdate = sharedMetaUpdates().at(-1);
+        assert.ok(modelOnlyUpdate);
+        assert.isUndefined(modelOnlyUpdate.title);
+        assert.deepStrictEqual(modelOnlyUpdate.modelSelection, updatedModel);
+        assert.strictEqual(world.shells.get(sharedChat)?.title, expectedTitle);
+        assert.deepStrictEqual(world.shells.get(sharedChat)?.modelSelection, updatedModel);
+        yield* landChecked(world, fourth.itemId, "The faq page is ready.");
+
+        // 4. Stale title with a changed model updates both fields in a single meta update.
+        yield* setStaleTitle;
+        yield* boards.updateBoard({ projectId, releaseModelSelection: latestModel });
+        const fifth = yield* startCheckedItem(world, "status");
+        assert.lengthOf(sharedCreates(), 1);
+        assert.lengthOf(sharedMetaUpdates(), 3);
+        const combinedUpdate = sharedMetaUpdates().at(-1);
+        assert.ok(combinedUpdate);
+        assert.strictEqual(combinedUpdate.title, expectedTitle);
+        assert.deepStrictEqual(combinedUpdate.modelSelection, latestModel);
+        assert.strictEqual(world.shells.get(sharedChat)?.title, expectedTitle);
+        assert.strictEqual(yield* projectedTitle, expectedTitle);
+        assert.deepStrictEqual(world.shells.get(sharedChat)?.modelSelection, latestModel);
+        yield* landChecked(world, fifth.itemId, "The status page is ready.");
+      }),
+    ),
+  );
 });
 
 describe("VibeScheduler reviewer-edited decisions", () => {
