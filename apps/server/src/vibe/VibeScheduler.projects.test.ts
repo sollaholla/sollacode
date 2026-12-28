@@ -944,10 +944,7 @@ describe("Vibe repository selection", () => {
         assert.strictEqual(recoveryA.status, "needs-you");
         assert.strictEqual(recoveryA.repositoryRoot, repoA);
         assert.isNull(recoveryA.worktreePath);
-        assert.include(
-          recoveryA.attention?.message ?? "",
-          "Select the failed release's repository",
-        );
+        assert.include(recoveryA.attention?.message ?? "", "Select the failed deploy's repository");
 
         // 3. Overflow held release (>20 newer releases) still gets enriched deployConfigured & workspaceRoot.
         for (let i = 0; i < 20; i += 1) {
@@ -1150,22 +1147,16 @@ describe("Vibe project lookups in a scheduler pass", () => {
           priorityResourceAllocation: true,
         });
         const status = (itemId: VibeItemId) => Effect.map(getItem(itemId), (item) => item.status);
-        const pausedOnBusy = Effect.map(
-          store.listProjectItemsByStatus(busy!.id, ["queued"]),
-          (items) => items.length,
-        );
 
-        // Work on a Manual board could not start again by itself, so it is left alone.
+        // Running Manual-dequeue worktree boards can be preempted across boards because
+        // displaced holders record preemptedAt so they resume automatically once capacity is free.
         yield* boards.updateBoard({ projectId: busy!.id, autoDequeue: false });
-        yield* scheduler.drain;
-        assert.strictEqual(yield* status(urgent.itemId), "queued");
-        assert.strictEqual(yield* pausedOnBusy, 0);
-
-        yield* boards.updateBoard({ projectId: busy!.id, autoDequeue: true });
         yield* scheduler.drain;
         assert.strictEqual(yield* status(urgent.itemId), "working");
         assert.strictEqual(yield* status(ordinary.itemId), "queued");
-        assert.strictEqual(yield* pausedOnBusy, 1);
+        const displaced = yield* store.listProjectItemsByStatus(busy!.id, ["queued"]);
+        assert.lengthOf(displaced, 1);
+        assert.ok(displaced[0]!.preemptedAt);
       }),
     ),
   );

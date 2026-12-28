@@ -39,7 +39,7 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import { VibeStore, type VibeReleaseRecord } from "../persistence/Services/VibeStore.ts";
 import { resolveVibeDeployCommit } from "./vibeGit.ts";
 import type { VibeLandedChanges } from "./vibeReleaseVersion.ts";
-import { acquireItemRequiredResourcesTx } from "./hostResources.ts";
+import { acquireItemRequiredResourcesTx, pendingResourceWaitThreadId } from "./hostResources.ts";
 import { makeInitialReleaseRecord, VIBE_PROMPT_START_STALL_MS, VibeBoards } from "./VibeBoards.ts";
 import {
   VIBE_ADVISOR_ORPHAN_GRACE_MS,
@@ -1160,7 +1160,7 @@ describe("VibeScheduler deploy failure recovery", () => {
                 return yield* acquireItemRequiredResourcesTx({
                   store,
                   item,
-                  threadId: ThreadId.make("vibe-item:cpu-blocker"),
+                  threadId: item.workerThreadId ?? pendingResourceWaitThreadId(item.itemId),
                   now,
                   addSystemNote: () => Effect.void,
                 });

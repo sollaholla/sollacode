@@ -705,6 +705,7 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
 
   it.each([
     { label: "phone-320 light", width: 320, height: 812, dark: false },
+    { label: "phone-320 dark", width: 320, height: 812, dark: true },
     { label: "phone-390 dark", width: 390, height: 844, dark: true },
     { label: "phone-430 light", width: 430, height: 932, dark: false },
     { label: "desktop-1280 dark", width: 1280, height: 800, dark: true },
@@ -768,6 +769,22 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
         requestedAt: IsoDateTime.make("2026-12-28T09:05:00.000Z"),
         grantedAt: null,
       };
+      const customReviewerWaiterLease = {
+        leaseId: VibeResourceLeaseId.make("lease-rev-unity-wait"),
+        resource: VibeHostResourceName.make("Unity Editor"),
+        state: "waiting" as const,
+        origin: "on-demand" as const,
+        amount: NonNegativeInt.make(1),
+        unit: "count" as const,
+        projectId: projectA,
+        projectName: "Acme Game",
+        itemId: VibeItemId.make("item-rev-1"),
+        itemTitle: "Verify temporal ghosting fix under load",
+        threadId: ThreadId.make("vibe-review:item-rev-1"),
+        position: NonNegativeInt.make(1),
+        requestedAt: IsoDateTime.make("2026-12-28T09:06:00.000Z"),
+        grantedAt: null,
+      };
       const gpuResources: ReadonlyArray<VibeHostResourceState> = [
         {
           name: VibeHostResourceName.make("GPU"),
@@ -805,7 +822,7 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
               <VibeRequiredResourcesSelector
                 availableResources={gpuConfigs}
                 selected={[]}
-                activeLeases={[reviewerHolderLease]}
+                activeLeases={[reviewerHolderLease, customReviewerWaiterLease]}
                 onRevokeLease={onRevoke}
                 deviceLabel="Studio Mac"
                 onChange={() => {}}
@@ -816,19 +833,54 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
 
         expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth + 1);
 
-        // Detail-panel live lease shows compact Reviewer badge + Revoke control.
-        const detailBadge = container.querySelector<HTMLElement>(
-          '[data-testid="vibe-required-resources-live-leases"] [data-lease-role="reviewer"]',
+        // Detail-panel live leases stay inside narrow viewports without horizontal overflow.
+        const containerRect = container.getBoundingClientRect();
+        const selector = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-required-resources-selector"]',
         )!;
-        expect(detailBadge).not.toBeNull();
-        expect(detailBadge.getBoundingClientRect().height).toBeLessThanOrEqual(24);
+        const liveLeasesSection = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-required-resources-live-leases"]',
+        )!;
+        expect(selector).not.toBeNull();
+        expect(liveLeasesSection).not.toBeNull();
+        expect(selector.scrollWidth).toBeLessThanOrEqual(selector.clientWidth + 1);
+        expect(liveLeasesSection.scrollWidth).toBeLessThanOrEqual(
+          liveLeasesSection.clientWidth + 1,
+        );
+        const selectorRect = selector.getBoundingClientRect();
+        for (const testId of [
+          "vibe-required-resources-live-lease-gpu",
+          "vibe-required-resources-live-lease-unity-editor",
+        ]) {
+          const pill = container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!;
+          expect(pill).not.toBeNull();
+          const pillRect = pill.getBoundingClientRect();
+          expect(pillRect.right).toBeLessThanOrEqual(containerRect.right + 1);
+          expect(pillRect.right).toBeLessThanOrEqual(selectorRect.right + 1);
+        }
+
+        // Detail-panel live leases show compact Reviewer badges + Revoke/Cancel controls.
+        const detailBadges = Array.from(
+          liveLeasesSection.querySelectorAll<HTMLElement>('[data-lease-role="reviewer"]'),
+        );
+        expect(detailBadges).toHaveLength(2);
+        for (const badge of detailBadges) {
+          expect(badge.getBoundingClientRect().height).toBeLessThanOrEqual(24);
+        }
         const detailRevokeBtn = container.querySelector<HTMLButtonElement>(
           'button[aria-label="Revoke GPU reservation for Verify temporal ghosting fix under load"]',
         )!;
         expect(detailRevokeBtn).not.toBeNull();
         expect(detailRevokeBtn.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+        const detailCancelBtn = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Cancel Unity Editor wait for Verify temporal ghosting fix under load"]',
+        )!;
+        expect(detailCancelBtn).not.toBeNull();
+        expect(detailCancelBtn.getBoundingClientRect().height).toBeLessThanOrEqual(28);
         await userEvent.click(detailRevokeBtn);
         expect(onRevoke).toHaveBeenCalledWith(reviewerHolderLease.leaseId, "GPU");
+        await userEvent.click(detailCancelBtn);
+        expect(onRevoke).toHaveBeenCalledWith(customReviewerWaiterLease.leaseId, "Unity Editor");
 
         // Open GPU strip popover and verify both Reviewer holder & waiter entries fit viewport cleanly.
         const gpuTrigger = container.querySelector<HTMLButtonElement>(

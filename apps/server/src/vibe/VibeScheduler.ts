@@ -11232,7 +11232,8 @@ export const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const now = yield* nowIso;
             const fresh = needsFreshWorktree(next);
-            // Handing in gave these back, and a review runs without them.
+            // Handing in gave Builder leases back; when a review comes next, startReview
+            // reserves requiredResources for the Reviewer instead (unless fast mode is on).
             const needsDevices =
               (next.requiredResources?.length ?? 0) > 0 && !vibeReviewIsNext(next);
             const item = startQueuedItem(next, now);
