@@ -578,21 +578,33 @@ const ROUTINE_POLL_SLOW_MS = 1_000;
 const ROUTINE_POLL_CHANNELS: ReadonlySet<unknown> = new Set([
   IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_ASYNC_CHANNEL,
   IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL,
+  IpcChannels.GET_LAN_DISCOVERY_STATE_CHANNEL,
+  IpcChannels.REMOTE_CONTROL_POINTER_LOCK_CHANNEL,
+  IpcChannels.REMOTE_CONTROL_CAPTURE_FRAME_CHANNEL,
+  IpcChannels.REMOTE_CONTROL_SEND_INPUT_CHANNEL,
 ]);
 
 const ROUTINE_POLL_SPANS: ReadonlySet<string> = new Set([
   "desktop.ipc.window.collectLocalEnvironmentBootstraps",
   "desktop.backendConfiguration.resolvePrimaryLabel",
   "desktop.ipc.hostElevation.pollPrompt",
+  "desktop.ipc.lanPairing.getState",
+  "desktop.ipc.remoteControl.pointerLock",
+  "desktop.ipc.remoteControl.captureFrame",
+  "desktop.ipc.remoteControl.sendInput",
 ]);
 
 /**
- * Whether a finished span is written to `desktop.trace.ndjson`. The window polls
- * the main process every few seconds, and those polls were about 70% of the
- * file. They are written only when they fail, take a second or longer (a healthy
- * admin-prompt poll often passes 100 ms), or carry a log, since desktop warnings
- * are saved only as span events. The blocking bootstrap channel is deliberately
- * not listed, so a blocking poll would show up if one came back.
+ * Whether a finished span is written to `desktop.trace.ndjson`. Routine
+ * renderer polls (local environment bootstraps, elevation prompts, LAN
+ * discovery state, remote-control pointer-lock) and high-frequency
+ * remote-control streaming/input IPCs (`captureFrame`, `sendInput`) otherwise
+ * dominate and rapidly rotate the trace files. They are written only when they
+ * fail, take a second or longer (a healthy admin-prompt poll often passes
+ * 100 ms), or carry a log, since desktop warnings are saved only as span
+ * events. Discrete session/pairing IPCs and the blocking bootstrap channel are
+ * deliberately not listed so lifecycle events and blocking polls always show
+ * up.
  */
 export function shouldPersistDesktopEffectSpan(
   record: Pick<EffectTraceRecord, "attributes" | "durationMs" | "events" | "exit" | "name">,

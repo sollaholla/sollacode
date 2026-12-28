@@ -54,7 +54,7 @@ The other polls show what they did through spans that are always written:
 
 `observeTaskEvent` and `decideRuntimeStateCommand` have no such span, because the events they handle are saved in the database. An OTLP collector still receives every span. A new span that opens on every pass belongs on the list once its own actions can be seen some other way.
 
-The desktop app's main process writes its own `desktop.trace.ndjson` beside that file. Its two routine polls, the local environment read and the admin-prompt check, are written only when they fail, take a second or longer, or carry a log event (`shouldPersistDesktopEffectSpan` in `apps/desktop/src/app/DesktopObservability.ts`). They were about 70% of the file. Blocking startup reads (`desktop.ipc.invokeSync`) are always written.
+The desktop app's main process writes its own `desktop.trace.ndjson` beside that file. Its routine renderer polls (local environment reads, admin-prompt checks, LAN discovery state, and remote-control pointer-lock) and high-frequency remote-control streaming/input IPCs (`captureFrame`, `sendInput`) are written only when they fail, take a second or longer, or carry a log event (`shouldPersistDesktopEffectSpan` in `apps/desktop/src/app/DesktopObservability.ts`). Blocking startup reads (`desktop.ipc.invokeSync`) and discrete session or pairing IPCs are always written.
 
 Important fields in each record:
 

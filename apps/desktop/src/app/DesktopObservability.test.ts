@@ -84,25 +84,66 @@ describe("shouldPersistDesktopEffectSpan", () => {
     for (const channel of [
       IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_ASYNC_CHANNEL,
       IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL,
+      IpcChannels.GET_LAN_DISCOVERY_STATE_CHANNEL,
+      IpcChannels.REMOTE_CONTROL_POINTER_LOCK_CHANNEL,
+      IpcChannels.REMOTE_CONTROL_CAPTURE_FRAME_CHANNEL,
+      IpcChannels.REMOTE_CONTROL_SEND_INPUT_CHANNEL,
     ]) {
       assert.isFalse(persists({ name: "desktop.ipc.invoke", attributes: { channel } }));
       assert.isFalse(persists({ name: "desktop.ipc.method", attributes: { channel } }));
+      assert.isFalse(
+        persists({ name: "desktop.ipc.invoke", attributes: { channel }, durationMs: 999 }),
+      );
     }
     for (const name of [
       "desktop.ipc.window.collectLocalEnvironmentBootstraps",
       "desktop.backendConfiguration.resolvePrimaryLabel",
       "desktop.ipc.hostElevation.pollPrompt",
+      "desktop.ipc.lanPairing.getState",
+      "desktop.ipc.remoteControl.pointerLock",
+      "desktop.ipc.remoteControl.captureFrame",
+      "desktop.ipc.remoteControl.sendInput",
     ]) {
       assert.isFalse(persists({ name, attributes: {} }));
+      assert.isFalse(persists({ name, attributes: {}, durationMs: 999 }));
     }
-    assert.isFalse(persists({ durationMs: 999 }));
   });
 
   it("keeps a routine poll that failed, was interrupted, was slow, or logged something", () => {
-    assert.isTrue(persists({ exit: { _tag: "Failure", cause: "boom" } }));
-    assert.isTrue(persists({ exit: { _tag: "Interrupted", cause: "stopped" } }));
-    assert.isTrue(persists({ durationMs: 1_000 }));
-    assert.isTrue(persists({ events: [{ name: "a warning", timeUnixNano: "1", attributes: {} }] }));
+    const sampleRecords: ReadonlyArray<Partial<SpanRecord>> = [
+      {},
+      {
+        name: "desktop.ipc.invoke",
+        attributes: { channel: IpcChannels.REMOTE_CONTROL_POINTER_LOCK_CHANNEL },
+      },
+      {
+        name: "desktop.ipc.method",
+        attributes: { channel: IpcChannels.REMOTE_CONTROL_CAPTURE_FRAME_CHANNEL },
+      },
+      {
+        name: "desktop.ipc.invoke",
+        attributes: { channel: IpcChannels.REMOTE_CONTROL_SEND_INPUT_CHANNEL },
+      },
+      {
+        name: "desktop.ipc.method",
+        attributes: { channel: IpcChannels.GET_LAN_DISCOVERY_STATE_CHANNEL },
+      },
+      { name: "desktop.ipc.remoteControl.pointerLock", attributes: {} },
+      { name: "desktop.ipc.remoteControl.captureFrame", attributes: {} },
+      { name: "desktop.ipc.remoteControl.sendInput", attributes: {} },
+      { name: "desktop.ipc.lanPairing.getState", attributes: {} },
+    ];
+    for (const sample of sampleRecords) {
+      assert.isTrue(persists({ ...sample, exit: { _tag: "Failure", cause: "boom" } }));
+      assert.isTrue(persists({ ...sample, exit: { _tag: "Interrupted", cause: "stopped" } }));
+      assert.isTrue(persists({ ...sample, durationMs: 1_000 }));
+      assert.isTrue(
+        persists({
+          ...sample,
+          events: [{ name: "a warning", timeUnixNano: "1", attributes: {} }],
+        }),
+      );
+    }
   });
 
   it("keeps blocking reads and every other channel", () => {
@@ -112,6 +153,41 @@ describe("shouldPersistDesktopEffectSpan", () => {
     assert.isTrue(
       persists({ attributes: { channel: IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL } }),
     );
+    assert.isTrue(
+      persists({
+        name: "desktop.ipc.registerInvoke",
+        attributes: { channel: IpcChannels.REMOTE_CONTROL_POINTER_LOCK_CHANNEL },
+      }),
+    );
+    for (const discreteChannel of [
+      IpcChannels.REMOTE_CONTROL_CAPTURE_SOURCES_CHANNEL,
+      IpcChannels.REMOTE_CONTROL_ACTIVATE_HOST_CHANNEL,
+      IpcChannels.REMOTE_CONTROL_COPY_SELECTION_CHANNEL,
+      IpcChannels.REMOTE_CONTROL_RESET_INPUT_CHANNEL,
+      IpcChannels.REQUEST_LAN_PAIRING_CHANNEL,
+      IpcChannels.COMPLETE_LAN_PAIRING_CHANNEL,
+      IpcChannels.LIST_LAN_PEERS_CHANNEL,
+      IpcChannels.MENU_BAR_PUBLISH_STATS_CHANNEL,
+    ]) {
+      assert.isTrue(
+        persists({ name: "desktop.ipc.invoke", attributes: { channel: discreteChannel } }),
+      );
+      assert.isTrue(
+        persists({ name: "desktop.ipc.method", attributes: { channel: discreteChannel } }),
+      );
+    }
+    for (const discreteSpan of [
+      "desktop.ipc.remoteControl.listCaptureSources",
+      "desktop.ipc.remoteControl.activateHost",
+      "desktop.ipc.remoteControl.copySelection",
+      "desktop.ipc.remoteControl.resetInput",
+      "desktop.ipc.lanPairing.request",
+      "desktop.ipc.lanPairing.complete",
+      "desktop.ipc.lanPairing.listPeers",
+      "desktop.ipc.menuBar.publishStats",
+    ]) {
+      assert.isTrue(persists({ name: discreteSpan, attributes: {} }));
+    }
     assert.isTrue(persists({ attributes: {} }));
   });
 });
@@ -210,12 +286,18 @@ describe("DesktopObservability", () => {
           removeAllListeners: () => {},
           on: () => {},
         });
-        const method = (channel: string, handler: Effect.Effect<string, PromptCheckError>) =>
+        const method = (
+          channel: string,
+          spanName: string,
+          handler: Effect.Effect<string, PromptCheckError>,
+        ) =>
           DesktopIpc.makeIpcMethod({
             channel,
             payload: Schema.Undefined,
             result: Schema.String,
-            handler: () => handler,
+            handler: Effect.fn(spanName)(function* () {
+              return yield* handler;
+            }),
           });
         const invoke = (channel: string) =>
           Effect.tryPromise(async () => listeners.get(channel)?.({}, undefined));
@@ -225,28 +307,88 @@ describe("DesktopObservability", () => {
             yield* ipc.handle(
               method(
                 IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_ASYNC_CHANNEL,
+                "desktop.ipc.window.collectLocalEnvironmentBootstraps",
                 Effect.succeed("ok"),
               ),
             );
             yield* ipc.handle(
               method(
                 IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL,
+                "desktop.ipc.hostElevation.pollPrompt",
                 Effect.fail(new PromptCheckError({ detail: "helper unavailable" })),
               ),
             );
             yield* ipc.handle(
-              method(IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL, Effect.succeed("ok")),
+              method(
+                IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL,
+                "desktop.ipc.hostElevation.getStatus",
+                Effect.succeed("ok"),
+              ),
+            );
+            yield* ipc.handle(
+              method(
+                IpcChannels.REMOTE_CONTROL_POINTER_LOCK_CHANNEL,
+                "desktop.ipc.remoteControl.pointerLock",
+                Effect.succeed("ok"),
+              ),
+            );
+            yield* ipc.handle(
+              method(
+                IpcChannels.REMOTE_CONTROL_CAPTURE_FRAME_CHANNEL,
+                "desktop.ipc.remoteControl.captureFrame",
+                Effect.succeed("ok"),
+              ),
+            );
+            yield* ipc.handle(
+              method(
+                IpcChannels.GET_LAN_DISCOVERY_STATE_CHANNEL,
+                "desktop.ipc.lanPairing.getState",
+                Effect.succeed("ok"),
+              ),
+            );
+            let failNextSendInput = false;
+            yield* ipc.handle(
+              DesktopIpc.makeIpcMethod({
+                channel: IpcChannels.REMOTE_CONTROL_SEND_INPUT_CHANNEL,
+                payload: Schema.Undefined,
+                result: Schema.String,
+                handler: Effect.fn("desktop.ipc.remoteControl.sendInput")(function* () {
+                  if (failNextSendInput) {
+                    return yield* new PromptCheckError({
+                      detail: "accessibility permission denied",
+                    });
+                  }
+                  return "ok";
+                }),
+              }),
+            );
+            yield* ipc.handle(
+              method(
+                IpcChannels.REMOTE_CONTROL_ACTIVATE_HOST_CHANNEL,
+                "desktop.ipc.remoteControl.activateHost",
+                Effect.succeed("ok"),
+              ),
             );
 
             assert.equal(
               yield* invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_ASYNC_CHANNEL),
               "ok",
             );
+            assert.equal(yield* invoke(IpcChannels.REMOTE_CONTROL_POINTER_LOCK_CHANNEL), "ok");
+            assert.equal(yield* invoke(IpcChannels.REMOTE_CONTROL_CAPTURE_FRAME_CHANNEL), "ok");
+            assert.equal(yield* invoke(IpcChannels.GET_LAN_DISCOVERY_STATE_CHANNEL), "ok");
+            assert.equal(yield* invoke(IpcChannels.REMOTE_CONTROL_SEND_INPUT_CHANNEL), "ok");
             const failedPoll = yield* Effect.exit(
               invoke(IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL),
             );
             assert.equal(failedPoll._tag, "Failure");
-            yield* invoke(IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL);
+            failNextSendInput = true;
+            const failedInput = yield* Effect.exit(
+              invoke(IpcChannels.REMOTE_CONTROL_SEND_INPUT_CHANNEL),
+            );
+            assert.equal(failedInput._tag, "Failure");
+            assert.equal(yield* invoke(IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL), "ok");
+            assert.equal(yield* invoke(IpcChannels.REMOTE_CONTROL_ACTIVATE_HOST_CHANNEL), "ok");
           }).pipe(
             Effect.provide(DesktopObservability.layer.pipe(Layer.provideMerge(environmentLayer))),
           ),
@@ -255,14 +397,30 @@ describe("DesktopObservability", () => {
         const written = (yield* fileSystem.readFileString(tracePath))
           .trim()
           .split("\n")
+          .filter((line) => line.length > 0)
           .map((line) => decodeTraceRecordLine(line))
-          .filter((record) => ["desktop.ipc.invoke", "desktop.ipc.method"].includes(record.name))
-          .map((record) => `${record.name} ${String(record.attributes.channel)}`);
+          .filter(
+            (record) =>
+              record.name !== "desktop.ipc.registerInvoke" && record.name !== "makeLocalFileTracer",
+          )
+          .map((record) =>
+            typeof record.attributes.channel === "string"
+              ? `${record.name} ${record.attributes.channel}`
+              : record.name,
+          );
         assert.sameMembers(written, [
           `desktop.ipc.invoke ${IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL}`,
           `desktop.ipc.method ${IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL}`,
+          "desktop.ipc.hostElevation.pollPrompt",
           `desktop.ipc.invoke ${IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL}`,
           `desktop.ipc.method ${IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL}`,
+          "desktop.ipc.hostElevation.getStatus",
+          `desktop.ipc.invoke ${IpcChannels.REMOTE_CONTROL_SEND_INPUT_CHANNEL}`,
+          `desktop.ipc.method ${IpcChannels.REMOTE_CONTROL_SEND_INPUT_CHANNEL}`,
+          "desktop.ipc.remoteControl.sendInput",
+          `desktop.ipc.invoke ${IpcChannels.REMOTE_CONTROL_ACTIVATE_HOST_CHANNEL}`,
+          `desktop.ipc.method ${IpcChannels.REMOTE_CONTROL_ACTIVATE_HOST_CHANNEL}`,
+          "desktop.ipc.remoteControl.activateHost",
         ]);
       }).pipe(
         Effect.scoped,
