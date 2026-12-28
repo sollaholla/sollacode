@@ -267,7 +267,13 @@ export const defaultHasOpenHandlesInDir: OpenHandleChecker = (dirPath) => {
 
 export interface RetireScratchDirResult {
   readonly removed: boolean;
-  readonly skippedReason?: "missing" | "symlink" | "not-directory" | "open-handles" | "error";
+  readonly skippedReason?:
+    | "missing"
+    | "symlink"
+    | "not-directory"
+    | "open-handles"
+    | "active"
+    | "error";
   readonly error?: string;
 }
 
@@ -279,6 +285,8 @@ export async function retireManagedScratchDir(
   scratchDir: string,
   options: {
     readonly hasOpenHandles?: OpenHandleChecker;
+    /** Asked last, right before removal. Answering false keeps the directory. */
+    readonly stillInactive?: () => Promise<boolean>;
     readonly dryRun?: boolean;
   } = {},
 ): Promise<RetireScratchDirResult> {
@@ -293,6 +301,9 @@ export async function retireManagedScratchDir(
   const checkOpen = options.hasOpenHandles ?? defaultHasOpenHandlesInDir;
   if (await checkOpen(scratchDir)) {
     return { removed: false, skippedReason: "open-handles" };
+  }
+  if (options.stillInactive && !(await options.stillInactive().catch(() => false))) {
+    return { removed: false, skippedReason: "active" };
   }
   if (options.dryRun) {
     return { removed: true };
@@ -337,9 +348,19 @@ export interface SweepOrphanedScratchDirsOptions {
   readonly activeWorktreePaths?: ReadonlySet<string>;
   readonly activeJobIds?: ReadonlySet<string>;
   readonly activeThreadIds?: ReadonlySet<string>;
+  /**
+   * Set when the active sets may be missing entries, for example because the provider
+   * sessions could not be read. Unlisted directories then get `unownedGraceMs` too.
+   */
+  readonly ownershipIncomplete?: boolean;
+  /**
+   * Checks an owner again right before its directory is removed. The active sets are a
+   * snapshot, and a chat can start or resume while earlier directories are being swept.
+   */
+  readonly stillInactive?: (owner: VibeScratchOwnerMetadata) => Promise<boolean>;
   readonly dryRun?: boolean;
   readonly nowMs?: number;
-  /** Grace period for directories missing owner metadata before considering them orphaned. */
+  /** How long a directory whose owner is unknown must go unchanged before it counts as orphaned. */
   readonly unownedGraceMs?: number;
   readonly hasOpenHandles?: OpenHandleChecker;
   readonly platform?: NodeJS.Platform;
@@ -349,6 +370,38 @@ export interface SweepOrphanedScratchDirsResult {
   readonly removed: ReadonlyArray<string>;
   readonly skippedActive: ReadonlyArray<string>;
   readonly skippedUnsafe: ReadonlyArray<string>;
+}
+
+const MAX_RECENT_SCAN_DEPTH = 4;
+const MAX_RECENT_SCAN_ENTRIES = 2_048;
+
+/**
+ * Whether anything inside `dir` changed after `sinceMs`. Writing to a nested file leaves the
+ * folder's own timestamp alone, so this looks a few levels down, nearest entries first. It
+ * never follows symlinks, and answers `whenTooLarge` for a folder too big to check fully.
+ */
+async function hasEntryModifiedSince(
+  dir: string,
+  sinceMs: number,
+  whenTooLarge: boolean,
+): Promise<boolean> {
+  const queue = [{ path: dir, depth: 1 }];
+  let scanned = 0;
+  for (const current of queue) {
+    const names = await NodeFSP.readdir(current.path).catch((): Array<string> => []);
+    for (const name of names) {
+      if (scanned >= MAX_RECENT_SCAN_ENTRIES) return whenTooLarge;
+      scanned += 1;
+      const path = NodePath.join(current.path, name);
+      const stat = await NodeFSP.lstat(path).catch(() => null);
+      if (!stat || stat.isSymbolicLink()) continue;
+      if (stat.mtimeMs > sinceMs) return true;
+      if (stat.isDirectory() && current.depth < MAX_RECENT_SCAN_DEPTH) {
+        queue.push({ path, depth: current.depth + 1 });
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -403,22 +456,39 @@ export async function sweepOrphanedScratchDirs(
           skippedActive.push(entryPath);
           continue;
         }
-      } else if (!owner.jobId && nowMs - stat.mtimeMs < unownedGraceMs) {
+      }
+    }
+
+    // Not being listed as active proves nothing when a list this owner needs is missing.
+    const ownershipUnknown =
+      owner === null ||
+      options.ownershipIncomplete === true ||
+      (!owner.worktreePath && !owner.jobId && !owner.threadId) ||
+      (Boolean(owner.threadId) && options.activeThreadIds === undefined) ||
+      (Boolean(owner.jobId) && options.activeJobIds === undefined);
+    if (ownershipUnknown) {
+      const graceStartMs = nowMs - unownedGraceMs;
+      if (
+        stat.mtimeMs > graceStartMs ||
+        Date.parse(owner?.createdAt ?? "") > graceStartMs ||
+        // A later sweep can settle a recorded owner. Without a record it never could, so a
+        // large folder would stay forever.
+        (await hasEntryModifiedSince(entryPath, graceStartMs, owner !== null))
+      ) {
         skippedActive.push(entryPath);
         continue;
       }
-    } else if (nowMs - stat.mtimeMs < unownedGraceMs) {
-      skippedActive.push(entryPath);
-      continue;
     }
 
+    const { stillInactive } = options;
     const retired = await retireManagedScratchDir(entryPath, {
       ...(options.hasOpenHandles ? { hasOpenHandles: options.hasOpenHandles } : {}),
+      ...(owner !== null && stillInactive ? { stillInactive: () => stillInactive(owner) } : {}),
       ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
     });
     if (retired.removed) {
       removed.push(entryPath);
-    } else if (retired.skippedReason === "open-handles") {
+    } else if (retired.skippedReason === "open-handles" || retired.skippedReason === "active") {
       skippedActive.push(entryPath);
     } else if (retired.skippedReason !== "missing") {
       skippedUnsafe.push(entryPath);

@@ -14,6 +14,7 @@ import {
 } from "./check.ts";
 import {
   VERIFICATION_CONFIG_FILE,
+  commandCostTier,
   commandHash,
   commandScope,
   loadVerificationConfig,
@@ -617,5 +618,151 @@ describe.skipIf(isWindows)("owner settings check", () => {
     NodeAssert.equal(wholeScope.status, "ok");
     NodeAssert.match(wholeScope.detail, /^whole-system\b/u);
     NodeAssert.match(wholeScope.detail, /excluded from per-branch required blockers/u);
+  });
+
+  it("decodes optional costTier and entrypointRoots, preserves commandHash, rejects invalid values, and checks entrypointRoots against HEAD", async () => {
+    // Omitted costTier defaults "item" -> "fast" and "whole-system" -> "heavy";
+    // setting costTier and entrypointRoots keeps commandHash completely unchanged.
+    writeConfig({ version: 1, projects: [project()] });
+    const omitted = loadVerificationConfig(stateDir);
+    writeConfig({
+      version: 1,
+      projects: [
+        {
+          ...project(),
+          commands: [
+            {
+              ...command,
+              scope: "whole-system",
+            },
+          ],
+        },
+      ],
+    });
+    const wholeDefault = loadVerificationConfig(stateDir);
+    writeConfig({
+      version: 1,
+      projects: [
+        {
+          ...project(),
+          commands: [
+            {
+              ...command,
+              costTier: "heavy",
+              entrypointRoots: ["src/main.py"],
+            },
+          ],
+        },
+      ],
+    });
+    const withMeta = loadVerificationConfig(stateDir);
+    NodeAssert.equal(omitted.status, "ok");
+    NodeAssert.equal(wholeDefault.status, "ok");
+    NodeAssert.equal(withMeta.status, "ok");
+    if (omitted.status !== "ok" || wholeDefault.status !== "ok" || withMeta.status !== "ok") return;
+    const [pOmitted, pWhole, pMeta] = [
+      omitted.config.projects[0]!,
+      wholeDefault.config.projects[0]!,
+      withMeta.config.projects[0]!,
+    ];
+    NodeAssert.equal(commandCostTier(pOmitted.commands[0]!), "fast");
+    NodeAssert.equal(commandCostTier(pWhole.commands[0]!), "heavy");
+    NodeAssert.equal(commandCostTier(pMeta.commands[0]!), "heavy");
+    NodeAssert.deepEqual(pMeta.commands[0]!.entrypointRoots, ["src/main.py"]);
+    NodeAssert.equal(
+      commandHash(pOmitted, pOmitted.commands[0]!),
+      commandHash(pMeta, pMeta.commands[0]!),
+    );
+
+    // Invalid costTier fails closed without quoting file values.
+    writeConfig({
+      version: 1,
+      projects: [{ ...project(), commands: [{ ...command, costTier: "secret-tier" }] }],
+    });
+    const badTier = loadVerificationConfig(stateDir);
+    NodeAssert.equal(badTier.status, "invalid");
+    if (badTier.status === "invalid") {
+      NodeAssert.equal(
+        badTier.reason,
+        'projects[0].commands[0].costTier: expected "fast", "medium", or "heavy"',
+      );
+      NodeAssert.ok(!badTier.reason.includes("secret-tier"));
+    }
+
+    // Invalid entrypointRoots fail closed via RepoPath guard without echoing secret paths.
+    for (const badEntrypoints of [
+      [],
+      ["src/a.py", "src/a.py"],
+      ["../secret"],
+      [".git/config"],
+      Array.from({ length: 65 }, (_, i) => `entrypoints/entry-${i}.py`),
+    ]) {
+      writeConfig({
+        version: 1,
+        projects: [{ ...project(), commands: [{ ...command, entrypointRoots: badEntrypoints }] }],
+      });
+      const invalid = loadVerificationConfig(stateDir);
+      NodeAssert.equal(invalid.status, "invalid", JSON.stringify(badEntrypoints));
+      if (invalid.status === "invalid") {
+        NodeAssert.match(invalid.reason, /projects\[0\]\.commands\[0\]\.entrypointRoots/u);
+        NodeAssert.ok(!invalid.reason.includes("secret"));
+      }
+    }
+
+    // check_verification_config reports costTier and validates entrypointRoots against HEAD
+    // even when neither includeRoots nor watchPaths is set.
+    const head = commitRepository();
+    writeConfig({
+      version: 1,
+      projects: [
+        {
+          ...project(),
+          codex: fakeCodex(),
+          git: gitPin,
+          commands: [
+            {
+              ...command,
+              id: "fast-unit",
+              argv: [program()],
+            },
+            {
+              ...command,
+              id: "heavy-sim",
+              argv: [program()],
+              scope: "whole-system",
+              entrypointRoots: ["src/main.py", "missing/runner.py"],
+            },
+            {
+              ...command,
+              id: "medium-int",
+              argv: [program()],
+              costTier: "medium",
+            },
+          ],
+        },
+      ],
+    });
+    const report = await run("macos");
+    NodeAssert.equal(report.file, "ok");
+    const checks = report.projects[0]!.checks;
+    NodeAssert.match(
+      find(checks, "command fast-unit cost tier").detail,
+      /^fast \(default for item scope\)/u,
+    );
+    NodeAssert.match(
+      find(checks, "command heavy-sim cost tier").detail,
+      /^heavy \(default for whole-system scope; eligible for fail-closed pre-launch hunk reachability audit/u,
+    );
+    NodeAssert.match(
+      find(checks, "command medium-int cost tier").detail,
+      /^medium \(configured\)/u,
+    );
+    const presentEntry = find(checks, "command heavy-sim entrypoint root src/main.py");
+    NodeAssert.equal(presentEntry.status, "ok");
+    NodeAssert.match(presentEntry.detail, new RegExp(head.slice(0, 12), "u"));
+    const absentEntry = find(checks, "command heavy-sim entrypoint root missing/runner.py");
+    NodeAssert.equal(absentEntry.status, "problem");
+    NodeAssert.match(absentEntry.detail, /^Not in the repository's HEAD/u);
+    NodeAssert.equal(report.problems, 1);
   });
 });

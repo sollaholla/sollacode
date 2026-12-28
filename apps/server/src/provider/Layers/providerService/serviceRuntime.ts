@@ -149,9 +149,7 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
     cwd: string | undefined,
     explicitScratchDir: string | undefined,
   ) {
-    if (explicitScratchDir && explicitScratchDir.trim().length > 0) {
-      return explicitScratchDir.trim();
-    }
+    const requested = explicitScratchDir?.trim() || undefined;
     const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig));
     const isVibeRoleThread =
       isVibeWorkerThreadId(threadId) ||
@@ -174,7 +172,7 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         ? extractManagedVibeWorktreePath(cwd, managedWorktreeRoots)
         : null;
     if (!isVibeRoleThread && matchedWorktree === null) {
-      return undefined;
+      return requested;
     }
     const scratchRoot =
       config?.scratchRootDir ??
@@ -195,6 +193,9 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
             isVibeDeployThreadId(threadId) ? "deploy" : "release",
             threadId,
           );
+    if (requested !== undefined && requested !== scratchDir) return requested;
+    // A reused chat asks for the folder it had before. The sweep may have removed it since,
+    // and without a fresh owner record it would not count as this chat's folder.
     const ownerKind =
       matchedWorktree !== null
         ? isReview

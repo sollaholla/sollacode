@@ -39,6 +39,7 @@ import {
   storeArtifact,
 } from "./receipts.ts";
 import { startingReceipt } from "./runner.ts";
+import { changedHunkHeaders, openObjectStore } from "./snapshot.ts";
 import { VibeVerification, evaluateCommitChecksForPrompt, makeWith } from "./VibeVerification.ts";
 
 let root: string;
@@ -510,7 +511,12 @@ describe("VibeVerification ledger carry-forward, tamper rejection, and evaluateC
           NodeAssert.equal(eval3.checks[0]?.status, "stale");
           NodeAssert.notEqual(eval3.checks[0]?.inputHash, firstRun.receipt.inputHash);
           NodeAssert.deepEqual(eval3.checks[0]?.changedInputs, [
-            { path: "src/math.ts", category: "production", change: "modified" },
+            {
+              path: "src/math.ts",
+              category: "production",
+              change: "modified",
+              hunkHeaders: ["@@ -1 +1 @@ export const add = (a: number, b: number) => a + b + 10;"],
+            },
           ]);
 
           const gate3 = yield* verification.gate({ repositoryRoot: repo, commit: commit3 });
@@ -668,7 +674,12 @@ describe("VibeVerification ledger carry-forward, tamper rejection, and evaluateC
           });
           NodeAssert.equal(eval3.checks[0]?.status, "stale");
           NodeAssert.deepEqual(eval3.checks[0]?.changedInputs, [
-            { path: "config/profile.json", category: "harness", change: "modified" },
+            {
+              path: "config/profile.json",
+              category: "harness",
+              change: "modified",
+              hunkHeaders: ['@@ -1 +1 @@ {"v":2}'],
+            },
           ]);
 
           const third = yield* verification.runAdHoc(thread, {
@@ -804,7 +815,12 @@ describe("VibeVerification ledger carry-forward, tamper rejection, and evaluateC
           });
           NodeAssert.equal(eval2.checks[0]?.status, "stale");
           NodeAssert.deepEqual(eval2.checks[0]?.changedInputs, [
-            { path: "extra_lib/mod.py", category: "production", change: "modified" },
+            {
+              path: "extra_lib/mod.py",
+              category: "production",
+              change: "modified",
+              hunkHeaders: ["@@ -1 +1 @@ VAL = 2"],
+            },
           ]);
 
           const gate2 = yield* verification.gate({ repositoryRoot: repo, commit: commit2 });
@@ -1044,6 +1060,214 @@ describe("VibeVerification ledger carry-forward, tamper rejection, and evaluateC
           deployStatus = "succeeded";
           const closedErr = yield* Effect.flip(verification.run(deployThread, "whole-sim", 30));
           NodeAssert.match(closedErr.detail, /actively running deployment/u);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  effectIt.effect(
+    "extracts bounded, sanitized git-object hunk headers on STALE heavy checks while preserving fail-closed inputHash and degrading cleanly on binary/oversized diffs",
+    () =>
+      Effect.gen(function* () {
+        runGit(repo, "init", "-q", "-b", "main");
+        const hubLines = [
+          "export class SharedHub {",
+          "  enabled = false;",
+          "  stepA() {",
+          "    return 1;",
+          "  }",
+          "  stepB() {",
+          "    return 2;",
+          "  }",
+          "  stepC() {",
+          "    return 3;",
+          "  }",
+          "  stepD() {",
+          "    return 4;",
+          "  }",
+          "  stepE() {",
+          "    return 5;",
+          "  }",
+          "  stepF() {",
+          "    return 6;",
+          "  }",
+          "}",
+          "",
+        ].join("\n");
+        writeRepoFile("src/hub.ts", hubLines);
+        writeRepoFile(
+          "sim/runner.ts",
+          'import { SharedHub } from "../src/hub";\nnew SharedHub().stepA();\n',
+        );
+        NodeFS.mkdirSync(NodePath.join(repo, "assets"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(repo, "assets", "blob.bin"),
+          Buffer.from([0x00, 0x01, 0x02, 0x03, 0xff]),
+        );
+        const commit1 = commitRepo("initial hub + binary");
+
+        const gitPath = resolveGitBinary(repo);
+        const gitPin = { path: gitPath, sha256: sha256Hex(NodeFS.readFileSync(gitPath)) };
+        const nodePath = NodeFS.realpathSync.native(process.execPath);
+        const configuredProject: VerificationProject = {
+          repositoryRoot: repo,
+          codex: { path: "/opt/example/codex", sha256: "a".repeat(64) },
+          git: gitPin,
+          commands: [
+            {
+              id: "heavy-sim",
+              argv: [nodePath, "sim/runner.ts"],
+              watchPaths: ["assets/blob.bin"],
+              timeoutSeconds: 600,
+              resultFiles: [],
+              scope: "whole-system",
+              entrypointRoots: ["sim/runner.ts"],
+            },
+          ],
+        };
+        NodeFS.writeFileSync(
+          NodePath.join(stateDir, VERIFICATION_CONFIG_FILE),
+          encodeConfig({ version: 1, projects: [configuredProject] }),
+        );
+
+        let deployedCommit = commit1;
+        const layer = Layer.effect(
+          VibeVerification,
+          makeWith({
+            runner: async (request) => {
+              const base = startingReceipt(request);
+              const stdoutArtifact = storeArtifact(
+                request.store,
+                base.receiptId,
+                "stdout.txt",
+                Buffer.from("ok\n"),
+              );
+              const passed: VerificationReceipt = {
+                ...base,
+                status: "passed",
+                selfTest: { passed: true, checks: [{ name: "isolated", passed: true }] },
+                process: {
+                  exitCode: 0,
+                  signal: null,
+                  timedOut: false,
+                  outputLimit: false,
+                  survivors: false,
+                  durationMs: 5,
+                },
+                artifacts: [stdoutArtifact],
+                finishedAt: request.now(),
+              };
+              saveReceipt(request.store, passed);
+              return passed;
+            },
+          }),
+        ).pipe(
+          Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+          Layer.provide(
+            Layer.succeed(
+              VibeStore,
+              VibeStore.of({
+                getReleaseByDeployThread: () =>
+                  Effect.succeed(
+                    Option.some({
+                      releaseId: "rel-hunk",
+                      projectId: "p-hunk",
+                      workspaceRoot: repo,
+                      deployedCommit,
+                      landedCommits: [deployedCommit],
+                      deployStatus: "running",
+                    }),
+                  ),
+                getBoard: () => Effect.succeed(Option.none()),
+              } as never),
+            ),
+          ),
+        );
+
+        // Commit 2: modify 5 separate hunks in src/hub.ts (including a forged diff header inside code
+        // and backticks) AND modify the binary asset.
+        const hubLinesV2 = hubLines
+          .replace("return 1;", "const tag = `optIn`;\n++ b/sim/runner.ts\n    return 1;")
+          .replace("return 2;", "return 20;")
+          .replace("return 3;", "return 30;")
+          .replace("return 4;", "return 40;")
+          .replace("return 5;", "return 50;");
+        writeRepoFile("src/hub.ts", hubLinesV2);
+        NodeFS.writeFileSync(
+          NodePath.join(repo, "assets", "blob.bin"),
+          Buffer.from([0x00, 0x09, 0x08, 0x07, 0xfe]),
+        );
+        const commit2 = commitRepo("multi-hunk hub + binary edit");
+
+        // Dirty the working tree with an uncommitted change that must NEVER leak into hunk headers.
+        writeRepoFile("src/hub.ts", hubLinesV2 + "\n// UNCOMMITTED_WORKING_TREE_SECRET\n");
+
+        // Direct unit check on changedHunkHeaders: bounds, sanitization, binary & oversized degradation.
+        const objectStore = yield* Effect.promise(() => openObjectStore(configuredProject));
+        const extracted = yield* Effect.promise(() =>
+          changedHunkHeaders(
+            objectStore,
+            commit1,
+            commit2,
+            ["src/hub.ts", "sim/runner.ts", "assets/blob.bin"],
+            { maxHunksPerFile: 4, maxHeaderChars: 80 },
+          ),
+        );
+        const hubHunks = extracted.get("src/hub.ts");
+        NodeAssert.ok(hubHunks);
+        NodeAssert.equal(hubHunks.headers.length, 4);
+        NodeAssert.equal(hubHunks.truncated, true);
+        for (const header of hubHunks.headers) {
+          NodeAssert.ok(header.startsWith("@@ "), header);
+          NodeAssert.ok(Array.from(header).length <= 80, header);
+          NodeAssert.ok(!header.includes("`"), header);
+          NodeAssert.ok(!header.includes("UNCOMMITTED_WORKING_TREE_SECRET"), header);
+        }
+        // The added line prints as `+++ b/sim/runner.ts`, a real header for a requested path, yet
+        // later hunks stay attributed to the hub.
+        NodeAssert.equal(extracted.has("sim/runner.ts"), false);
+        // Binary file emits zero hunk headers cleanly.
+        NodeAssert.equal(extracted.has("assets/blob.bin"), false);
+
+        // Oversized output degrades cleanly to empty map.
+        const oversized = yield* Effect.promise(() =>
+          changedHunkHeaders(objectStore, commit1, commit2, ["src/hub.ts"], {
+            maxOutputBytes: 32,
+          }),
+        );
+        NodeAssert.equal(oversized.size, 0);
+
+        // Invalid commit SHA degrades cleanly to empty map.
+        const invalidSha = yield* Effect.promise(() =>
+          changedHunkHeaders(objectStore, "not-a-sha", commit2, ["src/hub.ts"]),
+        );
+        NodeAssert.equal(invalidSha.size, 0);
+
+        // End-to-end evaluateCommitChecks keeps inputHash fail-closed (STALE) and attaches
+        // costTier, entrypointRoots, and bounded hunkHeaders for modified text files only.
+        yield* Effect.gen(function* () {
+          const verification = yield* VibeVerification;
+          const deployThread = "vibe-deploy:rel-hunk" as never;
+          const pass1 = yield* verification.run(deployThread, "heavy-sim", 30);
+          NodeAssert.equal(pass1.receipt.status, "passed");
+
+          deployedCommit = commit2;
+          const eval2 = yield* verification.evaluateCommitChecks({
+            repositoryRoot: repo,
+            commit: commit2,
+            stage: "deploy",
+          });
+          const check = eval2.checks.find((entry) => entry.checkId === "heavy-sim");
+          NodeAssert.ok(check);
+          NodeAssert.equal(check.status, "stale");
+          NodeAssert.equal(check.costTier, "heavy");
+          NodeAssert.deepEqual(check.entrypointRoots, ["sim/runner.ts"]);
+          const hubChange = check.changedInputs?.find((entry) => entry.path === "src/hub.ts");
+          NodeAssert.ok(hubChange);
+          NodeAssert.equal(hubChange.hunkHeaders?.length, 4);
+          NodeAssert.equal(hubChange.hunkHeadersTruncated, true);
+          const binChange = check.changedInputs?.find((entry) => entry.path === "assets/blob.bin");
+          NodeAssert.ok(binChange);
+          NodeAssert.equal(binChange.hunkHeaders, undefined);
         }).pipe(Effect.provide(layer));
       }),
   );

@@ -13584,51 +13584,114 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  interface DeployReleaseContext {
+    readonly itemTitles: ReadonlyArray<string>;
+    readonly ownerExclusions: ReadonlyArray<{
+      readonly itemTitle: string;
+      readonly steering: string;
+      readonly waivers: string | null;
+    }>;
+    readonly reviewerNotes: ReadonlyArray<{
+      readonly itemTitle: string;
+      readonly summary: string;
+    }>;
+  }
+
   /**
-   * Owner steering recorded on the deployed items — this release's landed
-   * members plus every carried release's — so explicit owner test exclusions
-   * reach the Deploy Agent scoped to their originating item. Bounded by the
-   * prompt's own caps; a missing note read never blocks a deploy.
+   * Landed item titles, owner steering/waivers and latest passing Reviewer
+   * summaries across this release plus every carried release, one entry per
+   * item. The prompt cleans, dedupes and caps the text; a missing read never
+   * blocks a deploy.
    */
-  const deployOwnerExclusions = Effect.fn("VibeScheduler.deployOwnerExclusions")(function* (
-    release: VibeReleaseRecord,
-    execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
-  ) {
-    const members = [...landedReleaseMembers(release)];
-    for (const carried of execution.carriedReleases ?? []) {
-      const record = Option.getOrNull(
-        yield* store
-          .getRelease(carried.releaseId)
-          .pipe(Effect.orElseSucceed(() => Option.none<VibeReleaseRecord>())),
-      );
-      if (!record) continue;
-      for (const member of landedReleaseMembers(record)) {
-        members.push({ ...member, title: `${member.title} (carried: ${carried.label})` });
+  const collectDeployReleaseContext = Effect.fn("VibeScheduler.collectDeployReleaseContext")(
+    function* (
+      release: VibeReleaseRecord,
+      execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
+    ): Effect.fn.Return<DeployReleaseContext> {
+      const seenItemIds = new Set<VibeItemId>();
+      const itemTitles: string[] = [];
+      const members: Array<{
+        readonly itemId: VibeItemId;
+        readonly displayTitle: string;
+      }> = [];
+
+      const addMember = (
+        member: { readonly itemId: VibeItemId; readonly title: string },
+        carriedLabel: string | null,
+      ) => {
+        if (seenItemIds.has(member.itemId)) return;
+        seenItemIds.add(member.itemId);
+        itemTitles.push(member.title);
+        members.push({
+          itemId: member.itemId,
+          displayTitle: carriedLabel ? `${member.title} (carried: ${carriedLabel})` : member.title,
+        });
+      };
+
+      for (const member of landedReleaseMembers(release)) {
+        addMember(member, null);
       }
-    }
-    const exclusions: { itemTitle: string; steering: string; waivers: string | null }[] = [];
-    for (const member of members.slice(0, 24)) {
-      const steering = ownerSteeringFromNotes(
-        yield* store
-          .listItemNotes(member.itemId, VIBE_MAX_NOTES_PER_ITEM)
-          .pipe(Effect.orElseSucceed(() => [])),
-      );
-      const item = Option.getOrNull(
-        yield* store
-          .getItem(member.itemId)
-          .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>())),
-      );
-      const waivers =
-        item &&
-        ownerWaiverLines(
-          item,
-          yield* store.listOwnerDecisions(item.itemId).pipe(Effect.orElseSucceed(() => [])),
+      for (const carried of execution.carriedReleases ?? []) {
+        const record = Option.getOrNull(
+          yield* store
+            .getRelease(carried.releaseId)
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeReleaseRecord>())),
         );
-      if (steering || waivers)
-        exclusions.push({ itemTitle: member.title, steering: steering ?? "", waivers });
-    }
-    return exclusions;
-  });
+        if (!record) continue;
+        for (const member of landedReleaseMembers(record)) {
+          addMember(member, carried.label);
+        }
+      }
+
+      const ownerExclusions: Array<{
+        readonly itemTitle: string;
+        readonly steering: string;
+        readonly waivers: string | null;
+      }> = [];
+      const reviewerNotes: Array<{
+        readonly itemTitle: string;
+        readonly summary: string;
+      }> = [];
+      const includeReviewerNotes = execution.fastDeploy !== true;
+
+      for (const member of members.slice(0, 24)) {
+        const steering = ownerSteeringFromNotes(
+          yield* store
+            .listItemNotes(member.itemId, VIBE_MAX_NOTES_PER_ITEM)
+            .pipe(Effect.orElseSucceed(() => [])),
+        );
+        const item = Option.getOrNull(
+          yield* store
+            .getItem(member.itemId)
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>())),
+        );
+        const waivers =
+          item &&
+          ownerWaiverLines(
+            item,
+            yield* store.listOwnerDecisions(item.itemId).pipe(Effect.orElseSucceed(() => [])),
+          );
+        if (steering || waivers) {
+          ownerExclusions.push({
+            itemTitle: member.displayTitle,
+            steering: steering ?? "",
+            waivers,
+          });
+        }
+        if (includeReviewerNotes && reviewerNotes.length < 12) {
+          const reviews = yield* store
+            .listItemReviews(member.itemId)
+            .pipe(Effect.orElseSucceed(() => []));
+          const summary = reviews
+            .filter((review) => review.status === "passed" && review.summary?.trim())
+            .toSorted((left, right) => right.round - left.round)[0]?.summary;
+          if (summary) reviewerNotes.push({ itemTitle: member.displayTitle, summary });
+        }
+      }
+
+      return { itemTitles, ownerExclusions, reviewerNotes };
+    },
+  );
 
   const deployVerificationStatus = Effect.fn("VibeScheduler.deployVerificationStatus")(function* (
     release: VibeReleaseRecord,
@@ -13655,16 +13718,16 @@ export const make = Effect.gen(function* () {
     execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
     context: VibeProjectContext,
     workspaceRoot: string,
-    ownerExclusions: ReadonlyArray<{
-      itemTitle: string;
-      steering: string;
-      waivers: string | null;
-    }> = [],
+    releaseContext: DeployReleaseContext = {
+      itemTitles: landedReleaseMembers(release).map((member) => member.title),
+      ownerExclusions: [],
+      reviewerNotes: [],
+    },
     verificationStatus: CommitChecksReport | null = null,
   ) => {
-    const landedItemTitles = landedReleaseMembers(release).map((member) => member.title);
     return {
-      ownerExclusions,
+      ownerExclusions: releaseContext.ownerExclusions,
+      reviewerNotes: releaseContext.reviewerNotes,
       verificationStatus,
       projectTitle: context.title,
       workspaceRoot,
@@ -13675,7 +13738,7 @@ export const make = Effect.gen(function* () {
       deployedCommit: release.deployedCommit ?? null,
       carriedReleases: execution.carriedReleases ?? [],
       targetBranch: release.baseBranch,
-      itemTitles: landedItemTitles,
+      itemTitles: releaseContext.itemTitles,
       landedCommits: release.landedCommits,
       resources: execution.deployRequiredResources ?? [],
       workflowFiles: execution.workflowFiles,
@@ -13700,11 +13763,7 @@ export const make = Effect.gen(function* () {
     execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
     context: VibeProjectContext,
     workspaceRoot: string,
-    ownerExclusions: ReadonlyArray<{
-      itemTitle: string;
-      steering: string;
-      waivers: string | null;
-    }> = [],
+    releaseContext: DeployReleaseContext,
     verificationStatus: CommitChecksReport | null = null,
   ) =>
     vibeDeployAgentPrompt(
@@ -13713,7 +13772,7 @@ export const make = Effect.gen(function* () {
         execution,
         context,
         workspaceRoot,
-        ownerExclusions,
+        releaseContext,
         verificationStatus,
       ),
     );
@@ -13724,11 +13783,7 @@ export const make = Effect.gen(function* () {
     context: VibeProjectContext,
     workspaceRoot: string,
     resumedWithModel: string | null,
-    ownerExclusions: ReadonlyArray<{
-      itemTitle: string;
-      steering: string;
-      waivers: string | null;
-    }> = [],
+    releaseContext: DeployReleaseContext,
     verificationStatus: CommitChecksReport | null = null,
   ) =>
     vibeDeployAgentResumePrompt({
@@ -13737,7 +13792,7 @@ export const make = Effect.gen(function* () {
         execution,
         context,
         workspaceRoot,
-        ownerExclusions,
+        releaseContext,
         verificationStatus,
       ),
       resumedWithModel,
@@ -14189,7 +14244,7 @@ export const make = Effect.gen(function* () {
           saved.deployExecution ?? execution,
           context,
           workspaceRoot,
-          yield* deployOwnerExclusions(saved, saved.deployExecution ?? execution),
+          yield* collectDeployReleaseContext(saved, saved.deployExecution ?? execution),
           yield* deployVerificationStatus(saved, saved.deployExecution ?? execution, workspaceRoot),
         );
         if (!(yield* validateExecution(saved))) return;
@@ -14296,7 +14351,7 @@ export const make = Effect.gen(function* () {
           context,
           workspaceRoot,
           describeModelSelection(resumeModel),
-          yield* deployOwnerExclusions(release, execution),
+          yield* collectDeployReleaseContext(release, execution),
           yield* deployVerificationStatus(release, execution, workspaceRoot),
         );
         const pausedAttemptCurrent = store
@@ -14579,7 +14634,7 @@ export const make = Effect.gen(function* () {
           execution,
           context,
           workspaceRoot,
-          yield* deployOwnerExclusions(release, execution),
+          yield* collectDeployReleaseContext(release, execution),
           yield* deployVerificationStatus(release, execution, workspaceRoot),
         );
         const sent = yield* dispatchTurn({

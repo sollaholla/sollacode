@@ -395,6 +395,86 @@ describe("VibeScheduler Deploy Agent usage-limit pause and resume", () => {
   );
 
   it.effect(
+    "a resumed deploy that carries an earlier merge restates the current and carried item titles",
+    () =>
+      withDeployRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const engine = yield* OrchestrationEngineService;
+          yield* boards.updateBoard({ projectId, deployQueuePolicy: "newest" });
+
+          const carriedId = VibeReleaseId.make("release-carried");
+          const currentId = VibeReleaseId.make("release-current");
+          for (const [releaseId, version, title] of [
+            [carriedId, "v0.3.0", "Add opt-in indoor sensor mode"],
+            [currentId, "v0.3.1", "Refine status pill spacing"],
+          ] as const) {
+            const item = yield* boards.createItem({ projectId, title, description: title });
+            const commit = runGit(world.workspaceRoot, [
+              "commit",
+              "--allow-empty",
+              "--message",
+              title,
+            ]);
+            assert.strictEqual(commit.exitCode, 0, commit.stderr);
+            const now = DateTime.formatIso(yield* DateTime.now);
+            yield* store.insertRelease(
+              makeInitialReleaseRecord({
+                releaseId,
+                projectId,
+                workspaceRoot: world.workspaceRoot,
+                baseBranch: "main",
+                releaseVersion: version as VibeReleaseRecord["releaseVersion"],
+                status: "shipped",
+                autoApproved: false,
+                itemIds: [item.itemId],
+                itemTitles: [title],
+                landedCommits: [gitOutput(world.workspaceRoot, "rev-parse", "HEAD")],
+                createdAt: now,
+                shippedAt: now,
+              }),
+            );
+            yield* boards.deployRelease({ releaseId });
+          }
+          yield* scheduler.drain;
+
+          const running = yield* getRelease(currentId);
+          const threadId = running.deployThreadId;
+          assert.ok(threadId && running.deployPromptMessageId);
+          assert.deepStrictEqual(
+            running.deployExecution?.carriedReleases?.map((entry) => entry.releaseId),
+            [carriedId],
+          );
+
+          yield* settleTurn(world, {
+            threadId,
+            messageId: running.deployPromptMessageId,
+            state: "error",
+            lastError: "You've hit your usage limit.",
+          });
+          yield* drainSettled;
+          assert.strictEqual((yield* getRelease(currentId)).deployPaused?.reason, "usage-limit");
+
+          yield* engine.dispatch({
+            type: "thread.meta.update",
+            commandId: CommandId.make("owner-switch-carried-deploy-model"),
+            threadId,
+            modelSelection: fallbackModel,
+          });
+          yield* scheduler.drain;
+
+          const resumeText = turnStarts(world).findLast((cmd) => cmd.threadId === threadId)!.message
+            .text;
+          assert.include(resumeText, "continue where you left off");
+          assert.include(resumeText, "  - Refine status pill spacing");
+          assert.include(resumeText, "  - Add opt-in indoor sensor mode");
+        }),
+      ),
+  );
+
+  it.effect(
     "C1b (board model fallback chain): changing the effective board deploy model re-resolves from board settings and resumes the same deploy chat",
     () =>
       deployRecoveryFixture((world) =>

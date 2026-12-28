@@ -986,6 +986,13 @@ export interface VibeStoreShape {
     ProjectionRepositoryError
   >;
   /**
+   * Thread IDs with active Vibe role ownership, running sessions/turns, pending
+   * server work, fresh background tasks, or unsettled detached process sessions.
+   */
+  readonly listActiveScratchThreadIds: (
+    nowMs: number,
+  ) => Effect.Effect<ReadonlySet<string>, ProjectionRepositoryError>;
+  /**
    * The chats behind `listActiveThreadWorktreePaths`. `helper` marks a finished
    * item's own Builder, Reviewer, Advisor or Release chat, and `awaitsPerson` one
    * with an open question or approval.

@@ -22,6 +22,7 @@ import { VibeStore, type VibeReviewRecord } from "../persistence/Services/VibeSt
 import { makeInitialReleaseRecord, VibeBoards } from "./VibeBoards.ts";
 import { VibeScheduler } from "./VibeScheduler.ts";
 import { reviewCriteria, reviewRevision } from "./reviewEvidence.ts";
+import { STALE_HEAVY_SUITE_AUDIT_RULE } from "./scopePolicy.ts";
 import {
   VERIFICATION_CONFIG_FILE,
   VerificationConfig,
@@ -128,6 +129,7 @@ const makePassingVerificationLayer = (stateDir: string, repo: string) => {
         id: "sim-benchmark",
         argv: [nodePath, "-e", "process.exit(0)"],
         includeRoots: ["sim"],
+        entrypointRoots: ["sim/world.txt"],
         timeoutSeconds: 600,
         resultFiles: [],
         captureStdout: true,
@@ -579,16 +581,158 @@ describe("Vibe verification stage-aware suite scoping and content-hashed carry-o
           deploy2.release.deployPromptMessageId!,
         );
 
-        // Deploy #3 on commit3 (edits sim/world.txt inside includeRoots): Deploy prompt marks sim-benchmark STALE with exact path!
+        // Deploy #3 on commit3 (edits sim/world.txt inside includeRoots): Deploy prompt marks sim-benchmark STALE with hunk headers, costTier, entrypoints, and pre-launch audit guidance!
         writeFile(repo, "sim/world.txt", "sim v2\n");
         const commit3 = gitCommit(repo, "sim world change");
         const deploy3 = yield* launchDeploy("rel-d3", "v1.0.2", commit3);
         assert.include(deploy3.prompt, VERIFICATION_LEDGER_STATUS_HEADER);
         assert.include(deploy3.prompt, "STALE `sim-benchmark` [scope: whole-system, required]");
-        assert.include(deploy3.prompt, '"sim/world.txt" (harness, modified)');
+        assert.include(deploy3.prompt, "costTier: heavy");
+        assert.include(deploy3.prompt, 'entrypoints: "sim/world.txt"');
+        assert.include(
+          deploy3.prompt,
+          '"sim/world.txt" (harness, modified) [hunks: @@ -1 +1 @@ sim v2]',
+        );
+        assert.include(deploy3.prompt, STALE_HEAVY_SUITE_AUDIT_RULE);
         assert.include(deploy3.prompt, commit1.slice(0, 12));
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true, verificationLayer })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "buildDeployPrompt includes deduplicated item titles from both the current merge and all carriedReleases plus bounded advisory Reviewer notes",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-carried-items-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const commit1 = initRepo(repo);
+      writeFile(repo, "docs/notes.md", "notes v2\n");
+      const commit2 = gitCommit(repo, "carried change");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          deployMode: "manual",
+          deployQueuePolicy: "newest",
+          deployPrompt: "Run deploy checks if relevant.",
+        });
+
+        const itemCarried = yield* boards.createItem({
+          projectId,
+          title: "Add opt-in indoor sensor mode",
+          description: "Opt-in mode only.",
+        });
+        const itemDuplicateTitle = yield* boards.createItem({
+          projectId,
+          title: "Shared polish item",
+          description: "Earlier merge copy.",
+        });
+        const itemCurrent = yield* boards.createItem({
+          projectId,
+          title: "Refine status pill spacing",
+          description: "UI tweak.",
+        });
+        const itemCurrentDupTitle = yield* boards.createItem({
+          projectId,
+          title: "Shared polish item",
+          description: "Current merge copy with same title.",
+        });
+
+        // Record a passed Reviewer summary on the carried item so Deploy receives advisory context.
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* store.insertReview({
+          reviewId: VibeReviewId.make("rev-carried-1"),
+          itemId: itemCarried.itemId,
+          round: 1 as never,
+          reviewerThreadId: "vibe-review:carried-1" as ThreadId,
+          status: "passed",
+          targetGrade: "A+",
+          grades: passingGrades,
+          summary: "Shared hub edit is gated behind optInSensor=false; outdoor sim is unreachable.",
+          reviewedCommit: commit1 as never,
+          workspaceFingerprint: null,
+          promptMessageId: "msg-rev-1" as never,
+          promptDispatchedAt: now,
+          promptAttempts: 1 as never,
+          nudgedAt: null,
+          createdAt: now,
+          completedAt: now,
+        });
+
+        // Release 1 (carried earlier merge, queued so release 2 carries it).
+        const rel1Id = VibeReleaseId.make("rel-carried-1");
+        yield* store.insertRelease({
+          ...makeInitialReleaseRecord({
+            releaseId: rel1Id,
+            projectId,
+            workspaceRoot: repo,
+            baseBranch: "main",
+            releaseVersion: "v2.0.0" as never,
+            status: "shipped",
+            autoApproved: false,
+            itemIds: [itemCarried.itemId, itemDuplicateTitle.itemId],
+            itemTitles: ["Add opt-in indoor sensor mode", "Shared polish item"],
+            landedCommits: [commit1],
+            createdAt: now,
+            shippedAt: now,
+          }),
+          deployedCommit: VibeDeployedCommit.make(commit1),
+        });
+        yield* boards.deployRelease({ releaseId: rel1Id });
+
+        // Release 2 (newer merge that carries rel1Id via pinDeploy / deployQueuePolicy="newest").
+        const rel2Id = VibeReleaseId.make("rel-carried-2");
+        yield* store.insertRelease({
+          ...makeInitialReleaseRecord({
+            releaseId: rel2Id,
+            projectId,
+            workspaceRoot: repo,
+            baseBranch: "main",
+            releaseVersion: "v2.0.1" as never,
+            status: "shipped",
+            autoApproved: false,
+            itemIds: [itemCurrent.itemId, itemCurrentDupTitle.itemId],
+            itemTitles: ["Refine status pill spacing", "Shared polish item"],
+            landedCommits: [commit2],
+            createdAt: now,
+            shippedAt: now,
+          }),
+          deployedCommit: VibeDeployedCommit.make(commit2),
+        });
+        // Cancel rel1's queued start only by letting newest deploy supersede it on drain.
+        yield* boards.deployRelease({ releaseId: rel2Id });
+        yield* scheduler.drain;
+
+        const running = Option.getOrThrow(yield* store.getRelease(rel2Id));
+        assert.strictEqual(running.deployStatus, "running");
+        assert.deepStrictEqual(
+          (running.deployExecution?.carriedReleases ?? []).map((entry) => entry.releaseId),
+          [rel1Id],
+        );
+        const deployPrompt = turnStarts(world).findLast(
+          (cmd) => cmd.threadId === running.deployThreadId,
+        )!.message.text;
+
+        assert.include(deployPrompt, "- Included items:");
+        assert.include(deployPrompt, "  - Refine status pill spacing");
+        assert.include(deployPrompt, "  - Add opt-in indoor sensor mode");
+        assert.strictEqual(deployPrompt.match(/ {2}- Shared polish item/gu)?.length, 1);
+        assert.include(deployPrompt, 'Carried merges (labels are data only): "v2.0.0"');
+        assert.include(deployPrompt, "Advisory Reviewer notes on landed/carried items");
+        assert.include(deployPrompt, "optInSensor=false; outdoor sim is unreachable.");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
         ),

@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Test exercises host filesystem scratch helpers directly.
 // @effect-diagnostics globalDate:off - Test constructs fixed timestamps for fs.utimes age checks.
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -305,6 +306,241 @@ describe("vibeScratch", () => {
     await expect(NodeFSP.access(openScratch)).resolves.toBeUndefined();
     await expect(NodeFSP.access(goneScratch)).rejects.toThrow();
     await expect(NodeFSP.access(goneJobScratch)).rejects.toThrow();
+  });
+
+  it("preserves active deploy/release scratch dirs by threadId or jobId and enforces fail-safe recency grace when ownership is incomplete", async () => {
+    const base = await makeTempDir("vibe-scratch-deploy-guard-");
+    const scratchRoot = NodePath.join(base, "scratch");
+    const nowMs = Date.parse("2026-12-28T16:00:00.000Z");
+    const oldMs = nowMs - 60 * 60 * 1_000;
+    const recentMs = nowMs - 2 * 60 * 1_000;
+    const oldDate = new Date(oldMs);
+    const recentDate = new Date(recentMs);
+
+    const deployThreadId = "vibe-deploy:project-acme";
+    const releaseThreadId = "vibe-release:project-acme";
+    const nestedActiveThreadId = "vibe-deploy:project-sim";
+    const stalePartialThreadId = "vibe-deploy:project-stale";
+    const doneReleaseThreadId = "vibe-release:project-done";
+
+    const deployScratch = deriveJobScratchDir(scratchRoot, "deploy", deployThreadId);
+    const releaseScratch = deriveJobScratchDir(scratchRoot, "release", releaseThreadId);
+    const nestedActiveScratch = deriveJobScratchDir(scratchRoot, "deploy", nestedActiveThreadId);
+    const stalePartialScratch = deriveJobScratchDir(scratchRoot, "deploy", stalePartialThreadId);
+    const doneReleaseScratch = deriveJobScratchDir(scratchRoot, "release", doneReleaseThreadId);
+
+    // Provision dirs matching serviceRuntime.ts ({ worktreePath: null, jobId: threadId, threadId }).
+    for (const [scratchDir, kind, threadId] of [
+      [deployScratch, "deploy", deployThreadId],
+      [releaseScratch, "release", releaseThreadId],
+      [nestedActiveScratch, "deploy", nestedActiveThreadId],
+      [stalePartialScratch, "deploy", stalePartialThreadId],
+      [doneReleaseScratch, "release", doneReleaseThreadId],
+    ] as const) {
+      await provisionManagedScratchDir({
+        scratchRoot,
+        scratchDir,
+        owner: {
+          kind,
+          worktreePath: null,
+          jobId: threadId,
+          threadId,
+          createdAt: oldDate.toISOString(),
+        },
+      });
+      await NodeFSP.utimes(
+        NodePath.join(scratchDir, ".solla-scratch-owner.json"),
+        oldDate,
+        oldDate,
+      );
+      await NodeFSP.utimes(scratchDir, oldDate, oldDate);
+    }
+
+    // Long-running simulation writes into a nested subdir without updating top-level dir mtime,
+    // and includes a sibling symlink that must neither be followed nor abort recency scanning.
+    const symlinkTarget = await makeTempDir("vibe-scratch-symlink-target-");
+    await NodeFSP.writeFile(NodePath.join(symlinkTarget, "keep.txt"), "safe", "utf8");
+    const nestedOutDir = NodePath.join(nestedActiveScratch, "sim", "step-4");
+    await NodeFSP.mkdir(nestedOutDir, { recursive: true });
+    const nestedOutFile = NodePath.join(nestedOutDir, "progress.json");
+    await NodeFSP.writeFile(nestedOutFile, '{"step":4}', "utf8");
+    await NodeFSP.symlink(symlinkTarget, NodePath.join(nestedActiveScratch, "external-link"));
+    await NodeFSP.utimes(nestedOutFile, recentDate, recentDate);
+    await NodeFSP.utimes(nestedOutDir, oldDate, oldDate);
+    await NodeFSP.utimes(NodePath.join(nestedActiveScratch, "sim"), oldDate, oldDate);
+    await NodeFSP.utimes(nestedActiveScratch, oldDate, oldDate);
+
+    // 1. Omitting activeThreadIds (incomplete thread ownership): must NOT bypass grace just
+    //    because owner.jobId is present. Nested recent writes stay protected while truly stale
+    //    entries past grace are still swept.
+    const partialSweep = await sweepOrphanedScratchDirs({
+      scratchRoot,
+      activeWorktreePaths: new Set(),
+      activeJobIds: new Set([releaseThreadId]),
+      nowMs,
+      unownedGraceMs: 15 * 60 * 1_000,
+      hasOpenHandles: async () => false,
+    });
+    expect(partialSweep.skippedActive).toContain(releaseScratch);
+    expect(partialSweep.skippedActive).toContain(nestedActiveScratch);
+    expect(partialSweep.removed).toContain(stalePartialScratch);
+    expect(partialSweep.removed).toContain(doneReleaseScratch);
+    expect(partialSweep.removed).toContain(deployScratch);
+    await expect(NodeFSP.access(nestedActiveScratch)).resolves.toBeUndefined();
+    await expect(NodeFSP.access(releaseScratch)).resolves.toBeUndefined();
+    await expect(NodeFSP.readFile(NodePath.join(symlinkTarget, "keep.txt"), "utf8")).resolves.toBe(
+      "safe",
+    );
+
+    // 2. Re-provision deploy and finished release dirs, then run with explicit activeThreadIds
+    //    and ownershipIncomplete: true (e.g., provider session lookup unavailable).
+    await provisionManagedScratchDir({
+      scratchRoot,
+      scratchDir: deployScratch,
+      owner: {
+        kind: "deploy",
+        worktreePath: null,
+        jobId: deployThreadId,
+        threadId: deployThreadId,
+        createdAt: oldDate.toISOString(),
+      },
+    });
+    await NodeFSP.utimes(
+      NodePath.join(deployScratch, ".solla-scratch-owner.json"),
+      oldDate,
+      oldDate,
+    );
+    await NodeFSP.utimes(deployScratch, oldDate, oldDate);
+
+    await provisionManagedScratchDir({
+      scratchRoot,
+      scratchDir: doneReleaseScratch,
+      owner: {
+        kind: "release",
+        worktreePath: null,
+        jobId: doneReleaseThreadId,
+        threadId: doneReleaseThreadId,
+        createdAt: recentDate.toISOString(),
+      },
+    });
+
+    const incompleteOwnershipSweep = await sweepOrphanedScratchDirs({
+      scratchRoot,
+      activeWorktreePaths: new Set(),
+      activeJobIds: new Set(),
+      activeThreadIds: new Set([deployThreadId]),
+      ownershipIncomplete: true,
+      nowMs,
+      unownedGraceMs: 15 * 60 * 1_000,
+      hasOpenHandles: async () => false,
+    });
+    // deployScratch is old (>1h) yet survives via activeThreadIds; nestedActiveScratch survives
+    // via nested file recency; doneReleaseScratch survives via createdAt recency under
+    // ownershipIncomplete; releaseScratch is old and inactive so it is swept.
+    expect(incompleteOwnershipSweep.skippedActive).toContain(deployScratch);
+    expect(incompleteOwnershipSweep.skippedActive).toContain(nestedActiveScratch);
+    expect(incompleteOwnershipSweep.skippedActive).toContain(doneReleaseScratch);
+    expect(incompleteOwnershipSweep.removed).toEqual([releaseScratch]);
+
+    // 3. Complete ownership with inactive deploy/release dirs sweeps them cleanly even if recent.
+    const completeSweep = await sweepOrphanedScratchDirs({
+      scratchRoot,
+      activeWorktreePaths: new Set(),
+      activeJobIds: new Set(),
+      activeThreadIds: new Set([deployThreadId]),
+      nowMs,
+      unownedGraceMs: 15 * 60 * 1_000,
+      hasOpenHandles: async () => false,
+    });
+    expect(completeSweep.skippedActive).toEqual([deployScratch]);
+    expect(new Set(completeSweep.removed)).toEqual(
+      new Set([nestedActiveScratch, doneReleaseScratch]),
+    );
+    await expect(NodeFSP.access(deployScratch)).resolves.toBeUndefined();
+    await expect(NodeFSP.access(nestedActiveScratch)).rejects.toThrow();
+    await expect(NodeFSP.access(doneReleaseScratch)).rejects.toThrow();
+  });
+
+  it("keeps a recorded scratch dir too large to check fully only while ownership is incomplete", async () => {
+    const base = await makeTempDir("vibe-scratch-large-");
+    const scratchRoot = NodePath.join(base, "scratch");
+    const nowMs = Date.parse("2026-12-28T16:00:00.000Z");
+    const oldIso = "2026-12-28T14:00:00.000Z";
+    const oldSeconds = Date.parse(oldIso) / 1_000;
+    const threadId = "vibe-deploy:large";
+    const recorded = deriveJobScratchDir(scratchRoot, "deploy", threadId);
+    await provisionManagedScratchDir({
+      scratchRoot,
+      scratchDir: recorded,
+      owner: { kind: "deploy", worktreePath: null, jobId: threadId, threadId, createdAt: oldIso },
+    });
+    const unrecorded = NodePath.join(scratchRoot, "no-owner-record");
+    await NodeFSP.mkdir(unrecorded);
+    for (const dir of [recorded, unrecorded]) {
+      for (let index = 0; index < 2_100; index += 1) {
+        NodeFS.writeFileSync(NodePath.join(dir, `frame-${index}`), "");
+      }
+      for (const name of NodeFS.readdirSync(dir)) {
+        NodeFS.utimesSync(NodePath.join(dir, name), oldSeconds, oldSeconds);
+      }
+      NodeFS.utimesSync(dir, oldSeconds, oldSeconds);
+    }
+    const options = {
+      scratchRoot,
+      activeWorktreePaths: new Set<string>(),
+      activeJobIds: new Set<string>(),
+      activeThreadIds: new Set<string>(),
+      nowMs,
+      hasOpenHandles: async () => false,
+    };
+
+    const incomplete = await sweepOrphanedScratchDirs({ ...options, ownershipIncomplete: true });
+    expect(incomplete.skippedActive).toEqual([recorded]);
+    expect(incomplete.removed).toEqual([unrecorded]);
+
+    const complete = await sweepOrphanedScratchDirs(options);
+    expect(complete.removed).toEqual([recorded]);
+  });
+
+  it("keeps the scratch dir of a chat that starts or resumes while earlier dirs are being swept", async () => {
+    const base = await makeTempDir("vibe-scratch-recheck-");
+    const scratchRoot = NodePath.join(base, "scratch");
+    const provision = async (threadId: string) => {
+      const scratchDir = deriveJobScratchDir(scratchRoot, "deploy", threadId);
+      await provisionManagedScratchDir({
+        scratchRoot,
+        scratchDir,
+        owner: { kind: "deploy", worktreePath: null, jobId: threadId, threadId },
+      });
+      return scratchDir;
+    };
+    const finished = await provision("vibe-deploy:finished");
+    const resumed = await provision("vibe-deploy:resumed");
+    const unreadable = await provision("vibe-deploy:unreadable");
+    const open = await provision("vibe-deploy:open");
+    const rechecked: Array<string | null | undefined> = [];
+
+    // None of these chats was active when the sweep took its snapshot.
+    const swept = await sweepOrphanedScratchDirs({
+      scratchRoot,
+      activeWorktreePaths: new Set(),
+      activeJobIds: new Set(),
+      activeThreadIds: new Set(),
+      hasOpenHandles: async (dir) => dir === open,
+      stillInactive: async ({ threadId }) => {
+        rechecked.push(threadId);
+        if (threadId === "vibe-deploy:unreadable") throw new Error("ownership unavailable");
+        return threadId === "vibe-deploy:finished";
+      },
+    });
+
+    expect(swept.removed).toEqual([finished]);
+    expect(new Set(swept.skippedActive)).toEqual(new Set([resumed, unreadable, open]));
+    // The recheck is the last step, so a dir with open files never reaches it.
+    expect(rechecked).not.toContain("vibe-deploy:open");
+    await expect(NodeFSP.access(resumed)).resolves.toBeUndefined();
+    await expect(NodeFSP.access(unreadable)).resolves.toBeUndefined();
+    await expect(NodeFSP.access(finished)).rejects.toThrow();
   });
 
   it("detects and safely terminates processes pointing into already-deleted Vibe worktrees only", async () => {

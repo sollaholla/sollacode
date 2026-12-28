@@ -177,6 +177,24 @@ export const commandScope = (
   command: Pick<VerificationCommand, "scope">,
 ): VerificationCommandScope => command.scope ?? "item";
 
+/**
+ * Relative runtime cost tier of a verification command.
+ * - `"fast"`: quick unit/lint/type checks (default for `"item"` scope).
+ * - `"medium"`: moderate integration checks.
+ * - `"heavy"`: expensive whole-system / simulation suites (default for
+ *   `"whole-system"` scope), eligible for fail-closed pre-launch hunk
+ *   reachability auditing when `STALE`.
+ */
+export const VerificationCommandCostTier = Schema.Literals(["fast", "medium", "heavy"]).annotate({
+  expected: '"fast", "medium", or "heavy"',
+});
+export type VerificationCommandCostTier = typeof VerificationCommandCostTier.Type;
+
+export const commandCostTier = (
+  command: Pick<VerificationCommand, "costTier" | "scope">,
+): VerificationCommandCostTier =>
+  command.costTier ?? (commandScope(command) === "whole-system" ? "heavy" : "fast");
+
 /** Artifact names captured output takes. */
 const RESERVED_RESULTS = new Set(["stdout.txt", "stderr.txt"]);
 
@@ -241,6 +259,20 @@ export const VerificationCommand = Schema.Struct({
   required: Schema.optionalKey(Schema.Boolean),
   /** Stage scope: `"item"` (default per-branch check) or `"whole-system"` (post-merge Deploy gate). */
   scope: Schema.optionalKey(VerificationCommandScope),
+  /** Relative runtime cost tier (`"fast" | "medium" | "heavy"`). Defaults to `"heavy"` for `"whole-system"` and `"fast"` for `"item"`. */
+  costTier: Schema.optionalKey(VerificationCommandCostTier),
+  /**
+   * Optional repository paths naming the suite's execution entrypoints (e.g.
+   * simulation runners or test entrypoints). Surfaced on `STALE` diagnostics
+   * for fail-closed reachability auditing without changing `inputHash`.
+   */
+  entrypointRoots: Schema.optionalKey(
+    Schema.Array(RepoPath).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(64),
+      Schema.makeFilter(unique),
+    ),
+  ),
   /** Owner-declared reason this command cannot run here, such as a licensed GPU. */
   unsupported: Schema.optionalKey(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
@@ -546,12 +578,20 @@ function canonical(value: unknown): unknown {
  * Identifies everything about a command that can change its result: the
  * command itself, its environment, readable roots, limits and the pinned
  * sandbox. A receipt only counts for the hash it was produced under. The
- * criteria a command is bound to and its stage `scope` are gating policies
- * rather than execution inputs, so rebinding or re-scoping keeps existing
- * receipts valid; the gate reads the current policy instead.
+ * criteria a command is bound to, its stage `scope`, and audit metadata
+ * (`costTier`, `entrypointRoots`) are gating/audit policies rather than
+ * execution inputs, so updating them keeps existing receipts valid; the gate
+ * and prompt formatter read the current policy instead.
  */
 export function commandHash(project: VerificationProject, command: VerificationCommand): string {
-  const { criteria: _binding, scope: _scope, watchPaths, ...result } = command;
+  const {
+    criteria: _binding,
+    scope: _scope,
+    costTier: _costTier,
+    entrypointRoots: _entrypointRoots,
+    watchPaths,
+    ...result
+  } = command;
   const normalizedCommand = {
     ...result,
     resultFiles: command.resultFiles ?? [],
