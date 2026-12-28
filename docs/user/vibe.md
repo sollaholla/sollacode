@@ -244,6 +244,7 @@ Items that an earlier version parked under **Needs you** with a question move ba
 - **Stop without racing Auto**: Every **In progress** and **In review** card offers a compact **Stop** button (alongside **Return to queue** in item details and dragging back to **Queue**). When **Auto** dequeue is on, stopping an active item switches dequeue to **Manual** while keeping the board running so Auto does not immediately launch an unwanted item from the top of the queue, with a one-click **Re-enable Auto** toast action whenever you are ready to resume automatic dequeue.
 - **A stop inside a chat returns the item to Queue**: If a Builder or Reviewer chat is stopped from the chat itself, its item goes to the back of **Queue** instead of waiting under **Needs you**. It keeps its branch and files. A stopped Builder is told to check the chat for newer instructions first, and a stopped review [comes next again](#when-a-review-is-cancelled). With **Auto** on it starts again when its turn comes, which is straight away if nothing else is queued. To keep it from starting again, use **Stop** on the card or pause the board. A chat that ended without anyone asking for a stop still waits under **Needs you**.
 - **Smooth drag-and-drop**: Dragging a card floats its preview in a top-level overlay above all board columns and headers, and queue reorders apply immediately without snapping back while the server update finishes.
+- **Card action menu**: On a phone, tap a card's drag handle to open its action menu (reorder, **Start now** or swap, **Stop & return to queue**, **Accept as Staged…**, wait and unblock actions, and merge actions). On a computer, right-click the card's drag handle to open the exact same menu.
 - **Active Auto-route visibility**: In-flight **Auto-route** intake chats appear at the top of the **Queue** column with live routing status, a direct **Open chat** link to jump into the triage thread, and a **Cancel** action to interrupt the request cleanly. Cards clear automatically once routing finishes or is cancelled, without affecting regular queue ordering or counts. A request you cancel is never reported as failed. One that ends on its own without creating or matching an item still shows **Auto-route failed** with **Retry**. Once every waiting request is done, the Auto-route chat moves to the archive so it doesn't stay in your sidebar. It stays put while it is still working or is waiting for your answer or approval. **Open chat** on a failed card still opens it from the archive.
 
 ### Changing several tickets at once
@@ -924,7 +925,7 @@ Items cannot wait for each other in a circle; Vibe refuses such a wait.
 
 Sometimes an item is fine but should not land yet: another item has to go in first, or the change belongs to a launch next week. Hold its merge instead of cancelling it. The build and the review carry on as usual. Once only the merge is left, the item sits quietly in **Staged**, uses no agent slot, and is not listed under **Needs you**.
 
-**Set a hold.** Choose **Merge after…** in the card's menu (the **…** button, or the card's own menu on a phone) or under the actions in the item's details. Then pick one of:
+**Set a hold.** Choose **Merge after…** in the card's menu (the **…** button, right-clicking the card's drag handle on a computer, or tapping the drag handle on a phone) or under the actions in the item's details. Then pick one of:
 
 - **After other tickets land**: one or more items on the same board. The merge waits for all of them. An item that already landed counts as met.
 - **At a date and time**: not before a moment you pick in your own time zone. If that moment passes while Solla Code is closed or the computer is asleep, it still counts.
@@ -966,7 +967,7 @@ A hold is not an approval. On a board with **Manual merge**, an item you have no
 
 Sometimes one item's branch already has all the work of another, for example because its Builder merged that branch in to build on it. The other item then has nothing left to land by itself. Mark it as contained, and it closes when the item that contains it lands.
 
-**Set the mark.** Choose **Contained in…** in the card's menu (the **…** button, or the card's own menu on a phone) or under the actions in the item's details, and pick the item that contains it. You can mark an item that is in **Queue**, in **Staged**, or stopped under **Needs you**. If an agent is working on it, move it back to **Queue** first.
+**Set the mark.** Choose **Contained in…** in the card's menu (the **…** button, right-clicking the card's drag handle on a computer, or tapping the drag handle on a phone) or under the actions in the item's details, and pick the item that contains it. You can mark an item that is in **Queue**, in **Staged**, or stopped under **Needs you**. If an agent is working on it, move it back to **Queue** first.
 
 **While it waits**, the item stays in **Queue** or **Staged** with a line such as **Contained in Add shared schema**. It uses no agent slot, is not listed under **Needs you**, and nothing starts, resets or merges it. If the other item will not move by itself, the card says so in the same words as [a Builder's wait](#waiting-on-another-item-to-merge).
 
@@ -996,7 +997,7 @@ If Git cannot answer, for example because the repository is out of reach, the it
 
 Some changes only make sense side by side: a page and the new field it shows, or an API and the app that calls it. Mark them as **Merge together** and Vibe checks them as one combined result and lands all of them in one step, or none of them.
 
-**Set a group.** Choose **Merge together…** in the card's menu (the **…** button, or the card's own menu on a phone) or under the actions in the item's details. Tick the other items and, if you like, add a short reason. A group has two to eight items on the same board, with the same repository and target branch. Items can join at any point before they land, also while queued, building or in review.
+**Set a group.** Choose **Merge together…** in the card's menu (the **…** button, right-clicking the card's drag handle on a computer, or tapping the drag handle on a phone) or under the actions in the item's details. Tick the other items and, if you like, add a short reason. A group has two to eight items on the same board, with the same repository and target branch. Items can join at any point before they land, also while queued, building or in review.
 
 **While they wait.** Each item is still built and reviewed on its own. One that passes first sits quietly in **Staged**, uses no agent slot, and is not listed under **Needs you**. Its card says who it waits for, for example **Merges together with Add shared schema**, and its details show which of the others are ready. If one of the others will not move by itself, the card says so, such as **Needs you** or **Needs Start**.
 
