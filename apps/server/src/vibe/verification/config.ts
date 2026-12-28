@@ -181,6 +181,14 @@ export const VerificationCommand = Schema.Struct({
       Schema.makeFilter(unique),
     ),
   ),
+  /** Additional repository paths whose blob changes invalidate carried-forward receipts. */
+  watchPaths: Schema.optionalKey(
+    Schema.Array(RepoPath).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(64),
+      Schema.makeFilter(unique),
+    ),
+  ),
   timeoutSeconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 * 3600 })),
   /**
    * Files the command writes to `{output}` that become artifacts. Absent
@@ -502,10 +510,11 @@ function canonical(value: unknown): unknown {
  * keeps its receipts; the gate reads the current binding instead.
  */
 export function commandHash(project: VerificationProject, command: VerificationCommand): string {
-  const { criteria: _binding, ...result } = command;
+  const { criteria: _binding, watchPaths, ...result } = command;
   const normalizedCommand = {
     ...result,
     resultFiles: command.resultFiles ?? [],
+    ...(watchPaths !== undefined ? { watchPaths } : {}),
   };
   return sha256Hex(
     JSON.stringify(

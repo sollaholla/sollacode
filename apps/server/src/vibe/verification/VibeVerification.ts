@@ -50,6 +50,25 @@ import {
 } from "./handInRunner.ts";
 import type { HandInTypecheck } from "./handInTypecheck.ts";
 import {
+  type ChangedInput,
+  type InputFingerprint,
+  computeInputHash,
+  diffInputManifests,
+} from "./inputHash.ts";
+import {
+  type LedgerAdHocSpec,
+  type LedgerStage,
+  type VerificationLedgerEntry,
+  latestLedgerEntry,
+  listLatestLedgerEntries,
+  lookupLedgerEntry,
+  lookupVerifiedLedgerMatch,
+  pruneLedger,
+  recordLedgerEntry,
+  sameVerificationRepositoryRoot,
+} from "./ledger.ts";
+import {
+  type InputScope,
   type ReceiptArtifact,
   type ReceiptCommits,
   type ReceiptStore,
@@ -62,6 +81,7 @@ import {
   readArtifact,
   readReceipt,
   receiptProves,
+  receiptProvesInputHash,
   saveReceipt,
   storeArtifact,
 } from "./receipts.ts";
@@ -87,7 +107,15 @@ import {
   worktreesFolderRunsDirectory,
 } from "./runsDirectory.ts";
 import { sweepRunTempDirectories } from "./sandbox.ts";
-import { changedPaths, resolveCommit } from "./snapshot.ts";
+import {
+  type CommitTreeReader,
+  type GitSource,
+  changedPaths,
+  createCommitTreeReader,
+  openObjectStore,
+  resolveCommit,
+  resolveCommitIn,
+} from "./snapshot.ts";
 import { newReceiptId } from "./receipts.ts";
 import { isReviewOpenToReviewer } from "../ownerQuestionReview.ts";
 
@@ -114,31 +142,9 @@ export class RunnerGateUnanswered extends Data.TaggedError("RunnerGateUnanswered
 const MAX_ARTIFACT_TEXT = 64 * 1024;
 const MAX_CHANGED_PATHS = 500;
 
-/**
- * Compares two repository root paths across separator and (on Windows) drive/case
- * differences, e.g. `"D:/Example"` in `vibe-verification.json` vs `"D:\\Example"`
- * stored on an ad-hoc receipt.
- */
-export function sameVerificationRepositoryRoot(
-  left: string,
-  right: string,
-  windows: boolean = isWindows,
-): boolean {
-  if (left === right) return true;
-  const normalize = (value: string) => {
-    const slashed = windows ? value.replaceAll("\\", "/") : value;
-    const trimmed = slashed.replace(/\/+$/u, "") || "/";
-    return windows ? trimmed.toLowerCase() : trimmed;
-  };
-  if (normalize(left) === normalize(right)) return true;
-  const leftReal = realPathSafe(left);
-  const rightReal = realPathSafe(right);
-  return (
-    leftReal !== undefined &&
-    rightReal !== undefined &&
-    normalize(leftReal) === normalize(rightReal)
-  );
-}
+export { sameVerificationRepositoryRoot };
+
+export type CommitCheckStatus = "valid" | "stale" | "missing";
 
 export interface VerificationCommandView {
   readonly id: string;
@@ -148,7 +154,17 @@ export interface VerificationCommandView {
   readonly commandHash: string;
   /** The criteria a passed receipt of this command proves; empty proves none. */
   readonly criteria: ReadonlyArray<string>;
-  /** The newest receipt for this commit under the current definition. */
+  /** Content-hashed verification status at this commit (`valid`, `stale`, or `missing`). */
+  readonly status?: CommitCheckStatus;
+  readonly inputHash?: string;
+  readonly inputScope?: InputScope;
+  /** Prior passing commit whose intact receipt is carried forward for this commit. */
+  readonly carriedForwardFromCommit?: string;
+  /** Exact input paths that changed since the newest passing ledger entry, when `stale`. */
+  readonly changedInputs?: ReadonlyArray<ChangedInput>;
+  readonly changedInputsTruncated?: boolean;
+  readonly commandChanged?: boolean;
+  /** The newest receipt for this commit under the current definition (or carried-forward match). */
   readonly receipt?: ReceiptSummary;
   /** Changes since the newest commit this command passed at, when that is not this one. */
   readonly changedSincePassed?: {
@@ -169,11 +185,49 @@ export interface ReceiptSummary {
   readonly handIn?: boolean;
   readonly reason?: string;
   readonly provesCommit: boolean;
+  readonly inputHash?: string;
+  readonly inputScope?: InputScope;
+  readonly carriedForwardFromCommit?: string;
   readonly exitCode?: number | null;
   readonly stdoutTail?: string;
   readonly stderrTail?: string;
   readonly startedAt: string;
   readonly finishedAt?: string;
+}
+
+export interface EvaluatedCommitCheck {
+  readonly checkId: string;
+  readonly adHoc: boolean;
+  readonly required: boolean;
+  readonly criteria: ReadonlyArray<string>;
+  readonly status: CommitCheckStatus;
+  readonly inputHash?: string;
+  readonly inputScope?: InputScope;
+  readonly fallbackReason?: string;
+  readonly receiptId?: string;
+  readonly verifiedCommit?: string;
+  readonly carriedForwardFromCommit?: string;
+  readonly verifiedAt?: string;
+  readonly changedInputs?: ReadonlyArray<ChangedInput>;
+  readonly changedInputsTruncated?: boolean;
+  readonly commandChanged?: boolean;
+  readonly unsupported?: string;
+}
+
+export interface CommitChecksReport {
+  readonly enabled: boolean;
+  readonly reason?: string;
+  readonly commit: string;
+  readonly tree?: string;
+  readonly stage: LedgerStage;
+  readonly checks: ReadonlyArray<EvaluatedCommitCheck>;
+}
+
+export interface EvaluateCommitChecksInput {
+  readonly repositoryRoot: string | null | undefined;
+  readonly worktreePath?: string | null | undefined;
+  readonly commit: string | null | undefined;
+  readonly stage?: LedgerStage;
 }
 
 export interface VerificationListing {
@@ -213,6 +267,7 @@ export interface AdHocRunInput {
   /** Criteria IDs the run is meant to prove; its receipt counts for these only. */
   readonly criteria: ReadonlyArray<string>;
   readonly includeRoots?: ReadonlyArray<string>;
+  readonly watchPaths?: ReadonlyArray<string>;
   readonly cwd?: string;
   readonly timeoutSeconds?: number;
   readonly waitSeconds?: number;
@@ -272,6 +327,13 @@ export interface VibeVerificationShape {
   ) => Effect.Effect<{ readonly commit: string; readonly result: HandInTypecheck } | null>;
   /** The owner's check of their runner settings. Callers must be owner chats. */
   readonly check: Effect.Effect<VerificationConfigReport>;
+  /**
+   * Evaluates every configured and recorded ad-hoc check against `commit` using
+   * content-hashed git inputs and the durable verification ledger.
+   */
+  readonly evaluateCommitChecks: (
+    input: EvaluateCommitChecksInput,
+  ) => Effect.Effect<CommitChecksReport, VibeVerificationError>;
   readonly gate: (input: {
     readonly repositoryRoot: string | null | undefined;
     /** The item's checkout; runner state inside it is never trusted. */
@@ -347,6 +409,10 @@ const summary = async (
   receipt: VerificationReceipt,
   project?: VerificationProject,
   includeOutput = false,
+  carryForward?: {
+    readonly carriedForwardFromCommit?: string;
+    readonly provesCommitOverride?: boolean;
+  },
 ): Promise<ReceiptSummary> => ({
   receiptId: receipt.receiptId,
   status: receipt.status,
@@ -356,13 +422,20 @@ const summary = async (
     : (receipt.criteria ?? []),
   ...(receipt.handIn ? { handIn: true } : {}),
   ...(receipt.reason ? { reason: receipt.reason } : {}),
-  provesCommit: project
-    ? await provesOwnCommit(store, receipt, project)
-    : receipt.adHoc === true &&
-      (await receiptProves(store, receipt, {
-        commit: receipt.commit,
-        commandHash: receipt.commandHash,
-      })),
+  provesCommit:
+    carryForward?.provesCommitOverride ??
+    (project
+      ? await provesOwnCommit(store, receipt, project)
+      : receipt.adHoc === true &&
+        (await receiptProves(store, receipt, {
+          commit: receipt.commit,
+          commandHash: receipt.commandHash,
+        }))),
+  ...(receipt.inputHash ? { inputHash: receipt.inputHash } : {}),
+  ...(receipt.inputScope ? { inputScope: receipt.inputScope } : {}),
+  ...(carryForward?.carriedForwardFromCommit
+    ? { carriedForwardFromCommit: carryForward.carriedForwardFromCommit }
+    : {}),
   ...(includeOutput && receipt.process ? { exitCode: receipt.process.exitCode } : {}),
   ...(includeOutput && receipt.stdoutTail ? { stdoutTail: receipt.stdoutTail.slice(-4000) } : {}),
   ...(includeOutput && receipt.stderrTail ? { stderrTail: receipt.stderrTail.slice(-4000) } : {}),
@@ -1143,6 +1216,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
       yield* Effect.promise(async () => {
         await interruptStaleRuns(receipts, now()).catch(() => undefined);
         await pruneReceipts(receipts).catch(() => undefined);
+        await pruneLedger(receipts).catch(() => undefined);
         const directories = new Set(startupSweepDirectories);
         // Runs of repositories on other volumes live beside those
         // repositories; the receipts say which repositories had runs.
@@ -1206,10 +1280,133 @@ export const makeWith = (options: VerificationOptions = {}) =>
       Effect.runForkWith(services)(
         Effect.logWarning("vibe.verification.run_folder_kept", { runFolder }),
       );
+    interface LedgerRecordContext {
+      readonly fingerprint: InputFingerprint;
+      readonly stage: LedgerStage;
+      readonly adHocSpec?: LedgerAdHocSpec;
+    }
+
+    const MAX_HASHED_PROGRAM_BYTES = 2 * 1024 * 1024 * 1024;
+    const MAX_HASHED_GIT_BYTES = 256 * 1024 * 1024;
+
+    /** Caches host binary hashes within a single evaluation/gate call so repeated commands share one read. */
+    const makeProgramHasher = (signal?: AbortSignal) => {
+      const cache = new Map<string, Promise<string | undefined>>();
+      return (program: string | undefined): Promise<string | undefined> => {
+        if (!program) return Promise.resolve(undefined);
+        const existing = cache.get(program);
+        if (existing) return existing;
+        const promise = hashFile(program, MAX_HASHED_PROGRAM_BYTES, signal).catch(() => undefined);
+        cache.set(program, promise);
+        return promise;
+      };
+    };
+
+    /** Opens one verified git `CommitTreeReader` when the repository's object store and commit are readable. */
+    const openCommitReader = async (
+      source: GitSource,
+      commit: string,
+      signal?: AbortSignal,
+    ): Promise<CommitTreeReader | undefined> => {
+      try {
+        const objectStore = await openObjectStore(source, signal);
+        const identity = await resolveCommitIn(objectStore, commit, signal);
+        return createCommitTreeReader(objectStore, identity, signal);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return undefined;
+      }
+    };
+
+    const computeCommandFingerprint = async (
+      reader: CommitTreeReader,
+      project: VerificationProject,
+      command: VerificationCommand,
+      hashProgram: (program: string | undefined) => Promise<string | undefined>,
+      cwdRelative?: string,
+    ): Promise<InputFingerprint> => {
+      const toolSha256 = await hashProgram(command.argv[0]);
+      return computeInputHash({
+        reader,
+        commandHash: commandHash(project, command),
+        ...(toolSha256 ? { toolSha256 } : {}),
+        argv: command.argv,
+        ...(cwdRelative ? { cwdRelative } : {}),
+        ...(command.includeRoots ? { includeRoots: command.includeRoots } : {}),
+        ...(command.watchPaths ? { watchPaths: command.watchPaths } : {}),
+      });
+    };
+
+    const computeAdHocSpecFingerprint = async (
+      reader: CommitTreeReader,
+      entry: VerificationLedgerEntry,
+      hashProgram: (program: string | undefined) => Promise<string | undefined>,
+    ): Promise<InputFingerprint | undefined> => {
+      const spec = entry.adHocSpec;
+      if (!spec) return undefined;
+      const toolSha256 = await hashProgram(spec.argv[0]);
+      return computeInputHash({
+        reader,
+        commandHash: entry.commandHash,
+        ...(toolSha256 ? { toolSha256 } : {}),
+        argv: spec.argv,
+        ...(spec.cwdRelative ? { cwdRelative: spec.cwdRelative } : {}),
+        ...(spec.includeRoots ? { includeRoots: spec.includeRoots } : {}),
+        ...(spec.watchPaths ? { watchPaths: spec.watchPaths } : {}),
+      });
+    };
+
+    const maybeRecordLedger = async (
+      request: AdHocRequest,
+      finished: VerificationReceipt,
+      ledgerContext?: LedgerRecordContext,
+    ): Promise<void> => {
+      if (!ledgerContext || finished.handIn === true) return;
+      if (!finished.inputHash || !finished.inputScope) return;
+      const valid = await receiptProvesInputHash(request.store, finished, {
+        commandHash: finished.commandHash,
+        inputHash: finished.inputHash,
+      }).catch(() => false);
+      if (!valid) return;
+      const toolSha256 = ledgerContext.fingerprint.toolSha256 ?? finished.tool?.sha256;
+      await recordLedgerEntry(request.store, {
+        version: 1,
+        repositoryRoot: finished.repositoryRoot,
+        checkId: finished.commandId,
+        inputHash: finished.inputHash,
+        inputScope: finished.inputScope,
+        commandHash: finished.commandHash,
+        ...(toolSha256 ? { toolSha256 } : {}),
+        receiptId: finished.receiptId,
+        commit: finished.commit,
+        tree: finished.tree ?? ledgerContext.fingerprint.tree,
+        criteria: finished.adHoc
+          ? [...(finished.criteria ?? [])]
+          : [...(request.command.criteria ?? [])],
+        stage: ledgerContext.stage,
+        ...(finished.adHoc ? { adHoc: true } : {}),
+        ...(ledgerContext.adHocSpec ? { adHocSpec: ledgerContext.adHocSpec } : {}),
+        verifiedAt: finished.finishedAt ?? finished.startedAt,
+        ...(ledgerContext.fingerprint.inputManifestTruncated
+          ? { inputManifestTruncated: true }
+          : {}),
+        inputBlobs: [...ledgerContext.fingerprint.inputBlobs],
+      }).catch(() => undefined);
+    };
+
     /** `admit` is asked when the run's turn comes; refused, it leaves an unsupported receipt. */
-    const enqueue = (request: AdHocRequest, admit?: Effect.Effect<RunAdmission>) => {
+    const enqueue = (
+      request: AdHocRequest,
+      admit?: Effect.Effect<RunAdmission>,
+      ledgerContext?: LedgerRecordContext,
+    ) => {
       const start = async () => {
-        await runner({ ...request, signal: controller.signal, onRunFolderKept: warnRunFolderKept });
+        const finished = await runner({
+          ...request,
+          signal: controller.signal,
+          onRunFolderKept: warnRunFolderKept,
+        });
+        await maybeRecordLedger(request, finished, ledgerContext);
       };
       const startAdmitted = async (asked: Effect.Effect<RunAdmission>) => {
         const admission = await Effect.runPromiseWith(services)(
@@ -1248,7 +1445,10 @@ export const makeWith = (options: VerificationOptions = {}) =>
           options.onSettled?.(request.receiptId);
         })
         // Retention is enforced after every settled run, never during one.
-        .then(() => pruneReceipts(request.store))
+        .then(async () => {
+          await pruneReceipts(request.store);
+          await pruneLedger(request.store);
+        })
         .catch(() => undefined);
     };
     yield* Effect.addFinalizer(() =>
@@ -1366,6 +1566,38 @@ export const makeWith = (options: VerificationOptions = {}) =>
       return { repositoryRoot: realRepo, gitPath, store };
     };
 
+    const adHocGitSource = async (
+      adHoc: { readonly repositoryRoot: string; readonly gitPath: string },
+      signal?: AbortSignal,
+    ): Promise<GitSource | undefined> => {
+      const gitSha = await hashFile(adHoc.gitPath, MAX_HASHED_GIT_BYTES, signal).catch(
+        () => undefined,
+      );
+      return gitSha
+        ? { repositoryRoot: adHoc.repositoryRoot, git: { path: adHoc.gitPath, sha256: gitSha } }
+        : undefined;
+    };
+
+    const fallbackDiffFromChangedPaths = async (
+      source: GitSource,
+      priorCommit: string,
+      commit: string,
+    ): Promise<{
+      readonly changedInputs: ReadonlyArray<ChangedInput>;
+      readonly truncated: boolean;
+    }> => {
+      const changed = await changedPaths(source, priorCommit, commit, MAX_CHANGED_PATHS);
+      if (!changed) return { changedInputs: [], truncated: true };
+      return {
+        changedInputs: changed.paths.map((path) => ({
+          path,
+          category: "production" as const,
+          change: "modified" as const,
+        })),
+        truncated: changed.truncated,
+      };
+    };
+
     const list: VibeVerificationShape["list"] = (threadId) =>
       Effect.gen(function* () {
         const { review, item } = yield* scopeFor(threadId);
@@ -1388,8 +1620,50 @@ export const makeWith = (options: VerificationOptions = {}) =>
               r.commit === commit,
           );
           const adHocReceipts: ReceiptSummary[] = [];
+          const seenAdHoc = new Set<string>();
           for (const receipt of allReceipts) {
+            seenAdHoc.add(receipt.receiptId);
             adHocReceipts.push(yield* io(() => summary(adHoc.store, receipt, undefined, true)));
+          }
+          if (commit) {
+            const adHocSource = yield* Effect.promise(() => adHocGitSource(adHoc));
+            const reader = adHocSource
+              ? yield* Effect.promise(() => openCommitReader(adHocSource, commit))
+              : undefined;
+            if (reader) {
+              const hashProgram = makeProgramHasher();
+              const latestEntries = yield* io(() =>
+                listLatestLedgerEntries(adHoc.store, adHoc.repositoryRoot),
+              );
+              for (const entry of latestEntries) {
+                if (!entry.adHoc || !entry.adHocSpec) continue;
+                const fp = yield* Effect.promise(() =>
+                  computeAdHocSpecFingerprint(reader, entry, hashProgram),
+                );
+                if (!fp) continue;
+                const matched = yield* io(() =>
+                  lookupVerifiedLedgerMatch(adHoc.store, {
+                    repositoryRoot: adHoc.repositoryRoot,
+                    checkId: entry.checkId,
+                    commandHash: entry.commandHash,
+                    inputHash: fp.inputHash,
+                  }),
+                );
+                if (matched && !seenAdHoc.has(matched.receipt.receiptId)) {
+                  seenAdHoc.add(matched.receipt.receiptId);
+                  adHocReceipts.push(
+                    yield* io(() =>
+                      summary(adHoc.store, matched.receipt, undefined, true, {
+                        ...(matched.receipt.commit !== commit
+                          ? { carriedForwardFromCommit: matched.receipt.commit }
+                          : {}),
+                        provesCommitOverride: true,
+                      }),
+                    ),
+                  );
+                }
+              }
+            }
           }
           return {
             enabled: true,
@@ -1403,14 +1677,20 @@ export const makeWith = (options: VerificationOptions = {}) =>
 
         const { project } = setup;
         // The tree comes from the verified commit object; runs never read a working tree.
-        const tree = commit
-          ? yield* Effect.promise(() =>
-              resolveCommit(project, commit).then(
-                (identity) => identity.tree,
-                () => undefined,
-              ),
-            )
+        const reader = commit
+          ? yield* Effect.promise(() => openCommitReader(project, commit))
           : undefined;
+        const tree = reader
+          ? reader.identity.tree
+          : commit
+            ? yield* Effect.promise(() =>
+                resolveCommit(project, commit).then(
+                  (identity) => identity.tree,
+                  () => undefined,
+                ),
+              )
+            : undefined;
+        const hashProgram = makeProgramHasher();
         const receipts = (yield* io(() => listReceipts(setup.store))).filter((receipt) =>
           sameVerificationRepositoryRoot(receipt.repositoryRoot, project.repositoryRoot),
         );
@@ -1419,6 +1699,63 @@ export const makeWith = (options: VerificationOptions = {}) =>
           const hash = commandHash(project, command);
           const mine = receipts.filter((r) => r.commandId === command.id && r.commandHash === hash);
           const current = commit ? mine.find((r) => r.commit === commit) : undefined;
+          const currentProves =
+            current !== undefined &&
+            typeof commit === "string" &&
+            commit.length > 0 &&
+            (yield* io(() => receiptProves(setup.store, current, { commit, commandHash: hash })));
+          const fingerprint =
+            reader && !command.unsupported
+              ? yield* Effect.promise(() =>
+                  computeCommandFingerprint(reader, project, command, hashProgram),
+                )
+              : undefined;
+          const carried =
+            !currentProves && fingerprint && commit
+              ? yield* io(() =>
+                  lookupVerifiedLedgerMatch(setup.store, {
+                    repositoryRoot: project.repositoryRoot,
+                    checkId: command.id,
+                    commandHash: hash,
+                    inputHash: fingerprint.inputHash,
+                  }),
+                )
+              : undefined;
+          const priorLedger =
+            !currentProves && !carried && fingerprint && commit
+              ? yield* io(() =>
+                  latestLedgerEntry(setup.store, {
+                    repositoryRoot: project.repositoryRoot,
+                    checkId: command.id,
+                  }),
+                )
+              : undefined;
+          const priorDiffers =
+            priorLedger !== undefined &&
+            fingerprint !== undefined &&
+            priorLedger.inputHash !== fingerprint.inputHash;
+          let staleDiff:
+            | {
+                readonly changedInputs: ReadonlyArray<ChangedInput>;
+                readonly truncated: boolean;
+                readonly commandChanged: boolean;
+              }
+            | undefined;
+          if (priorDiffers && commit) {
+            const rawDiff = diffInputManifests(priorLedger, fingerprint);
+            if (rawDiff.changedInputs.length === 0 && rawDiff.truncated) {
+              const fallbackDiff = yield* Effect.promise(() =>
+                fallbackDiffFromChangedPaths(project, priorLedger.commit, commit),
+              );
+              staleDiff = {
+                changedInputs: fallbackDiff.changedInputs,
+                truncated: fallbackDiff.truncated,
+                commandChanged: rawDiff.commandChanged,
+              };
+            } else {
+              staleDiff = rawDiff;
+            }
+          }
           const lastPassed = yield* io(() =>
             findAsync(
               mine.filter((r) => r.commit !== commit),
@@ -1429,6 +1766,26 @@ export const makeWith = (options: VerificationOptions = {}) =>
             commit && lastPassed
               ? yield* io(() => changedPaths(project, lastPassed.commit, commit, MAX_CHANGED_PATHS))
               : undefined;
+          const status: CommitCheckStatus =
+            currentProves || carried !== undefined
+              ? "valid"
+              : priorDiffers || lastPassed !== undefined
+                ? "stale"
+                : "missing";
+          const carriedFrom =
+            carried && commit && carried.receipt.commit !== commit
+              ? carried.receipt.commit
+              : undefined;
+          const viewReceipt = current
+            ? yield* io(() => summary(setup.store, current, project))
+            : carried
+              ? yield* io(() =>
+                  summary(setup.store, carried.receipt, project, false, {
+                    ...(carriedFrom ? { carriedForwardFromCommit: carriedFrom } : {}),
+                    provesCommitOverride: true,
+                  }),
+                )
+              : undefined;
           commands.push({
             id: command.id,
             required: command.required === true,
@@ -1438,9 +1795,19 @@ export const makeWith = (options: VerificationOptions = {}) =>
               : { kind: "full", roots: [] },
             commandHash: hash,
             criteria: command.criteria ?? [],
-            ...(current
-              ? { receipt: yield* io(() => summary(setup.store, current, project)) }
+            ...(commit ? { status } : {}),
+            ...(fingerprint
+              ? { inputHash: fingerprint.inputHash, inputScope: fingerprint.inputScope }
               : {}),
+            ...(carriedFrom ? { carriedForwardFromCommit: carriedFrom } : {}),
+            ...(staleDiff
+              ? {
+                  changedInputs: staleDiff.changedInputs,
+                  changedInputsTruncated: staleDiff.truncated,
+                  commandChanged: staleDiff.commandChanged,
+                }
+              : {}),
+            ...(viewReceipt ? { receipt: viewReceipt } : {}),
             ...(lastPassed && changes
               ? {
                   changedSincePassed: {
@@ -1453,11 +1820,46 @@ export const makeWith = (options: VerificationOptions = {}) =>
           });
         }
         const adHocReceipts: ReceiptSummary[] = [];
+        const seenAdHoc = new Set<string>();
         if (adHoc && commit) {
           for (const r of receipts.filter(
             (entry) => entry.adHoc === true && entry.commit === commit,
           )) {
+            seenAdHoc.add(r.receiptId);
             adHocReceipts.push(yield* io(() => summary(setup.store, r, undefined, true)));
+          }
+          if (reader) {
+            const latestEntries = yield* io(() =>
+              listLatestLedgerEntries(setup.store, project.repositoryRoot),
+            );
+            for (const entry of latestEntries) {
+              if (!entry.adHoc || !entry.adHocSpec) continue;
+              const fp = yield* Effect.promise(() =>
+                computeAdHocSpecFingerprint(reader, entry, hashProgram),
+              );
+              if (!fp) continue;
+              const matched = yield* io(() =>
+                lookupVerifiedLedgerMatch(setup.store, {
+                  repositoryRoot: project.repositoryRoot,
+                  checkId: entry.checkId,
+                  commandHash: entry.commandHash,
+                  inputHash: fp.inputHash,
+                }),
+              );
+              if (matched && !seenAdHoc.has(matched.receipt.receiptId)) {
+                seenAdHoc.add(matched.receipt.receiptId);
+                adHocReceipts.push(
+                  yield* io(() =>
+                    summary(setup.store, matched.receipt, undefined, true, {
+                      ...(matched.receipt.commit !== commit
+                        ? { carriedForwardFromCommit: matched.receipt.commit }
+                        : {}),
+                      provesCommitOverride: true,
+                    }),
+                  ),
+                );
+              }
+            }
           }
         }
         return {
@@ -1473,7 +1875,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
 
     const get: VibeVerificationShape["get"] = (threadId, receiptId, waitSeconds) =>
       Effect.gen(function* () {
-        const { item } = yield* scopeFor(threadId);
+        const { review, item } = yield* scopeFor(threadId);
         const setup = configured(item.repositoryRoot, item.worktreePath);
         const receiptStore = "project" in setup ? setup.store : !setup.broken ? store : undefined;
         if (!receiptStore) {
@@ -1498,30 +1900,86 @@ export const makeWith = (options: VerificationOptions = {}) =>
           yield* waitForSettled(receiptId, verificationWaitSeconds(waitSeconds));
           receipt = (yield* io(() => readReceipt(receiptStore, receiptId))) ?? found;
         }
-        return yield* io(async () => ({
-          receipt,
-          provesCommit:
+        return yield* io(async () => {
+          const reviewedCommit = review.reviewedCommit;
+          let provesCommit =
             "project" in setup && !receipt.adHoc
               ? await provesOwnCommit(receiptStore, receipt, setup.project)
               : receipt.adHoc === true &&
                 (await receiptProves(receiptStore, receipt, {
                   commit: receipt.commit,
                   commandHash: receipt.commandHash,
-                })),
-          artifacts: await Promise.all(
-            receipt.artifacts.map(async (artifact) => {
-              const data = await readArtifact(
-                receiptStore,
-                receipt,
-                artifact.name,
-                MAX_ARTIFACT_TEXT,
-              );
-              return data
-                ? { name: artifact.name, text: data.toString("utf8") }
-                : { name: artifact.name };
-            }),
-          ),
-        }));
+                }));
+          // When viewing a receipt from an earlier commit during review of a
+          // newer commit, prove it only if its content-hashed inputs match.
+          if (reviewedCommit && receipt.commit !== reviewedCommit) {
+            provesCommit = false;
+            if (receipt.inputHash) {
+              const hashProgram = makeProgramHasher();
+              if ("project" in setup && !receipt.adHoc) {
+                const command = setup.project.commands.find((c) => c.id === receipt.commandId);
+                const reader = command
+                  ? await openCommitReader(setup.project, reviewedCommit)
+                  : undefined;
+                if (command && reader) {
+                  const fp = await computeCommandFingerprint(
+                    reader,
+                    setup.project,
+                    command,
+                    hashProgram,
+                  );
+                  provesCommit = await receiptProvesInputHash(receiptStore, receipt, {
+                    commandHash: commandHash(setup.project, command),
+                    inputHash: fp.inputHash,
+                  });
+                }
+              } else if (receipt.adHoc) {
+                const entry = await lookupLedgerEntry(receiptStore, {
+                  repositoryRoot: receipt.repositoryRoot,
+                  checkId: receipt.commandId,
+                  inputHash: receipt.inputHash,
+                });
+                const adHoc = adHocHostReady(item.repositoryRoot, item.worktreePath);
+                const gitSource =
+                  "project" in setup
+                    ? setup.project
+                    : adHoc
+                      ? await adHocGitSource(adHoc)
+                      : undefined;
+                const reader =
+                  entry?.adHocSpec && gitSource
+                    ? await openCommitReader(gitSource, reviewedCommit)
+                    : undefined;
+                if (entry && reader) {
+                  const fp = await computeAdHocSpecFingerprint(reader, entry, hashProgram);
+                  if (fp) {
+                    provesCommit = await receiptProvesInputHash(receiptStore, receipt, {
+                      commandHash: receipt.commandHash,
+                      inputHash: fp.inputHash,
+                    });
+                  }
+                }
+              }
+            }
+          }
+          return {
+            receipt,
+            provesCommit,
+            artifacts: await Promise.all(
+              receipt.artifacts.map(async (artifact) => {
+                const data = await readArtifact(
+                  receiptStore,
+                  receipt,
+                  artifact.name,
+                  MAX_ARTIFACT_TEXT,
+                );
+                return data
+                  ? { name: artifact.name, text: data.toString("utf8") }
+                  : { name: artifact.name };
+              }),
+            ),
+          };
+        });
       });
 
     const run: VibeVerificationShape["run"] = (threadId, commandId, requestedWait) =>
@@ -1567,8 +2025,38 @@ export const makeWith = (options: VerificationOptions = {}) =>
               receipt: yield* io(() => summary(setup.store, existing, project)),
               reused: true,
             };
+          // Content-hashed carry-forward from the durable ledger when inputs are unchanged.
+          const reader = yield* Effect.promise(() => openCommitReader(project, commit));
+          const fingerprint = reader
+            ? yield* Effect.promise(() =>
+                computeCommandFingerprint(reader, project, command, makeProgramHasher()),
+              )
+            : undefined;
+          if (fingerprint) {
+            const carried = yield* io(() =>
+              lookupVerifiedLedgerMatch(setup.store, {
+                repositoryRoot: project.repositoryRoot,
+                checkId: command.id,
+                commandHash: hash,
+                inputHash: fingerprint.inputHash,
+              }),
+            );
+            if (carried) {
+              const fromCommit =
+                carried.receipt.commit !== commit ? carried.receipt.commit : undefined;
+              return {
+                receipt: yield* io(() =>
+                  summary(setup.store, carried.receipt, project, false, {
+                    ...(fromCommit ? { carriedForwardFromCommit: fromCommit } : {}),
+                    provesCommitOverride: true,
+                  }),
+                ),
+                reused: true,
+              };
+            }
+          }
           const place = yield* placeRunsFor(item.projectId, project.repositoryRoot);
-          const request = {
+          const request: AdHocRequest = {
             store: setup.store,
             runsDirectory: place.runsDirectory,
             reserveBytes: place.reserveBytes,
@@ -1579,6 +2067,9 @@ export const makeWith = (options: VerificationOptions = {}) =>
             commit,
             key,
             receiptId,
+            ...(fingerprint
+              ? { inputHash: fingerprint.inputHash, inputScope: fingerprint.inputScope }
+              : {}),
             now,
             onLowDisk,
           };
@@ -1587,7 +2078,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             try: () => saveReceipt(setup.store, first),
             catch: () => fail("The runner's receipts could not be read or written."),
           });
-          enqueue(request);
+          enqueue(request, undefined, fingerprint ? { fingerprint, stage: "review" } : undefined);
           accepted = true;
           yield* waitForSettled(receiptId, waitSeconds);
           const latest = (yield* io(() => readReceipt(setup.store, receiptId))) ?? first;
@@ -1621,11 +2112,13 @@ export const makeWith = (options: VerificationOptions = {}) =>
         "linkNodeModules" | "nodeModulesFrom" | "handIn" | "cwdRelative" | "extraPath"
       >;
       readonly admit?: Effect.Effect<RunAdmission>;
+      readonly adHocSpec?: LedgerAdHocSpec;
     }): Effect.fn.Return<
       {
         readonly receiptId: string;
         readonly reused: boolean;
         readonly receipt?: VerificationReceipt;
+        readonly carriedForwardFromCommit?: string;
       },
       VibeVerificationError
     > {
@@ -1649,6 +2142,40 @@ export const makeWith = (options: VerificationOptions = {}) =>
           ),
         );
         if (existing) return { receiptId: existing.receiptId, reused: true, receipt: existing };
+        const reader = !input.options.handIn
+          ? yield* Effect.promise(() => openCommitReader(project, commit))
+          : undefined;
+        const fingerprint = reader
+          ? yield* Effect.promise(() =>
+              computeCommandFingerprint(
+                reader,
+                project,
+                command,
+                makeProgramHasher(),
+                input.options.cwdRelative,
+              ),
+            )
+          : undefined;
+        if (fingerprint) {
+          const carried = yield* io(() =>
+            lookupVerifiedLedgerMatch(input.store, {
+              repositoryRoot: project.repositoryRoot,
+              checkId: command.id,
+              commandHash: hash,
+              inputHash: fingerprint.inputHash,
+            }),
+          );
+          if (carried) {
+            return {
+              receiptId: carried.receipt.receiptId,
+              reused: true,
+              receipt: carried.receipt,
+              ...(carried.receipt.commit !== commit
+                ? { carriedForwardFromCommit: carried.receipt.commit }
+                : {}),
+            };
+          }
+        }
         const place = yield* placeRunsFor(item.projectId, project.repositoryRoot);
         const request: AdHocRequest = {
           store: input.store,
@@ -1662,6 +2189,9 @@ export const makeWith = (options: VerificationOptions = {}) =>
           commit,
           key,
           receiptId,
+          ...(fingerprint
+            ? { inputHash: fingerprint.inputHash, inputScope: fingerprint.inputScope }
+            : {}),
           now,
           adHoc: true,
           executionMode: "host-worktree",
@@ -1673,7 +2203,17 @@ export const makeWith = (options: VerificationOptions = {}) =>
           try: () => saveReceipt(input.store, startingReceipt(request)),
           catch: () => fail("The runner's receipts could not be read or written."),
         });
-        enqueue(request, input.admit);
+        enqueue(
+          request,
+          input.admit,
+          fingerprint
+            ? {
+                fingerprint,
+                stage: "adhoc",
+                ...(input.adHocSpec ? { adHocSpec: input.adHocSpec } : {}),
+              }
+            : undefined,
+        );
         accepted = true;
         return { receiptId, reused: false };
       }).pipe(
@@ -1719,6 +2259,19 @@ export const makeWith = (options: VerificationOptions = {}) =>
               return yield* fail(`Invalid includeRoots entry '${rootPath}': ${rootProblem}.`);
           }
         }
+        if (input.watchPaths !== undefined) {
+          if (input.watchPaths.length === 0 || input.watchPaths.length > 64) {
+            return yield* fail("watchPaths must contain between 1 and 64 repository paths.");
+          }
+          if (new Set(input.watchPaths).size !== input.watchPaths.length) {
+            return yield* fail("watchPaths must contain unique repository paths.");
+          }
+          for (const watchPath of input.watchPaths) {
+            const watchProblem = repoPathProblem(watchPath);
+            if (watchProblem)
+              return yield* fail(`Invalid watchPaths entry '${watchPath}': ${watchProblem}.`);
+          }
+        }
         const resolved = resolveAdHocInvocation({
           rawArgv: input.argv,
           repositoryRoot: host.repositoryRoot,
@@ -1736,12 +2289,13 @@ export const makeWith = (options: VerificationOptions = {}) =>
           VERIFICATION_DEFAULT_WAIT_SECONDS,
         );
         // @effect-diagnostics-next-line preferSchemaOverJson:off
-        const commandId = `adhoc-${sha256Hex(JSON.stringify([resolved.argv, input.cwd ?? "", input.includeRoots ?? [], criteria])).slice(0, 16)}`;
+        const commandId = `adhoc-${sha256Hex(JSON.stringify([resolved.argv, input.cwd ?? "", input.includeRoots ?? [], criteria, ...(input.watchPaths ? [input.watchPaths] : [])])).slice(0, 16)}`;
         const command: VerificationCommand = {
           id: commandId,
           argv: [...resolved.argv],
           criteria,
           ...(input.includeRoots ? { includeRoots: [...input.includeRoots] } : {}),
+          ...(input.watchPaths ? { watchPaths: [...input.watchPaths] } : {}),
           timeoutSeconds,
           resultFiles: [],
           captureStdout: true,
@@ -1761,6 +2315,12 @@ export const makeWith = (options: VerificationOptions = {}) =>
           command,
           commit,
           reusable: receiptProves,
+          adHocSpec: {
+            argv: [...command.argv],
+            ...(input.cwd ? { cwdRelative: input.cwd } : {}),
+            ...(input.includeRoots ? { includeRoots: [...input.includeRoots] } : {}),
+            ...(input.watchPaths ? { watchPaths: [...input.watchPaths] } : {}),
+          },
           options: {
             linkNodeModules: resolved.linkNodeModules,
             ...(input.cwd ? { cwdRelative: input.cwd } : {}),
@@ -1777,7 +2337,20 @@ export const makeWith = (options: VerificationOptions = {}) =>
               : "The verification receipt could not be read.",
           );
         return {
-          receipt: yield* io(() => summary(host.store, latest, undefined, true)),
+          receipt: yield* io(() =>
+            summary(
+              host.store,
+              latest,
+              undefined,
+              true,
+              launched.carriedForwardFromCommit
+                ? {
+                    carriedForwardFromCommit: launched.carriedForwardFromCommit,
+                    provesCommitOverride: true,
+                  }
+                : undefined,
+            ),
+          ),
           reused: launched.reused,
         };
       });
@@ -1933,6 +2506,298 @@ export const makeWith = (options: VerificationOptions = {}) =>
         return yield* io(() => summary(receipts, cited, undefined, true));
       });
 
+    const evaluateCommitChecks: VibeVerificationShape["evaluateCommitChecks"] = Effect.fn(
+      "VibeVerification.evaluateCommitChecks",
+    )(function* (input: EvaluateCommitChecksInput) {
+      const stage: LedgerStage = input.stage ?? "review";
+      const commit = input.commit ?? "";
+      if (!commit) {
+        return {
+          enabled: false,
+          reason: "No exact commit to evaluate.",
+          commit: "",
+          stage,
+          checks: [],
+        } satisfies CommitChecksReport;
+      }
+      const setup = configured(input.repositoryRoot, input.worktreePath);
+      if (!("project" in setup) && setup.broken) {
+        return {
+          enabled: false,
+          reason: setup.reason,
+          commit,
+          stage,
+          checks: [],
+        } satisfies CommitChecksReport;
+      }
+      const adHoc = adHocHostReady(input.repositoryRoot, input.worktreePath);
+      if (!("project" in setup) && !adHoc) {
+        return {
+          enabled: false,
+          reason: setup.reason,
+          commit,
+          stage,
+          checks: [],
+        } satisfies CommitChecksReport;
+      }
+
+      const receiptStore = "project" in setup ? setup.store : adHoc!.store;
+      const repoRoot = "project" in setup ? setup.project.repositoryRoot : adHoc!.repositoryRoot;
+      const gitSource =
+        "project" in setup ? setup.project : yield* Effect.promise(() => adHocGitSource(adHoc!));
+      const reader = gitSource
+        ? yield* Effect.promise(() => openCommitReader(gitSource, commit))
+        : undefined;
+      const hashProgram = makeProgramHasher();
+      const checks: EvaluatedCommitCheck[] = [];
+      const exactReceipts = (yield* io(() =>
+        listReceipts(receiptStore, { commit, known: receiptCommits }),
+      )).filter((receipt) => sameVerificationRepositoryRoot(receipt.repositoryRoot, repoRoot));
+
+      if ("project" in setup) {
+        const { project } = setup;
+        for (const command of project.commands) {
+          const hash = commandHash(project, command);
+          if (command.unsupported) {
+            checks.push({
+              checkId: command.id,
+              adHoc: false,
+              required: command.required === true,
+              criteria: command.criteria ?? [],
+              status: "missing",
+              unsupported: command.unsupported,
+            });
+            continue;
+          }
+          const fingerprint = reader
+            ? yield* Effect.promise(() =>
+                computeCommandFingerprint(reader, project, command, hashProgram),
+              )
+            : undefined;
+          const exactPassed = yield* io(() =>
+            findAsync(
+              exactReceipts.filter((r) => !r.adHoc && r.commandId === command.id),
+              (r) => receiptProves(receiptStore, r, { commit, commandHash: hash }),
+            ),
+          );
+          const carried =
+            !exactPassed && fingerprint
+              ? yield* io(() =>
+                  lookupVerifiedLedgerMatch(receiptStore, {
+                    repositoryRoot: repoRoot,
+                    checkId: command.id,
+                    commandHash: hash,
+                    inputHash: fingerprint.inputHash,
+                  }),
+                )
+              : undefined;
+          const matchedReceipt = exactPassed ?? carried?.receipt;
+          if (matchedReceipt) {
+            const fromCommit = matchedReceipt.commit !== commit ? matchedReceipt.commit : undefined;
+            checks.push({
+              checkId: command.id,
+              adHoc: false,
+              required: command.required === true,
+              criteria: command.criteria ?? [],
+              status: "valid",
+              ...(fingerprint
+                ? {
+                    inputHash: fingerprint.inputHash,
+                    inputScope: fingerprint.inputScope,
+                    ...(fingerprint.fallbackReason
+                      ? { fallbackReason: fingerprint.fallbackReason }
+                      : {}),
+                  }
+                : {}),
+              receiptId: matchedReceipt.receiptId,
+              verifiedCommit: matchedReceipt.commit,
+              ...(fromCommit ? { carriedForwardFromCommit: fromCommit } : {}),
+              verifiedAt: matchedReceipt.finishedAt ?? matchedReceipt.startedAt,
+            });
+            continue;
+          }
+          const prior = yield* io(() =>
+            latestLedgerEntry(receiptStore, {
+              repositoryRoot: repoRoot,
+              checkId: command.id,
+            }),
+          );
+          if (prior && fingerprint && prior.inputHash !== fingerprint.inputHash) {
+            const rawDiff = diffInputManifests(prior, fingerprint);
+            const resolvedDiff =
+              rawDiff.changedInputs.length === 0 && rawDiff.truncated && gitSource
+                ? {
+                    ...(yield* Effect.promise(() =>
+                      fallbackDiffFromChangedPaths(gitSource, prior.commit, commit),
+                    )),
+                    commandChanged: rawDiff.commandChanged,
+                  }
+                : rawDiff;
+            checks.push({
+              checkId: command.id,
+              adHoc: false,
+              required: command.required === true,
+              criteria: command.criteria ?? [],
+              status: "stale",
+              inputHash: fingerprint.inputHash,
+              inputScope: fingerprint.inputScope,
+              ...(fingerprint.fallbackReason ? { fallbackReason: fingerprint.fallbackReason } : {}),
+              receiptId: prior.receiptId,
+              verifiedCommit: prior.commit,
+              verifiedAt: prior.verifiedAt,
+              changedInputs: resolvedDiff.changedInputs,
+              changedInputsTruncated: resolvedDiff.truncated,
+              commandChanged: resolvedDiff.commandChanged,
+            });
+            continue;
+          }
+          checks.push({
+            checkId: command.id,
+            adHoc: false,
+            required: command.required === true,
+            criteria: command.criteria ?? [],
+            status: "missing",
+            ...(fingerprint
+              ? {
+                  inputHash: fingerprint.inputHash,
+                  inputScope: fingerprint.inputScope,
+                  ...(fingerprint.fallbackReason
+                    ? { fallbackReason: fingerprint.fallbackReason }
+                    : {}),
+                }
+              : {}),
+          });
+        }
+      }
+
+      // Include recorded ad-hoc checks from the ledger (with diff attribution when stale).
+      const latestEntries = yield* io(() => listLatestLedgerEntries(receiptStore, repoRoot));
+      const seenAdHocCheckIds = new Set<string>();
+      for (const entry of latestEntries) {
+        if (!entry.adHoc || !entry.adHocSpec) continue;
+        seenAdHocCheckIds.add(entry.checkId);
+        const fingerprint = reader
+          ? yield* Effect.promise(() => computeAdHocSpecFingerprint(reader, entry, hashProgram))
+          : undefined;
+        const exactPassed = yield* io(() =>
+          findAsync(
+            exactReceipts.filter(
+              (r) =>
+                r.adHoc === true &&
+                r.commandId === entry.checkId &&
+                r.commandHash === entry.commandHash,
+            ),
+            (r) => receiptProves(receiptStore, r, { commit, commandHash: r.commandHash }),
+          ),
+        );
+        const carried =
+          !exactPassed && fingerprint
+            ? yield* io(() =>
+                lookupVerifiedLedgerMatch(receiptStore, {
+                  repositoryRoot: repoRoot,
+                  checkId: entry.checkId,
+                  commandHash: entry.commandHash,
+                  inputHash: fingerprint.inputHash,
+                }),
+              )
+            : undefined;
+        const matchedReceipt = exactPassed ?? carried?.receipt;
+        if (matchedReceipt) {
+          const fromCommit = matchedReceipt.commit !== commit ? matchedReceipt.commit : undefined;
+          checks.push({
+            checkId: entry.checkId,
+            adHoc: true,
+            required: false,
+            criteria: matchedReceipt.criteria ?? entry.criteria,
+            status: "valid",
+            ...(fingerprint
+              ? {
+                  inputHash: fingerprint.inputHash,
+                  inputScope: fingerprint.inputScope,
+                  ...(fingerprint.fallbackReason
+                    ? { fallbackReason: fingerprint.fallbackReason }
+                    : {}),
+                }
+              : {}),
+            receiptId: matchedReceipt.receiptId,
+            verifiedCommit: matchedReceipt.commit,
+            ...(fromCommit ? { carriedForwardFromCommit: fromCommit } : {}),
+            verifiedAt: matchedReceipt.finishedAt ?? matchedReceipt.startedAt,
+          });
+        } else if (fingerprint && entry.inputHash !== fingerprint.inputHash) {
+          const rawDiff = diffInputManifests(entry, fingerprint);
+          const resolvedDiff =
+            rawDiff.changedInputs.length === 0 && rawDiff.truncated && gitSource
+              ? {
+                  ...(yield* Effect.promise(() =>
+                    fallbackDiffFromChangedPaths(gitSource, entry.commit, commit),
+                  )),
+                  commandChanged: rawDiff.commandChanged,
+                }
+              : rawDiff;
+          checks.push({
+            checkId: entry.checkId,
+            adHoc: true,
+            required: false,
+            criteria: entry.criteria,
+            status: "stale",
+            inputHash: fingerprint.inputHash,
+            inputScope: fingerprint.inputScope,
+            ...(fingerprint.fallbackReason ? { fallbackReason: fingerprint.fallbackReason } : {}),
+            receiptId: entry.receiptId,
+            verifiedCommit: entry.commit,
+            verifiedAt: entry.verifiedAt,
+            changedInputs: resolvedDiff.changedInputs,
+            changedInputsTruncated: resolvedDiff.truncated,
+            commandChanged: resolvedDiff.commandChanged,
+          });
+        } else if (fingerprint) {
+          checks.push({
+            checkId: entry.checkId,
+            adHoc: true,
+            required: false,
+            criteria: entry.criteria,
+            status: "missing",
+            inputHash: fingerprint.inputHash,
+            inputScope: fingerprint.inputScope,
+            ...(fingerprint.fallbackReason ? { fallbackReason: fingerprint.fallbackReason } : {}),
+          });
+        }
+      }
+
+      // Include any exact-commit passing ad-hoc receipts not yet represented in the ledger.
+      for (const receipt of exactReceipts) {
+        if (!receipt.adHoc || receipt.handIn || seenAdHocCheckIds.has(receipt.commandId)) continue;
+        if (
+          yield* io(() =>
+            receiptProves(receiptStore, receipt, { commit, commandHash: receipt.commandHash }),
+          )
+        ) {
+          seenAdHocCheckIds.add(receipt.commandId);
+          checks.push({
+            checkId: receipt.commandId,
+            adHoc: true,
+            required: false,
+            criteria: receipt.criteria ?? [],
+            status: "valid",
+            ...(receipt.inputHash ? { inputHash: receipt.inputHash } : {}),
+            ...(receipt.inputScope ? { inputScope: receipt.inputScope } : {}),
+            receiptId: receipt.receiptId,
+            verifiedCommit: receipt.commit,
+            verifiedAt: receipt.finishedAt ?? receipt.startedAt,
+          });
+        }
+      }
+
+      return {
+        enabled: true,
+        commit,
+        ...(reader ? { tree: reader.identity.tree } : {}),
+        stage,
+        checks,
+      } satisfies CommitChecksReport;
+    });
+
     const gate: VibeVerificationShape["gate"] = (input) =>
       Effect.promise((signal) =>
         evaluateGate(input, signal).catch(() => ({
@@ -1978,6 +2843,37 @@ export const makeWith = (options: VerificationOptions = {}) =>
               proven.set(receipt.receiptId, adHocProof(receipt));
             }
           }
+          // Carry forward intact passing ad-hoc ledger receipts whose content-hashed inputs match.
+          const adHocSource = await adHocGitSource(adHoc, signal);
+          const reader = adHocSource
+            ? await openCommitReader(adHocSource, commit, signal)
+            : undefined;
+          if (reader) {
+            const hashProgram = makeProgramHasher(signal);
+            const latestEntries = await listLatestLedgerEntries(
+              adHoc.store,
+              adHoc.repositoryRoot,
+              signal,
+            );
+            for (const entry of latestEntries) {
+              if (!entry.adHoc || !entry.adHocSpec) continue;
+              const fp = await computeAdHocSpecFingerprint(reader, entry, hashProgram);
+              if (!fp) continue;
+              const carried = await lookupVerifiedLedgerMatch(
+                adHoc.store,
+                {
+                  repositoryRoot: adHoc.repositoryRoot,
+                  checkId: entry.checkId,
+                  commandHash: entry.commandHash,
+                  inputHash: fp.inputHash,
+                },
+                signal,
+              );
+              if (carried && !proven.has(carried.receipt.receiptId)) {
+                proven.set(carried.receipt.receiptId, adHocProof(carried.receipt));
+              }
+            }
+          }
         }
         return {
           provenReceipts: proven,
@@ -2003,6 +2899,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
       ).filter((receipt) =>
         sameVerificationRepositoryRoot(receipt.repositoryRoot, project.repositoryRoot),
       );
+      const reader = await openCommitReader(project, commit, signal);
+      const hashProgram = makeProgramHasher(signal);
       for (const command of project.commands) {
         const hash = commandHash(project, command);
         const passed: VerificationReceipt[] = [];
@@ -2013,6 +2911,23 @@ export const makeWith = (options: VerificationOptions = {}) =>
             (await receiptProves(setup.store, receipt, { commit, commandHash: hash }, signal))
           )
             passed.push(receipt);
+        // Also carry forward an intact passing ledger receipt whose `(checkId, inputHash)` matches.
+        if (reader && !command.unsupported) {
+          const fp = await computeCommandFingerprint(reader, project, command, hashProgram);
+          const carried = await lookupVerifiedLedgerMatch(
+            setup.store,
+            {
+              repositoryRoot: project.repositoryRoot,
+              checkId: command.id,
+              commandHash: hash,
+              inputHash: fp.inputHash,
+            },
+            signal,
+          );
+          if (carried && !passed.some((r) => r.receiptId === carried.receipt.receiptId)) {
+            passed.push(carried.receipt);
+          }
+        }
         for (const receipt of passed)
           proven.set(receipt.receiptId, {
             commandId: command.id,
@@ -2032,7 +2947,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           );
         }
       }
-      // Also include any Solla-proven ad-hoc receipts recorded for this exact commit.
+      // Also include any Solla-proven ad-hoc receipts recorded for this exact commit or carried forward.
       for (const receipt of receipts) {
         if (
           receipt.adHoc === true &&
@@ -2044,6 +2959,31 @@ export const makeWith = (options: VerificationOptions = {}) =>
           ))
         ) {
           proven.set(receipt.receiptId, adHocProof(receipt));
+        }
+      }
+      if (reader) {
+        const latestEntries = await listLatestLedgerEntries(
+          setup.store,
+          project.repositoryRoot,
+          signal,
+        );
+        for (const entry of latestEntries) {
+          if (!entry.adHoc || !entry.adHocSpec) continue;
+          const fp = await computeAdHocSpecFingerprint(reader, entry, hashProgram);
+          if (!fp) continue;
+          const carried = await lookupVerifiedLedgerMatch(
+            setup.store,
+            {
+              repositoryRoot: project.repositoryRoot,
+              checkId: entry.checkId,
+              commandHash: entry.commandHash,
+              inputHash: fp.inputHash,
+            },
+            signal,
+          );
+          if (carried && !proven.has(carried.receipt.receiptId)) {
+            proven.set(carried.receipt.receiptId, adHocProof(carried.receipt));
+          }
         }
       }
       return {
@@ -2088,6 +3028,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
       typecheckHandIn: handIn.typecheckHandIn,
       latestTypecheck: (itemId) => Effect.sync(() => handIn.latestTypecheck(itemId)),
       check,
+      evaluateCommitChecks,
       gate,
     });
   });

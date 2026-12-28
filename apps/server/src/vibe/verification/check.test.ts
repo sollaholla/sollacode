@@ -153,6 +153,54 @@ describe("owner configuration decoding", () => {
     NodeAssert.ok(!loaded.reason.includes("do-not-print-me"), loaded.reason);
     NodeAssert.match(loaded.reason, /^projects\[0\]\[…\]: unknown setting/u);
   });
+
+  it("validates optional watchPaths without changing commandHash when omitted", () => {
+    writeConfig({ version: 1, projects: [project()] });
+    const withoutWatch = loadVerificationConfig(stateDir);
+    NodeAssert.equal(withoutWatch.status, "ok");
+    if (withoutWatch.status !== "ok") return;
+    const baseProj = withoutWatch.config.projects[0]!;
+    const baseHash = commandHash(baseProj, baseProj.commands[0]!);
+
+    writeConfig({
+      version: 1,
+      projects: [
+        {
+          ...project(),
+          commands: [{ ...command, watchPaths: ["src/main.py", "fixtures/data.json"] }],
+        },
+      ],
+    });
+    const withWatch = loadVerificationConfig(stateDir);
+    NodeAssert.equal(withWatch.status, "ok");
+    if (withWatch.status !== "ok") return;
+    const watchedProj = withWatch.config.projects[0]!;
+    NodeAssert.deepEqual(watchedProj.commands[0]!.watchPaths, [
+      "src/main.py",
+      "fixtures/data.json",
+    ]);
+    NodeAssert.notEqual(commandHash(watchedProj, watchedProj.commands[0]!), baseHash);
+
+    // Rejects empty, duplicate, unsafe, and oversized watchPaths without echoing values.
+    for (const badWatch of [
+      [],
+      ["src/a.py", "src/a.py"],
+      ["../secret"],
+      [".git/config"],
+      Array.from({ length: 65 }, (_, i) => `dir/file-${i}.txt`),
+    ]) {
+      writeConfig({
+        version: 1,
+        projects: [{ ...project(), commands: [{ ...command, watchPaths: badWatch }] }],
+      });
+      const invalid = loadVerificationConfig(stateDir);
+      NodeAssert.equal(invalid.status, "invalid", JSON.stringify(badWatch));
+      if (invalid.status === "invalid") {
+        NodeAssert.match(invalid.reason, /projects\[0\]\.commands\[0\]\.watchPaths/u);
+        NodeAssert.ok(!invalid.reason.includes("secret"));
+      }
+    }
+  });
 });
 
 /** A stand-in Codex that only answers `--version`; no provider is ever started. */
@@ -448,5 +496,36 @@ describe.skipIf(isWindows)("owner settings check", () => {
     const unresolved = (await run()).projects[0]!.checks;
     for (const name of ["codex hash", "codex version", "git hash", "git version"])
       NodeAssert.equal(find(unresolved, name).status, "skipped", name);
+  });
+
+  it("checks command watchPaths against HEAD alongside includeRoots", async () => {
+    const head = commitRepository();
+    writeConfig({
+      version: 1,
+      projects: [
+        {
+          ...project(),
+          codex: fakeCodex(),
+          git: gitPin,
+          commands: [
+            {
+              ...command,
+              argv: [program(), "-m", "unittest"],
+              watchPaths: ["src/main.py", "missing/fixture.json"],
+            },
+          ],
+        },
+      ],
+    });
+    const report = await run("macos");
+    NodeAssert.equal(report.file, "ok");
+    const checks = report.projects[0]!.checks;
+    const present = find(checks, "command unit-tests watch path src/main.py");
+    NodeAssert.equal(present.status, "ok");
+    NodeAssert.match(present.detail, new RegExp(head.slice(0, 12), "u"));
+    const absent = find(checks, "command unit-tests watch path missing/fixture.json");
+    NodeAssert.equal(absent.status, "problem");
+    NodeAssert.match(absent.detail, /^Not in the repository's HEAD/u);
+    NodeAssert.equal(report.problems, 1);
   });
 });

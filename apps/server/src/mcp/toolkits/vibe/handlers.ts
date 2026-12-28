@@ -320,6 +320,7 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
               argv: input.argv,
               criteria: input.criteria,
               ...(input.includeRoots ? { includeRoots: input.includeRoots } : {}),
+              ...(input.watchPaths ? { watchPaths: input.watchPaths } : {}),
               ...(input.cwd ? { cwd: input.cwd } : {}),
               ...(input.timeoutSeconds !== undefined
                 ? { timeoutSeconds: input.timeoutSeconds }

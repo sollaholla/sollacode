@@ -27,6 +27,7 @@ import {
   systemRoot,
 } from "./files.ts";
 import {
+  type InputScope,
   type ReceiptArtifact,
   type ReceiptStore,
   type VerificationReceipt,
@@ -146,6 +147,8 @@ export interface RunRequest {
   readonly commit: string;
   readonly key: string;
   readonly receiptId?: string;
+  readonly inputHash?: string;
+  readonly inputScope?: InputScope;
   readonly now: () => string;
   readonly signal?: AbortSignal;
   readonly adHoc?: boolean;
@@ -486,6 +489,8 @@ export function startingReceipt(request: RunRequest): VerificationReceipt {
     commit: request.commit,
     commandId: request.command.id,
     commandHash: commandHash(request.project, request.command),
+    ...(request.inputHash ? { inputHash: request.inputHash } : {}),
+    ...(request.inputScope ? { inputScope: request.inputScope } : {}),
     required: request.command.required === true,
     adapter: {
       codexPath: request.project.codex.path,
