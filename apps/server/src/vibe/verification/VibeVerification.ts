@@ -39,8 +39,10 @@ import { storagePolicy, worktreeReserveBytes } from "../vibeStoragePolicy.ts";
 import {
   CommandCriteria,
   type VerificationCommand,
+  type VerificationCommandCostTier,
   type VerificationCommandScope,
   type VerificationProject,
+  commandCostTier,
   commandHash,
   commandScope,
   loadVerificationConfig,
@@ -117,8 +119,12 @@ import {
 import { sweepRunTempDirectories } from "./sandbox.ts";
 import {
   type CommitTreeReader,
+  type FileHunkHeaders,
   type GitSource,
+  type ObjectStore,
+  changedHunkHeaders,
   changedPaths,
+  changedPathsIn,
   createCommitTreeReader,
   headCommit,
   openObjectStore,
@@ -158,6 +164,8 @@ export type CommitCheckStatus = "valid" | "stale" | "missing";
 export interface VerificationCommandView {
   readonly id: string;
   readonly scope: VerificationCommandScope;
+  readonly costTier?: VerificationCommandCostTier;
+  readonly entrypointRoots?: ReadonlyArray<string>;
   readonly required: boolean;
   readonly unsupported?: string;
   readonly snapshot: { readonly kind: "full" | "partial"; readonly roots: ReadonlyArray<string> };
@@ -208,6 +216,8 @@ export interface ReceiptSummary {
 export interface EvaluatedCommitCheck {
   readonly checkId: string;
   readonly scope: VerificationCommandScope;
+  readonly costTier?: VerificationCommandCostTier;
+  readonly entrypointRoots?: ReadonlyArray<string>;
   readonly adHoc: boolean;
   readonly required: boolean;
   readonly criteria: ReadonlyArray<string>;
@@ -1313,20 +1323,88 @@ export const makeWith = (options: VerificationOptions = {}) =>
       };
     };
 
+    /** Opens one verified git `ObjectStore` and `CommitTreeReader` when the repository's object store and commit are readable. */
+    const openCommitStoreAndReader = async (
+      source: GitSource,
+      commit: string,
+      signal?: AbortSignal,
+    ): Promise<{ readonly store: ObjectStore; readonly reader: CommitTreeReader } | undefined> => {
+      try {
+        const objectStore = await openObjectStore(source, signal);
+        const identity = await resolveCommitIn(objectStore, commit, signal);
+        return {
+          store: objectStore,
+          reader: createCommitTreeReader(objectStore, identity, signal),
+        };
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return undefined;
+      }
+    };
+
     /** Opens one verified git `CommitTreeReader` when the repository's object store and commit are readable. */
     const openCommitReader = async (
       source: GitSource,
       commit: string,
       signal?: AbortSignal,
-    ): Promise<CommitTreeReader | undefined> => {
-      try {
-        const objectStore = await openObjectStore(source, signal);
-        const identity = await resolveCommitIn(objectStore, commit, signal);
-        return createCommitTreeReader(objectStore, identity, signal);
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        return undefined;
-      }
+    ): Promise<CommitTreeReader | undefined> =>
+      (await openCommitStoreAndReader(source, commit, signal))?.reader;
+
+    const MAX_HUNK_FILES_PER_CHECK = 8;
+
+    /**
+     * Enriches modified `ChangedInput` entries with bounded, sanitized diff hunk
+     * headers computed strictly from the verified `ObjectStore`, caching per
+     * `(priorCommit, path)` within one evaluation pass.
+     */
+    const makeHunkEnricher = (store: ObjectStore | undefined, targetCommit: string) => {
+      const byPriorCommit = new Map<string, Map<string, FileHunkHeaders | null>>();
+      return async (
+        priorCommit: string,
+        changedInputs: ReadonlyArray<ChangedInput>,
+        signal?: AbortSignal,
+      ): Promise<ReadonlyArray<ChangedInput>> => {
+        if (!store || !priorCommit || priorCommit === targetCommit || signal?.aborted) {
+          return changedInputs;
+        }
+        const modifiedPaths = changedInputs
+          .filter(
+            (entry) =>
+              entry.change === "modified" && entry.path !== "<command>" && entry.path !== "<tool>",
+          )
+          .slice(0, MAX_HUNK_FILES_PER_CHECK)
+          .map((entry) => entry.path);
+        if (modifiedPaths.length === 0) return changedInputs;
+        let cached = byPriorCommit.get(priorCommit);
+        if (!cached) {
+          cached = new Map<string, FileHunkHeaders | null>();
+          byPriorCommit.set(priorCommit, cached);
+        }
+        const missing = modifiedPaths.filter((path) => !cached.has(path));
+        if (missing.length > 0) {
+          const extracted = await changedHunkHeaders(store, priorCommit, targetCommit, missing, {
+            maxFiles: MAX_HUNK_FILES_PER_CHECK,
+            ...(signal ? { signal } : {}),
+          });
+          if (signal?.aborted) return changedInputs;
+          for (const path of missing) {
+            cached.set(path, extracted.get(path) ?? null);
+          }
+        }
+        let enrichedAny = false;
+        const next = changedInputs.map((entry) => {
+          if (entry.change !== "modified") return entry;
+          const info = cached.get(entry.path);
+          if (!info || info.headers.length === 0) return entry;
+          enrichedAny = true;
+          return {
+            ...entry,
+            hunkHeaders: info.headers,
+            ...(info.truncated ? { hunkHeadersTruncated: true } : {}),
+          };
+        });
+        return enrichedAny ? next : changedInputs;
+      };
     };
 
     const computeCommandFingerprint = async (
@@ -1735,11 +1813,15 @@ export const makeWith = (options: VerificationOptions = {}) =>
       source: GitSource,
       priorCommit: string,
       commit: string,
+      store?: ObjectStore,
+      signal?: AbortSignal,
     ): Promise<{
       readonly changedInputs: ReadonlyArray<ChangedInput>;
       readonly truncated: boolean;
     }> => {
-      const changed = await changedPaths(source, priorCommit, commit, MAX_CHANGED_PATHS);
+      const changed = store
+        ? await changedPathsIn(store, priorCommit, commit, MAX_CHANGED_PATHS, signal)
+        : await changedPaths(source, priorCommit, commit, MAX_CHANGED_PATHS);
       if (!changed) return { changedInputs: [], truncated: true };
       return {
         changedInputs: changed.paths.map((path) => ({
@@ -1838,9 +1920,12 @@ export const makeWith = (options: VerificationOptions = {}) =>
 
         const { project } = setup;
         // The tree comes from the verified commit object; runs never read a working tree.
-        const reader = commit
-          ? yield* Effect.promise(() => openCommitReader(project, commit))
+        const opened = commit
+          ? yield* Effect.promise(() => openCommitStoreAndReader(project, commit))
           : undefined;
+        const reader = opened?.reader;
+        const objectStore = opened?.store;
+        const enrichHunks = makeHunkEnricher(objectStore, commit ?? "");
         const tree = reader
           ? reader.identity.tree
           : commit
@@ -1910,7 +1995,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             );
             if (nonCommandChanges.length === 0 && rawDiff.truncated) {
               const fallbackDiff = yield* Effect.promise(() =>
-                fallbackDiffFromChangedPaths(project, priorLedger.commit, commit),
+                fallbackDiffFromChangedPaths(project, priorLedger.commit, commit, objectStore),
               );
               staleDiff = {
                 changedInputs: [
@@ -1925,6 +2010,10 @@ export const makeWith = (options: VerificationOptions = {}) =>
             } else {
               staleDiff = rawDiff;
             }
+            const enrichedChangedInputs = yield* Effect.promise(() =>
+              enrichHunks(priorLedger.commit, staleDiff!.changedInputs),
+            );
+            staleDiff = { ...staleDiff, changedInputs: enrichedChangedInputs };
           }
           const lastPassed = yield* io(() =>
             findAsync(
@@ -1934,7 +2023,11 @@ export const makeWith = (options: VerificationOptions = {}) =>
           );
           const changes =
             commit && lastPassed
-              ? yield* io(() => changedPaths(project, lastPassed.commit, commit, MAX_CHANGED_PATHS))
+              ? yield* io(() =>
+                  objectStore
+                    ? changedPathsIn(objectStore, lastPassed.commit, commit, MAX_CHANGED_PATHS)
+                    : changedPaths(project, lastPassed.commit, commit, MAX_CHANGED_PATHS),
+                )
               : undefined;
           const status: CommitCheckStatus =
             currentProves || carried !== undefined
@@ -1962,6 +2055,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
           commands.push({
             id: command.id,
             scope: commandScope(command),
+            costTier: commandCostTier(command),
+            ...(command.entrypointRoots ? { entrypointRoots: command.entrypointRoots } : {}),
             required: command.required === true,
             ...(command.unsupported ? { unsupported: command.unsupported } : {}),
             snapshot: command.includeRoots
@@ -2787,9 +2882,12 @@ export const makeWith = (options: VerificationOptions = {}) =>
         "project" in setup
           ? setup.project
           : yield* Effect.promise((signal) => adHocGitSource(adHoc!, signal));
-      const reader = gitSource
-        ? yield* Effect.promise((signal) => openCommitReader(gitSource, commit, signal))
+      const opened = gitSource
+        ? yield* Effect.promise((signal) => openCommitStoreAndReader(gitSource, commit, signal))
         : undefined;
+      const reader = opened?.reader;
+      const objectStore = opened?.store;
+      const enrichHunks = makeHunkEnricher(objectStore, commit);
       const hashProgram = makeProgramHasher();
       const checks: EvaluatedCommitCheck[] = [];
       const exactReceipts = (yield* io(() =>
@@ -2801,10 +2899,16 @@ export const makeWith = (options: VerificationOptions = {}) =>
         for (const command of project.commands) {
           const hash = commandHash(project, command);
           const scope = commandScope(command);
+          const costTier = commandCostTier(command);
+          const entrypointMeta = command.entrypointRoots
+            ? { entrypointRoots: command.entrypointRoots }
+            : {};
           if (command.unsupported) {
             checks.push({
               checkId: command.id,
               scope,
+              costTier,
+              ...entrypointMeta,
               adHoc: false,
               required: command.required === true,
               criteria: command.criteria ?? [],
@@ -2841,6 +2945,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
             checks.push({
               checkId: command.id,
               scope,
+              costTier,
+              ...entrypointMeta,
               adHoc: false,
               required: command.required === true,
               criteria: command.criteria ?? [],
@@ -2875,8 +2981,14 @@ export const makeWith = (options: VerificationOptions = {}) =>
             );
             const finalDiff =
               nonCommandChanges.length === 0 && rawDiff.truncated && gitSource
-                ? yield* Effect.promise(() =>
-                    fallbackDiffFromChangedPaths(gitSource, prior.commit, commit).then((fb) => ({
+                ? yield* Effect.promise((signal) =>
+                    fallbackDiffFromChangedPaths(
+                      gitSource,
+                      prior.commit,
+                      commit,
+                      objectStore,
+                      signal,
+                    ).then((fb) => ({
                       changedInputs: [
                         ...fb.changedInputs,
                         ...rawDiff.changedInputs.filter(
@@ -2888,9 +3000,14 @@ export const makeWith = (options: VerificationOptions = {}) =>
                     })),
                   )
                 : rawDiff;
+            const enrichedChangedInputs = yield* Effect.promise((signal) =>
+              enrichHunks(prior.commit, finalDiff.changedInputs, signal),
+            );
             checks.push({
               checkId: command.id,
               scope,
+              costTier,
+              ...entrypointMeta,
               adHoc: false,
               required: command.required === true,
               criteria: command.criteria ?? [],
@@ -2901,7 +3018,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
               receiptId: prior.receiptId,
               verifiedCommit: prior.commit,
               verifiedAt: prior.verifiedAt,
-              changedInputs: finalDiff.changedInputs,
+              changedInputs: enrichedChangedInputs,
               changedInputsTruncated: finalDiff.truncated,
               commandChanged: finalDiff.commandChanged,
             });
@@ -2910,6 +3027,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
           checks.push({
             checkId: command.id,
             scope,
+            costTier,
+            ...entrypointMeta,
             adHoc: false,
             required: command.required === true,
             criteria: command.criteria ?? [],
@@ -2966,6 +3085,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           checks.push({
             checkId: entry.checkId,
             scope: "item",
+            costTier: "fast",
             adHoc: true,
             required: false,
             criteria: matchedReceipt.criteria ?? entry.criteria,
@@ -2991,8 +3111,14 @@ export const makeWith = (options: VerificationOptions = {}) =>
           );
           const finalDiff =
             nonCommandChanges.length === 0 && rawDiff.truncated && gitSource
-              ? yield* Effect.promise(() =>
-                  fallbackDiffFromChangedPaths(gitSource, entry.commit, commit).then((fb) => ({
+              ? yield* Effect.promise((signal) =>
+                  fallbackDiffFromChangedPaths(
+                    gitSource,
+                    entry.commit,
+                    commit,
+                    objectStore,
+                    signal,
+                  ).then((fb) => ({
                     changedInputs: [
                       ...fb.changedInputs,
                       ...rawDiff.changedInputs.filter(
@@ -3004,9 +3130,13 @@ export const makeWith = (options: VerificationOptions = {}) =>
                   })),
                 )
               : rawDiff;
+          const enrichedChangedInputs = yield* Effect.promise((signal) =>
+            enrichHunks(entry.commit, finalDiff.changedInputs, signal),
+          );
           checks.push({
             checkId: entry.checkId,
             scope: "item",
+            costTier: "fast",
             adHoc: true,
             required: false,
             criteria: entry.criteria,
@@ -3017,7 +3147,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             receiptId: entry.receiptId,
             verifiedCommit: entry.commit,
             verifiedAt: entry.verifiedAt,
-            changedInputs: finalDiff.changedInputs,
+            changedInputs: enrichedChangedInputs,
             changedInputsTruncated: finalDiff.truncated,
             commandChanged: finalDiff.commandChanged,
           });
@@ -3025,6 +3155,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           checks.push({
             checkId: entry.checkId,
             scope: "item",
+            costTier: "fast",
             adHoc: true,
             required: false,
             criteria: entry.criteria,
@@ -3048,6 +3179,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           checks.push({
             checkId: receipt.commandId,
             scope: "item",
+            costTier: "fast",
             adHoc: true,
             required: false,
             criteria: receipt.criteria ?? [],

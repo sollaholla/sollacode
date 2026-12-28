@@ -73,6 +73,9 @@ export interface ChangedInput {
   readonly path: string;
   readonly category: InputCategory;
   readonly change: "modified" | "added" | "removed";
+  /** Bounded, sanitized git diff hunk headers (`@@ ... @@ <context>`) for modified files, when available. */
+  readonly hunkHeaders?: ReadonlyArray<string>;
+  readonly hunkHeadersTruncated?: boolean;
 }
 
 export interface InputDiffResult {

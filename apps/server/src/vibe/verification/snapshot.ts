@@ -255,6 +255,8 @@ interface GitOptions {
   readonly signal?: AbortSignal;
   /** Overrides the default cap, which every git call gets. */
   readonly allocLimit?: number;
+  /** Overrides `MAX_GIT_OUTPUT` when a caller wants a tighter stdout bound. */
+  readonly maxOutputBytes?: number;
 }
 
 const MAX_GIT_STDERR = 2048;
@@ -375,6 +377,7 @@ function spawnGit(args: ReadonlyArray<string>, options: GitOptions) {
  */
 export function git(args: ReadonlyArray<string>, options: GitOptions): Promise<Buffer> {
   const { signal } = options;
+  const maxOutput = options.maxOutputBytes ?? MAX_GIT_OUTPUT;
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new SnapshotRefused("stopped"));
     const { child, failure } = spawnGit(args, options);
@@ -389,7 +392,7 @@ export function git(args: ReadonlyArray<string>, options: GitOptions): Promise<B
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > MAX_GIT_OUTPUT) child.kill("SIGKILL");
+      if (size > maxOutput) child.kill("SIGKILL");
       else chunks.push(chunk);
     });
     child.stdin.on("error", () => undefined);
@@ -404,9 +407,8 @@ export function git(args: ReadonlyArray<string>, options: GitOptions): Promise<B
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       if (signal?.aborted) reject(new SnapshotRefused("stopped"));
-      else if (code === 0 && size <= MAX_GIT_OUTPUT) resolve(Buffer.concat(chunks));
-      else if (size > MAX_GIT_OUTPUT)
-        reject(new SnapshotRefused(`git ${args[0]} output too large`));
+      else if (code === 0 && size <= maxOutput) resolve(Buffer.concat(chunks));
+      else if (size > maxOutput) reject(new SnapshotRefused(`git ${args[0]} output too large`));
       else reject(new SnapshotRefused(failure(code, timedOut)));
     });
   });
@@ -1259,6 +1261,30 @@ export function createCommitTreeReader(
   };
 }
 
+/** Paths that differ between two commits against a store already verified for this operation. */
+export async function changedPathsIn(
+  store: ObjectStore,
+  from: string,
+  to: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<{ readonly paths: ReadonlyArray<string>; readonly truncated: boolean } | undefined> {
+  const format = formatOf(from);
+  if (!format || formatOf(to) !== format) return undefined;
+  try {
+    const output = await git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to], {
+      store,
+      format,
+      allocLimit: DEFAULT_ALLOC_LIMIT,
+      ...(signal ? { signal } : {}),
+    });
+    const paths = output.toString("utf8").split("\0").filter(Boolean);
+    return { paths: paths.slice(0, limit), truncated: paths.length > limit };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Paths that differ between two commits, tree to tree, at most `limit`. */
 export async function changedPaths(
   source: GitSource,
@@ -1270,14 +1296,208 @@ export async function changedPaths(
   if (!format || formatOf(to) !== format) return undefined;
   try {
     const store = await openObjectStore(source);
-    const output = await git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to], {
-      store,
-      format,
-      allocLimit: DEFAULT_ALLOC_LIMIT,
-    });
-    const paths = output.toString("utf8").split("\0").filter(Boolean);
-    return { paths: paths.slice(0, limit), truncated: paths.length > limit };
+    return await changedPathsIn(store, from, to, limit);
   } catch {
     return undefined;
+  }
+}
+
+export interface ChangedHunkHeadersOptions {
+  readonly maxFiles?: number;
+  readonly maxHunksPerFile?: number;
+  readonly maxHeaderChars?: number;
+  readonly maxOutputBytes?: number;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface FileHunkHeaders {
+  readonly headers: ReadonlyArray<string>;
+  readonly truncated: boolean;
+}
+
+const DEFAULT_HUNK_MAX_FILES = 8;
+const DEFAULT_HUNK_MAX_PER_FILE = 4;
+const DEFAULT_HUNK_MAX_CHARS = 120;
+const DEFAULT_HUNK_MAX_OUTPUT_BYTES = 1024 * 1024;
+const DEFAULT_HUNK_TIMEOUT_MS = 2_000;
+
+const sanitizeHunkText = (text: string): string =>
+  text.replace(CONTROL_CHARACTERS, " ").replaceAll("`", " ").replace(/\s+/gu, " ").trim();
+
+const truncateCodePoints = (text: string, maxChars: number): string => {
+  if (maxChars <= 0) return "";
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  return maxChars === 1 ? "…" : chars.slice(0, maxChars - 1).join("") + "…";
+};
+
+const isCommentOnlyLine = (text: string): boolean => /^(?:\/\/|\/\*|\*\/|\*|#|<!--)/u.test(text);
+
+function parseDiffHunkHeaders(
+  diffText: string,
+  allowedPaths: ReadonlySet<string>,
+  maxHunksPerFile: number,
+  maxHeaderChars: number,
+): ReadonlyMap<string, FileHunkHeaders> {
+  const result = new Map<string, { headers: string[]; truncated: boolean }>();
+  let inFileHeader = false;
+  let currentPath: string | undefined;
+  let pending:
+    | {
+        readonly path: string;
+        readonly index: number;
+        fallbackMinus?: string;
+        fallbackComment?: string;
+      }
+    | undefined;
+
+  const flushPending = () => {
+    if (!pending) return;
+    const hint = pending.fallbackMinus ?? pending.fallbackComment;
+    if (hint) {
+      const entry = result.get(pending.path);
+      const existing = entry?.headers[pending.index];
+      if (entry && existing) {
+        entry.headers[pending.index] = truncateCodePoints(`${existing} ${hint}`, maxHeaderChars);
+      }
+    }
+    pending = undefined;
+  };
+
+  for (const rawLine of diffText.split(/\r?\n/u)) {
+    if (rawLine.startsWith("diff --git ")) {
+      flushPending();
+      inFileHeader = true;
+      currentPath = undefined;
+      continue;
+    }
+    if (inFileHeader) {
+      if (rawLine.startsWith("+++ b/")) {
+        const candidate = rawLine.slice("+++ b/".length).replace(/\t$/u, "");
+        currentPath = allowedPaths.has(candidate) ? candidate : undefined;
+        inFileHeader = false;
+      }
+      continue;
+    }
+    if (currentPath === undefined) continue;
+    const hunkMatch = /^(@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)(.*)$/u.exec(rawLine);
+    if (hunkMatch) {
+      flushPending();
+      let entry = result.get(currentPath);
+      if (!entry) {
+        entry = { headers: [], truncated: false };
+        result.set(currentPath, entry);
+      }
+      if (entry.headers.length >= maxHunksPerFile) {
+        entry.truncated = true;
+        continue;
+      }
+      const range = hunkMatch[1]!;
+      const context = sanitizeHunkText(hunkMatch[2] ?? "");
+      if (context.length > 0) {
+        entry.headers.push(truncateCodePoints(`${range} ${context}`, maxHeaderChars));
+      } else {
+        entry.headers.push(truncateCodePoints(range, maxHeaderChars));
+        pending = { path: currentPath, index: entry.headers.length - 1 };
+      }
+      continue;
+    }
+    if (pending && (rawLine.startsWith("+") || rawLine.startsWith("-"))) {
+      const hint = sanitizeHunkText(rawLine.slice(1));
+      if (hint.length === 0 || !/[A-Za-z0-9_]/u.test(hint)) continue;
+      if (isCommentOnlyLine(hint)) {
+        pending.fallbackComment ??= hint;
+        continue;
+      }
+      if (rawLine.startsWith("+")) {
+        const entry = result.get(pending.path);
+        const existing = entry?.headers[pending.index];
+        if (entry && existing) {
+          entry.headers[pending.index] = truncateCodePoints(`${existing} ${hint}`, maxHeaderChars);
+        }
+        pending = undefined;
+      } else {
+        pending.fallbackMinus ??= hint;
+      }
+    }
+  }
+  flushPending();
+  return result;
+}
+
+/**
+ * Extracts bounded, sanitized unified-diff hunk headers (`@@ ... @@ <context>`)
+ * for modified tracked files between two commits strictly from the verified
+ * `ObjectStore` (never a working tree). Degrades cleanly to an empty map on
+ * binary diffs, oversized output, timeouts, or unreadable commits.
+ */
+export async function changedHunkHeaders(
+  store: ObjectStore,
+  from: string,
+  to: string,
+  paths: ReadonlyArray<string>,
+  options: ChangedHunkHeadersOptions = {},
+): Promise<ReadonlyMap<string, FileHunkHeaders>> {
+  const format = formatOf(from);
+  if (!format || formatOf(to) !== format || from === to) return new Map();
+  if (options.signal?.aborted) return new Map();
+  const maxFiles = Math.max(0, options.maxFiles ?? DEFAULT_HUNK_MAX_FILES);
+  const maxHunksPerFile = Math.max(1, options.maxHunksPerFile ?? DEFAULT_HUNK_MAX_PER_FILE);
+  const maxHeaderChars = Math.max(16, options.maxHeaderChars ?? DEFAULT_HUNK_MAX_CHARS);
+  const maxOutputBytes = Math.max(1, options.maxOutputBytes ?? DEFAULT_HUNK_MAX_OUTPUT_BYTES);
+  const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_HUNK_TIMEOUT_MS);
+
+  const boundedPaths: string[] = [];
+  const allowedPaths = new Set<string>();
+  for (const path of paths) {
+    if (boundedPaths.length >= maxFiles) break;
+    if (repoPathProblem(path) !== undefined || allowedPaths.has(path)) continue;
+    allowedPaths.add(path);
+    boundedPaths.push(path);
+  }
+  if (boundedPaths.length === 0) return new Map();
+
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+
+  try {
+    const output = await git(
+      [
+        "-c",
+        "core.quotepath=false",
+        "diff-tree",
+        "-p",
+        "-r",
+        "-U0",
+        "--diff-filter=M",
+        "--no-commit-id",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        from,
+        to,
+        "--",
+        ...boundedPaths,
+      ],
+      {
+        store,
+        format,
+        allocLimit: DEFAULT_ALLOC_LIMIT,
+        maxOutputBytes,
+        signal,
+      },
+    );
+    return parseDiffHunkHeaders(
+      output.toString("utf8"),
+      allowedPaths,
+      maxHunksPerFile,
+      maxHeaderChars,
+    );
+  } catch {
+    return new Map();
   }
 }

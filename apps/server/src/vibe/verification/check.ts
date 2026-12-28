@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import {
   type VerificationCommand,
   type VerificationProject,
+  commandCostTier,
   commandScope,
   insideCheckout,
   loadVerificationConfig,
@@ -275,13 +276,23 @@ interface Head {
 
 async function checkCommandPaths(
   name: string,
-  kind: "include" | "watch",
+  kind: "include" | "watch" | "entrypoint",
   paths: ReadonlyArray<string>,
   head: Head | string,
   run: RunStep,
 ): Promise<ConfigCheck[]> {
-  const groupLabel = kind === "include" ? `${name} include roots` : `${name} watch paths`;
-  const itemPrefix = kind === "include" ? `${name} include root` : `${name} watch path`;
+  const groupLabel =
+    kind === "include"
+      ? `${name} include roots`
+      : kind === "watch"
+        ? `${name} watch paths`
+        : `${name} entrypoint roots`;
+  const itemPrefix =
+    kind === "include"
+      ? `${name} include root`
+      : kind === "watch"
+        ? `${name} watch path`
+        : `${name} entrypoint root`;
   if (typeof head === "string") {
     return [skipped(groupLabel, head)];
   }
@@ -331,6 +342,16 @@ async function checkCommand(
         : "item (per-branch review and merge check).",
     ),
   );
+  const costTier = commandCostTier(command);
+  const costTierSource = command.costTier ? "configured" : `default for ${scope} scope`;
+  checks.push(
+    ok(
+      `${name} cost tier`,
+      costTier === "heavy"
+        ? `heavy (${costTierSource}; eligible for fail-closed pre-launch hunk reachability audit when STALE).`
+        : `${costTier} (${costTierSource}).`,
+    ),
+  );
   if (command.unsupported)
     checks.push(skipped(`${name} runs`, "The owner marked this command unsupported here."));
   if (command.includeRoots) {
@@ -338,6 +359,11 @@ async function checkCommand(
   }
   if (command.watchPaths) {
     checks.push(...(await checkCommandPaths(name, "watch", command.watchPaths, head, run)));
+  }
+  if (command.entrypointRoots) {
+    checks.push(
+      ...(await checkCommandPaths(name, "entrypoint", command.entrypointRoots, head, run)),
+    );
   }
   return checks;
 }
@@ -445,7 +471,9 @@ async function checkProject(
         );
         if (
           version.supported &&
-          project.commands.some((command) => command.includeRoots || command.watchPaths)
+          project.commands.some(
+            (command) => command.includeRoots || command.watchPaths || command.entrypointRoots,
+          )
         ) {
           const commit = headCommit(trust.root);
           if (!commit) head = "The repository's HEAD could not be read from .git.";
