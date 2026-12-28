@@ -3880,6 +3880,46 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
     }
   });
 
+  it("marks a merge or deploy blocker beside the status, and no other ticket", async () => {
+    const mergeResolution = {
+      source: "release-kickback",
+      targetBranch: "main",
+      conflictFiles: [],
+      reviewedCommit: null,
+      detail: null,
+      since: "2026-12-11T12:05:00.000Z",
+    } satisfies VibeItem["mergeResolution"];
+    const deployRecovery = {
+      releaseId: "release-v1.6.0" as never,
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: "2026-12-11T12:05:00.000Z",
+      manual: false,
+    } satisfies VibeItem["deployRecovery"];
+    const holdVetoedAt = "2026-12-11T12:30:00.000Z";
+    const merge = makeItem({ status: "needs-you", mergePriority: true, mergeResolution });
+    const { container, rerender, unmount } = await renderPanel({ item: merge });
+    const tag = () => container.querySelector<HTMLElement>('[data-testid^="vibe-item-blocker-"]');
+    try {
+      expect(tag()?.title).toBe("Merge blocker: other work on this board waits for this ticket");
+      expect(tag()?.previousElementSibling?.getAttribute("data-vibe-status")).toBe("needs-you");
+      await rerender({ item: makeItem({ status: "queued", mergePriority: true, deployRecovery }) });
+      expect(tag()?.title).toBe("Deploy blocker: other work on this board waits for this ticket");
+      for (const other of [
+        makeItem({ status: "queued", deployRecovery: { ...deployRecovery, holdVetoedAt } }),
+        makeItem({ status: "queued", mergeResolution: { ...mergeResolution, holdVetoedAt } }),
+        makeItem({ status: "queued", priority: "blocker" }),
+        { ...merge, status: "done" as const },
+      ]) {
+        await rerender({ item: other });
+        expect(container.querySelector(`[data-vibe-status="${other.status}"]`)).not.toBeNull();
+        expect(tag()).toBeNull();
+      }
+    } finally {
+      await unmount();
+    }
+  });
+
   it("offers the hold decisions in Deploy recovery and parks a vetoed hold", async () => {
     const recovery = {
       releaseId: "release-v1.6.0" as never,

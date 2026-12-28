@@ -171,6 +171,7 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { usePendingActionGuard } from "./usePendingActionGuard";
+import { VibeBlockerTag } from "./VibeBlockerTag";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { resolveDeployRecoveryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
 import { VibeRoleChatButtonContent, VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
@@ -2555,6 +2556,7 @@ export function VibeItemDetailPanel({
               >
                 <span className="truncate">{badge.label}</span>
               </span>
+              <VibeBlockerTag item={item} className="px-2 py-0.5 leading-normal" />
               {item.reviewRound > 0 ? (
                 <span className="text-caption tabular-nums text-muted-foreground">
                   Round {item.reviewRound}

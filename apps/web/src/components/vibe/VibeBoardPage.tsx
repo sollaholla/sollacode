@@ -344,6 +344,7 @@ import { VibeDeployEtaProgress } from "./VibeDeployEtaProgress";
 import { resolveDeployRecoveryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { VibeItemQuestionChip } from "./VibeItemQuestions";
+import { VIBE_BLOCKER_LABEL, VibeBlockerTag, vibeBlockerKind } from "./VibeBlockerTag";
 import {
   VibeItemRoleModelChip,
   type VibeItemRoleModelConfig,
@@ -1477,6 +1478,7 @@ function VibeItemCard({
   );
   const skipsReview = showsVibeSkipReviewBadge(item);
   const hasTagRow = Boolean(
+    vibeBlockerKind(item) !== null ||
     item.priority ||
     item.itemType ||
     tags.length > 0 ||
@@ -1608,16 +1610,6 @@ function VibeItemCard({
             )}
           >
             <span className="truncate">{formatVibeItemStatusLabel(item.status)}</span>
-          </span>
-        ) : item.mergePriority && item.status !== "done" ? (
-          <span
-            className={cn(
-              VIBE_CARD_STATUS_BADGE_CLASS,
-              "min-w-0 max-w-full bg-rose-500/15 font-semibold text-rose-700 dark:text-rose-300",
-            )}
-          >
-            <AlertTriangleIcon className="size-2.5 shrink-0" />
-            Merge priority
           </span>
         ) : vibeItemHoldVetoed(item) && item.status !== "done" ? (
           <span
@@ -1814,6 +1806,7 @@ function VibeItemCard({
 
       {hasTagRow || (item.requiredResources?.length ?? 0) > 0 ? (
         <div className="flex flex-wrap items-center gap-1">
+          <VibeBlockerTag item={item} className={VIBE_CARD_TAG_PILL_CLASS} />
           <VibeItemQuestionChip item={item} />
           {goesFirst ? <VibePriorityAllocationBadge className={VIBE_CARD_TAG_PILL_CLASS} /> : null}
           {skipsReview ? <VibeSkipReviewBadge className={VIBE_CARD_TAG_PILL_CLASS} /> : null}
@@ -5351,8 +5344,8 @@ export function VibeBoardPage({
         : deployConfigured
           ? "Manual deploy: completed merges wait until you click Deploy. Click to enable auto-deploy."
           : "Manual deploy: completed merges wait until you deploy them on demand. Configure deploy instructions in Merge → Deploy or click to enable auto-deploy.";
-  // Every non-deploy hold is a priority merge, whether it is running or stopped.
-  const isPriorityMergeBlocker = blocker !== undefined && !blocker.deployRecovery;
+  const blockerKind = blocker ? vibeBlockerKind(blocker) : null;
+  const isPriorityMergeBlocker = blockerKind === "merge";
   const canDropDraggedQueuedToInProgress =
     Boolean(
       draggingQueuedItem &&
@@ -8175,10 +8168,8 @@ export function VibeBoardPage({
                   icon={<AlertTriangleIcon aria-hidden="true" className="size-4" />}
                   statusLabel="Queue hold"
                   title={
-                    blocker
-                      ? isPriorityMergeBlocker
-                        ? `Priority merge blocker · ${blocker.title}`
-                        : `Queue held for ${blocker.title}`
+                    blocker && blockerKind
+                      ? `Priority ${VIBE_BLOCKER_LABEL[blockerKind].toLowerCase()} · ${blocker.title}`
                       : "Queue held while chats stop"
                   }
                   titleProps={{ className: "line-clamp-2" }}
