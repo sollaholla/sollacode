@@ -270,6 +270,14 @@ export const VibeVerificationInput = Schema.Struct({
         description: "Optional repo-relative paths for a partial snapshot during an ad-hoc run.",
       }),
   ),
+  watchPaths: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(512)))
+      .check(Schema.isMinLength(1), Schema.isMaxLength(64))
+      .annotate({
+        description:
+          "Optional additional repo-relative paths (fixtures, harnesses, configs) whose blob changes invalidate carried-forward receipts for this ad-hoc run.",
+      }),
+  ),
   cwd: Schema.optionalKey(
     Schema.String.check(Schema.isMaxLength(512)).annotate({
       description:

@@ -38,6 +38,8 @@ import {
 } from "@t3tools/shared/vibe";
 import { inspectionGuide } from "./inspection.ts";
 import { formatVibeDeviceHardwareSummary } from "./hostHardware.ts";
+import { formatVerificationLedgerStatus } from "./verification/promptStatus.ts";
+import type { CommitChecksReport } from "./verification/VibeVerification.ts";
 
 /**
  * Calibrated Vibe reviewer persona: demanding staff-level specialist who hunts
@@ -397,12 +399,16 @@ export function vibeWorkerRevisionPrompt(input: {
   readonly grades: ReadonlyArray<VibeDisciplineGrade>;
   readonly summary: string | null;
   readonly advisorGuidance?: string | null;
+  readonly verificationStatus?: CommitChecksReport | null;
   readonly stalled?: {
     readonly round: number;
     readonly previousGrade: VibeGrade;
     readonly latestGrade: VibeGrade;
   } | null;
 }): string {
+  const ledgerLines = input.item.fast
+    ? []
+    : formatVerificationLedgerStatus(input.verificationStatus, "builder");
   return [
     `An independent reviewer graded "${input.item.title}" below the target of ${input.item.targetGrade}. Fix every [Blocker] and [Major] finding cleanly (and any easy [Nit] wins that do not add churn).`,
     "",
@@ -417,6 +423,7 @@ export function vibeWorkerRevisionPrompt(input: {
         ]
       : []),
     ...advisorGuidanceBlock(input.advisorGuidance),
+    ...(ledgerLines.length > 0 ? [...ledgerLines, ""] : []),
     ...fastBuilderLines(input.item),
     ...builderScopeLines(input.item),
     input.item.fast
@@ -479,6 +486,8 @@ export function vibeWorkerMergeResolutionPrompt(input: {
   readonly note?: string | null;
   /** Findings from a review of the resolution that did not pass. */
   readonly openFindings?: ReadonlyArray<VibeDisciplineGrade>;
+  /** Machine-verified check ledger status for the branch/merge commit. */
+  readonly verificationStatus?: CommitChecksReport | null;
 }): string {
   const { item, resolution } = input;
   const target = `\`${resolution.targetBranch}\``;
@@ -486,6 +495,9 @@ export function vibeWorkerMergeResolutionPrompt(input: {
   const files = resolution.conflictFiles;
   const description = item.description.trim();
   const openFindings = input.openFindings ?? [];
+  const ledgerLines = item.fast
+    ? []
+    : formatVerificationLedgerStatus(input.verificationStatus, "builder");
   return [
     `MERGE RESOLUTION: "${item.title}" already passed review. The only work left is to land it on ${target}. Do not re-open, re-implement, extend or refactor it.`,
     "",
@@ -517,6 +529,7 @@ export function vibeWorkerMergeResolutionPrompt(input: {
           ...findingsBlock(openFindings),
         ]
       : []),
+    ...(ledgerLines.length > 0 ? [...ledgerLines, ""] : []),
     ...(input.freshChat && description.length > 0
       ? [
           "Item description, for context only (it is already built and reviewed):",
@@ -666,7 +679,12 @@ export function vibeReviewerPrompt(input: {
   readonly ownerDecisions?: string | null;
   /** What Solla's typecheck at hand-in found, from `typecheckReviewLine`. */
   readonly typecheck?: string | null;
+  /** Machine-verified check ledger status for the reviewed commit. */
+  readonly verificationStatus?: CommitChecksReport | null;
 }): string {
+  const ledgerLines = input.item.fast
+    ? []
+    : formatVerificationLedgerStatus(input.verificationStatus, "reviewer");
   const reviewCheckoutLine = input.reviewWorktreePath
     ? `Your disposable review worktree is ${input.reviewWorktreePath}${input.reviewedCommit ? ` (detached at commit \`${input.reviewedCommit.slice(0, 12)}\`)` : ""}. It is deleted automatically when this review completes, so you may freely ${input.item.fast ? "read files, write temporary notes, or run read-only commands" : "build, run tests, write temporary files, or run any commands"} inside it. Compare it with \`${input.item.workspace.baseBranch ?? "main"}\` to see what changed. Never modify the Builder's worktree (${input.item.workspace.directory}) or the main checkout — modifying the Builder's worktree immediately pauses execution for user review.`
     : `The work is in ${input.item.workspace.directory}${input.item.workspace.kind === "worktree" ? ` on branch \`${input.item.workspace.branch}\`; compare it with \`${input.item.workspace.baseBranch}\` to see what changed` : ""}. Do not modify the project's files.`;
@@ -694,6 +712,7 @@ export function vibeReviewerPrompt(input: {
       ? "Grade every discipline from A+ down to F. Fast mode: the owner opted this item into fast (expedited) review, so do not run tests, builds, browsers or visual checks. Review the change statically, trace the affected code paths to verify every criterion, and give concrete feedback on what you think is best. Grade code quality and every other discipline exactly as in a standard review, and do not lower a grade for missing test runs or screenshots. Name the exact file, line, and code path for every finding."
       : "Grade every discipline from A+ down to F. Independently verify every criterion in your review worktree with the narrowest sufficient tests, builds, scripts, or remote/SSH checks, selected from the reviewed diff and its plausible impact. Name the exact file, line, and reproduction or code path for every finding.",
     ...(input.typecheck ? [input.typecheck] : []),
+    ...(ledgerLines.length > 0 ? ["", ...ledgerLines, ""] : []),
     ...(input.item.workspace.kind === "worktree" && input.item.workspace.baseBranch
       ? [
           `If the Builder reports the item is already satisfied on \`${input.item.workspace.baseBranch}\` with zero diff, verify every acceptance criterion against the current checkout. If every criterion genuinely passes as-is, award passing grades so Solla can mark the item Done and skip deployment cleanly.`,
@@ -760,11 +779,16 @@ export function vibeReviewerFollowUpPrompt(input: {
   readonly ownerDecisions?: string | null;
   /** What Solla's typecheck at hand-in found, from `typecheckReviewLine`. */
   readonly typecheck?: string | null;
+  /** Machine-verified check ledger status for the reviewed commit. */
+  readonly verificationStatus?: CommitChecksReport | null;
 }): string {
   const locked = lockedDisciplinesLine(input.lockedDisciplines);
   const safePriorPassed = sanitizeCommitRef(input.priorPassedCommit);
   const safePreviousReviewed = sanitizeCommitRef(input.previousReviewedCommit);
   const diffRef = safePriorPassed ?? safePreviousReviewed;
+  const ledgerLines = input.item.fast
+    ? []
+    : formatVerificationLedgerStatus(input.verificationStatus, "reviewer");
   return [
     `Round ${input.round} re-review for "${input.item.title}" (target grade: ${input.item.targetGrade}).`,
     "",
@@ -786,6 +810,7 @@ export function vibeReviewerFollowUpPrompt(input: {
             : "Inspect the revision delta, re-run your verification checks, and verify all acceptance criteria, including: (1) whether each prior `[Blocker]`/`[Major]` finding is genuinely fixed, and (2) whether this revision introduced any new `[Blocker]`/`[Major]` regression.",
         ]),
     ...(input.typecheck ? [input.typecheck] : []),
+    ...(ledgerLines.length > 0 ? ["", ...ledgerLines, ""] : []),
     ...(input.item.fast
       ? [
           "Fast mode: wherever this prompt says to re-run verification checks, re-inspect the code statically instead. Do not run tests, builds, browsers or visual checks; grade every discipline as in a standard review.",
@@ -914,10 +939,15 @@ export function vibeReleaseAgentPrompt(input: {
   readonly flaggedDocsScreenshots?: ReadonlyArray<string>;
   /** Every ticket this candidate lands, when tickets merge together. */
   readonly group?: ReadonlyArray<VibeReleaseGroupMember>;
+  /** Machine-verified check ledger status for the candidate merge commit. */
+  readonly verificationStatus?: CommitChecksReport | null;
 }): string {
   const group = input.group ?? [];
   const resolution = input.unreviewedResolution ?? null;
   const reviewHistory = reviewHistoryLines(input.priorReviews);
+  const ledgerLines = input.fast
+    ? []
+    : formatVerificationLedgerStatus(input.verificationStatus, "merge");
 
   const trimmedRequestedVersion = input.requestedVersion?.trim() ?? "";
   const formattedRequestedVersion =
@@ -986,6 +1016,7 @@ export function vibeReleaseAgentPrompt(input: {
     ...ownerSteeringBlock(input.ownerSteering, "release", input.ownerDecisions),
     "Prior review history on this item:",
     ...reviewHistory,
+    ...(ledgerLines.length > 0 ? ["", ...ledgerLines] : []),
     "",
     changeScopedChecksRule(
       `the candidate merge diff (\`git diff ${input.targetBranch}..HEAD\`), conflict resolutions included`,
@@ -1064,6 +1095,8 @@ export function vibeDeployAgentPrompt(input: {
     /** Waivers from the owner's answered cards, listed apart so steering cannot crowd them out. */
     readonly waivers?: string | null;
   }>;
+  /** Machine-verified check ledger status for the pinned deploy commit / target branch. */
+  readonly verificationStatus?: CommitChecksReport | null;
 }): string {
   const trimmedReleaseVersion = input.releaseVersion?.trim() ?? "";
   const formattedReleaseVersion =
@@ -1072,6 +1105,9 @@ export function vibeDeployAgentPrompt(input: {
     ? `${formattedReleaseVersion} (${input.releaseId})`
     : input.releaseId;
   const trimmedPrompt = input.customPrompt?.trim() ?? "";
+  const ledgerLines = input.fast
+    ? []
+    : formatVerificationLedgerStatus(input.verificationStatus, "deploy");
 
   return [
     `You are the Deploy Agent for project "${input.projectTitle}".`,
@@ -1096,6 +1132,7 @@ export function vibeDeployAgentPrompt(input: {
     ...(input.itemTitles.length > 0
       ? ["- Included items:", ...input.itemTitles.map((title) => `  - ${title}`)]
       : []),
+    ...(ledgerLines.length > 0 ? ["", ...ledgerLines] : []),
     "",
     "Important execution notes:",
     ...(input.deployedCommit && input.carriedReleases?.length

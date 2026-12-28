@@ -137,7 +137,7 @@ const CiReceiptsTool = Tool.make("vibe_ci_receipts", {
 
 export const VibeVerificationTool = Tool.make("vibe_verification", {
   description:
-    "Owner-approved verification commands for the Vibe item this chat is reviewing, run by Solla in a sandbox on the review's exact commit. Use list to see commands and receipts, run to start one (a passed receipt for the same commit is reused), and get to read a receipt and its result files. With waitSeconds, run and get return the finished result, so don't poll. Each receipt proves only the criteria its command is bound to: the owner's criteria for a listed command, or the criteria you pass with an argv run or when binding the hand-in typecheck. Cite a passed receipt in evidence as source runner with artifact receipt:<id>, only against one of those criteria. Reports unsupported when the owner has not enabled the runner.",
+    "Owner-approved verification commands and content-hashed ledger receipts run by Solla in a sandbox on an exact commit. Reviewers can list, get, and run (listed commands, ad-hoc argv with criteria, or binding the hand-in typecheck); Merge Agents have read-only list and get access; Deploy Agents can list, get, and run owner-configured commands by commandId (recording deploy-stage ledger entries and reusing intact passes when inputHash is unchanged). With waitSeconds, run and get return the finished result, so don't poll. Cite a passed receipt in review evidence as source runner with artifact receipt:<id> only against criteria its command is bound to. Reports unsupported when the owner has not enabled the runner.",
   parameters: VibeVerificationInput,
   success: VibeVerificationResult,
   failure: VibeToolError,

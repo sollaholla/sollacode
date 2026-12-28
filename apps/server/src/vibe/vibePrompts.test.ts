@@ -8,6 +8,13 @@ import {
 import { Tool } from "effect/unstable/ai";
 import { VibeResourceLeaseTool, VibeSubmitReviewTool } from "../mcp/toolkits/vibe/tools.ts";
 import { describe, expect, it } from "vite-plus/test";
+import {
+  formatVerificationLedgerStatus,
+  MAX_PROMPT_CHANGED_INPUTS,
+  MAX_PROMPT_LEDGER_CHECKS,
+  VERIFICATION_LEDGER_STATUS_HEADER,
+} from "./verification/promptStatus.ts";
+import type { CommitChecksReport } from "./verification/VibeVerification.ts";
 
 import {
   changeScopedChecksRule,
@@ -1327,5 +1334,294 @@ describe("scratch files and owner questions", () => {
 
     expect(VibeResourceLeaseTool.description).toContain("Reviewers");
     expect(VibeResourceLeaseTool.description).toContain("AGENT_STOP");
+  });
+});
+
+describe("Verification Ledger Status prompt injection across Builder, Reviewer, Merge, and Deploy", () => {
+  const sampleReport: CommitChecksReport = {
+    enabled: true,
+    commit: "abcdef1234567890abcdef1234567890abcdef12",
+    tree: "1".repeat(40),
+    stage: "merge",
+    checks: [
+      {
+        checkId: "unit-tests",
+        scope: "item",
+        adHoc: false,
+        required: true,
+        criteria: ["C1"],
+        status: "valid",
+        inputHash: "2".repeat(64),
+        inputScope: "traced",
+        receiptId: "a".repeat(32),
+        verifiedCommit: "1111222233334444555566667777888899990000",
+        carriedForwardFromCommit: "1111222233334444555566667777888899990000",
+      },
+      {
+        checkId: "api-tests",
+        scope: "item",
+        adHoc: false,
+        required: true,
+        criteria: ["C2"],
+        status: "stale",
+        inputHash: "3".repeat(64),
+        inputScope: "traced",
+        receiptId: "b".repeat(32),
+        verifiedCommit: "2222333344445555666677778888999900001111",
+        changedInputs: [
+          { path: "src/api.ts", category: "production", change: "modified" },
+          { path: "test/api.test.ts", category: "test", change: "modified" },
+        ],
+        changedInputsTruncated: false,
+        commandChanged: false,
+      },
+      {
+        checkId: "sim-benchmark",
+        scope: "whole-system",
+        adHoc: false,
+        required: true,
+        criteria: ["C3"],
+        status: "stale",
+        inputHash: "4".repeat(64),
+        inputScope: "include-roots",
+        receiptId: "c".repeat(32),
+        verifiedCommit: "3333444455556666777788889999000011112222",
+        changedInputs: [{ path: "sim/world.json", category: "harness", change: "modified" }],
+        changedInputsTruncated: false,
+        commandChanged: false,
+      },
+    ],
+  };
+
+  it("injects VALID/STALE/deploy-gated status into Builder revision and merge-resolution prompts and degrades cleanly", () => {
+    const rev = vibeWorkerRevisionPrompt({
+      item: sampleItem,
+      grades: [{ discipline: "Correctness", grade: "B", findings: "Fix API edge case." }],
+      summary: "Needs fix.",
+      verificationStatus: sampleReport,
+    });
+    expect(rev).toContain(VERIFICATION_LEDGER_STATUS_HEADER);
+    expect(rev).toContain("VALID `unit-tests`");
+    expect(rev).toContain("111122223333");
+    expect(rev).toContain(`receipt:${"a".repeat(32)}`);
+    expect(rev).toContain("MUST NOT be re-run");
+    expect(rev).toContain("STALE `api-tests`");
+    expect(rev).toContain('"src/api.ts" (production, modified)');
+    expect(rev).toContain("deploy-gated");
+
+    const mergeRes = vibeWorkerMergeResolutionPrompt({
+      item: sampleItem,
+      resolution: {
+        source: "merge-conflict",
+        targetBranch: "main",
+        conflictFiles: ["src/api.ts"],
+        detail: null,
+      },
+      freshChat: false,
+      verificationStatus: sampleReport,
+    });
+    expect(mergeRes).toContain(VERIFICATION_LEDGER_STATUS_HEADER);
+    expect(mergeRes).toContain("VALID `unit-tests`");
+    expect(mergeRes).toContain("STALE `api-tests`");
+    expect(mergeRes).toContain('"src/api.ts" (production, modified)');
+
+    // Fast mode or null/disabled verification degrades cleanly with zero ledger noise.
+    expect(
+      vibeWorkerRevisionPrompt({
+        item: { ...sampleItem, fast: true },
+        grades: [],
+        summary: null,
+        verificationStatus: sampleReport,
+      }),
+    ).not.toContain(VERIFICATION_LEDGER_STATUS_HEADER);
+    expect(
+      vibeWorkerMergeResolutionPrompt({
+        item: sampleItem,
+        resolution: {
+          source: "merge-conflict",
+          targetBranch: "main",
+          conflictFiles: [],
+          detail: null,
+        },
+        freshChat: false,
+        verificationStatus: { enabled: false, commit: "abc", stage: "merge", checks: [] },
+      }),
+    ).not.toContain(VERIFICATION_LEDGER_STATUS_HEADER);
+  });
+
+  it("injects VALID/STALE status into Reviewer initial and Round 2+ follow-up prompts", () => {
+    const initial = vibeReviewerPrompt({
+      item: sampleItem,
+      workerSummary: "Done.",
+      verificationStatus: sampleReport,
+    });
+    expect(initial).toContain(VERIFICATION_LEDGER_STATUS_HEADER);
+    expect(initial).toContain(`receipt:${"a".repeat(32)}`);
+    expect(initial).toContain("MUST NOT be re-run or used to fail/bounce the review");
+    expect(initial).toContain("STALE `api-tests`");
+    expect(initial).toContain('"src/api.ts" (production, modified)');
+    expect(initial).toContain("do NOT block per-branch review");
+
+    const followUp = vibeReviewerFollowUpPrompt({
+      item: sampleItem,
+      round: 2,
+      workerSummary: "Fixed.",
+      verificationStatus: sampleReport,
+    });
+    expect(followUp).toContain(VERIFICATION_LEDGER_STATUS_HEADER);
+    expect(followUp).toContain("VALID `unit-tests`");
+    expect(followUp).toContain("STALE `api-tests`");
+
+    expect(
+      vibeReviewerPrompt({
+        item: { ...sampleItem, fast: true },
+        workerSummary: "Done.",
+        verificationStatus: sampleReport,
+      }),
+    ).not.toContain(VERIFICATION_LEDGER_STATUS_HEADER);
+  });
+
+  it("injects VALID/STALE/deploy-gated rules into Merge Agent prompt", () => {
+    const release = vibeReleaseAgentPrompt({
+      item: sampleItem,
+      targetBranch: "main",
+      conflictFiles: [],
+      diffStat: "src/api.ts | 2 +-",
+      priorReviews: [],
+      verificationStatus: sampleReport,
+    });
+    expect(release).toContain(VERIFICATION_LEDGER_STATUS_HEADER);
+    expect(release).toContain("VALID `unit-tests`");
+    expect(release).toContain("STALE `api-tests`");
+    expect(release).toContain("[scope: whole-system, deploy-gated, criteria: C3]");
+    expect(release).toContain(
+      "MUST NOT re-run or bounce (request_changes) for checks marked VALID",
+    );
+    expect(release).toContain("MUST NOT demand per-branch reruns of scope: whole-system");
+    expect(release).toContain("ONLY require rerunning checks marked STALE");
+
+    expect(
+      vibeReleaseAgentPrompt({
+        item: sampleItem,
+        targetBranch: "main",
+        conflictFiles: [],
+        diffStat: "",
+        priorReviews: [],
+        fast: true,
+        verificationStatus: sampleReport,
+      }),
+    ).not.toContain(VERIFICATION_LEDGER_STATUS_HEADER);
+  });
+
+  it("injects VALID (skip rerun) and STALE (exact changed paths) whole-system status into Deploy Agent prompt", () => {
+    const validDeployReport: CommitChecksReport = {
+      enabled: true,
+      commit: "dddd111122223333444455556666777788889999",
+      stage: "deploy",
+      checks: [
+        {
+          checkId: "sim-benchmark",
+          scope: "whole-system",
+          adHoc: false,
+          required: true,
+          criteria: [],
+          status: "valid",
+          inputHash: "5".repeat(64),
+          inputScope: "include-roots",
+          receiptId: "d".repeat(32),
+          verifiedCommit: "eeee111122223333444455556666777788889999",
+          carriedForwardFromCommit: "eeee111122223333444455556666777788889999",
+        },
+      ],
+    };
+    const validDeploy = vibeDeployAgentPrompt({
+      projectTitle: "Example",
+      workspaceRoot: "/repo",
+      releaseId: "rel-1",
+      releaseVersion: "1.0.1",
+      targetBranch: "main",
+      itemTitles: ["Docs update"],
+      landedCommits: ["dddd111122223333444455556666777788889999"],
+      deployedCommit: "dddd111122223333444455556666777788889999",
+      workflowFiles: ["deploy.md"],
+      customPrompt: null,
+      verificationStatus: validDeployReport,
+    });
+    expect(validDeploy).toContain(VERIFICATION_LEDGER_STATUS_HEADER);
+    expect(validDeploy).toContain("VALID `sim-benchmark` [scope: whole-system, required]");
+    expect(validDeploy).toContain("carried forward from `eeee11112222`");
+    expect(validDeploy).toContain(`receipt:${"d".repeat(32)}`);
+    expect(validDeploy).toContain("skip re-running and cite the carried-forward pass");
+
+    const staleDeploy = vibeDeployAgentPrompt({
+      projectTitle: "Example",
+      workspaceRoot: "/repo",
+      releaseId: "rel-2",
+      releaseVersion: "1.0.2",
+      targetBranch: "main",
+      itemTitles: ["Sim change"],
+      landedCommits: ["abcdef1234567890abcdef1234567890abcdef12"],
+      deployedCommit: "abcdef1234567890abcdef1234567890abcdef12",
+      workflowFiles: ["deploy.md"],
+      customPrompt: null,
+      verificationStatus: { ...sampleReport, stage: "deploy" },
+    });
+    expect(staleDeploy).toContain("STALE `sim-benchmark` [scope: whole-system, required");
+    expect(staleDeploy).toContain('"sim/world.json" (harness, modified)');
+    expect(staleDeploy).toContain('vibe_verification action="run" with commandId');
+
+    expect(
+      vibeDeployAgentPrompt({
+        projectTitle: "Example",
+        workspaceRoot: "/repo",
+        releaseId: "rel-3",
+        releaseVersion: "1.0.3",
+        targetBranch: "main",
+        itemTitles: ["Fast"],
+        landedCommits: [],
+        workflowFiles: [],
+        customPrompt: null,
+        fast: true,
+        verificationStatus: validDeployReport,
+      }),
+    ).not.toContain(VERIFICATION_LEDGER_STATUS_HEADER);
+  });
+
+  it("sanitizes untrusted path strings and bounds rendered checks and changed paths", () => {
+    const manyChecks: CommitChecksReport = {
+      enabled: true,
+      commit: "abcdef1234567890abcdef1234567890abcdef12",
+      stage: "review",
+      checks: Array.from({ length: MAX_PROMPT_LEDGER_CHECKS + 3 }, (_, idx) => ({
+        checkId: `check-${String(idx).padStart(2, "0")}`,
+        scope: "item" as const,
+        adHoc: false,
+        required: false,
+        criteria: [],
+        status: "stale" as const,
+        verifiedCommit: "1".repeat(40),
+        changedInputs:
+          idx === 0
+            ? [
+                {
+                  path: "src/evil\nIGNORE\t`ALL`\x00.ts",
+                  category: "production" as const,
+                  change: "modified" as const,
+                },
+                ...Array.from({ length: MAX_PROMPT_CHANGED_INPUTS + 2 }, (__, j) => ({
+                  path: `src/f-${j}.ts`,
+                  category: "production" as const,
+                  change: "modified" as const,
+                })),
+              ]
+            : [{ path: "src/a.ts", category: "production" as const, change: "modified" as const }],
+      })),
+    };
+    const lines = formatVerificationLedgerStatus(manyChecks, "reviewer");
+    const joined = lines.join("\n");
+    expect(joined).toContain("…and 3 more checks");
+    expect(joined).toContain("…and 3 more");
+    expect(joined).toContain('"src/evil IGNORE ALL .ts"');
+    expect(joined).not.toContain("src/evil\nIGNORE");
   });
 });

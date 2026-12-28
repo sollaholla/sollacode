@@ -15,10 +15,12 @@ import {
 import { vibeGradeMeetsTarget, vibeReviewPasses } from "@t3tools/shared/vibe";
 import type { VibeReviewRecord } from "../persistence/Services/VibeStore.ts";
 import {
+  type CommitChecksReport,
   noRunnerGate,
   type ProvenReceipt,
   type RunnerGate,
 } from "./verification/VibeVerification.ts";
+import { formatVerificationLedgerStatus } from "./verification/promptStatus.ts";
 
 export { reviewCriteria };
 
@@ -62,13 +64,16 @@ export function criterionNames(item: Brief) {
   };
 }
 
+/** A runner check names its receipt as `receipt:<id>` (or the bare id) in `artifact`. */
+const receiptIdOf = (artifact: string) =>
+  /^(?:receipt:)?([0-9a-f]{32})$/u.exec(artifact.trim())?.[1];
+
 /**
- * True when a passed review's proof only holds for its exact commit: `[owner]`
- * criteria, owner attestations, runner receipts or attested CI. A merge
- * resolution built on such a review gets a full review round instead of
- * skipping it, so that proof is produced again for the commit that lands.
+ * True when a passed review's proof is strictly bound to its exact commit and
+ * cannot carry forward via content-hashed verification inputs: `[owner]`
+ * criteria, owner attestations, or attested CI receipts.
  */
-export function reviewProofBoundToCommit(
+export function reviewProofStrictlyBoundToCommit(
   item: Brief,
   review: Pick<VibeReview, "evidence">,
 ): boolean {
@@ -78,8 +83,33 @@ export function reviewProofBoundToCommit(
   return (
     (evidence.ownerAttestations?.length ?? 0) > 0 ||
     (evidence.attestations?.length ?? 0) > 0 ||
-    evidence.checks.some((check) => check.source === "runner" || check.source === "attested-ci")
+    evidence.checks.some((check) => check.source === "attested-ci")
   );
+}
+
+/** Runner checks cited in a review's evidence, with parsed 32-hex receipt IDs when valid. */
+export function citedRunnerChecks(
+  review: Pick<VibeReview, "evidence">,
+): ReadonlyArray<{ readonly criterion: string; readonly receiptId: string | undefined }> {
+  return (review.evidence?.checks ?? [])
+    .filter((check) => check.source === "runner")
+    .map((check) => ({
+      criterion: check.criterion,
+      receiptId: receiptIdOf(check.artifact),
+    }));
+}
+
+/**
+ * True when a passed review's proof cites commit-bound or runner-backed proof:
+ * `[owner]` criteria, owner attestations, runner receipts or attested CI.
+ * For merge resolutions, runner receipts may still carry forward when their
+ * content-hashed `inputHash` is verified unchanged on the merged HEAD.
+ */
+export function reviewProofBoundToCommit(
+  item: Brief,
+  review: Pick<VibeReview, "evidence">,
+): boolean {
+  return reviewProofStrictlyBoundToCommit(item, review) || citedRunnerChecks(review).length > 0;
 }
 
 export function reviewRevision(item: Brief, review: Round) {
@@ -276,9 +306,11 @@ export function evidencePrompt(
   item: Brief,
   review: Round,
   hostPlatform: string = HostProcessPlatform.defaultValue(),
+  verificationStatus?: CommitChecksReport | null,
 ) {
   if (review.fastMode === true) return fastEvidencePrompt(item, review);
   const hostLabel = PLATFORM_LABELS[hostPlatform] ?? hostPlatform;
+  const ledgerLines = formatVerificationLedgerStatus(verificationStatus, "reviewer");
   return [
     REVIEWER_POLICY,
     "Independently verify every acceptance check on this revision in your own disposable review worktree (which is deleted automatically when the review completes — never modify the Builder's worktree or the main checkout). Inspecting code, a queue acknowledgement, a mock or a builder report cannot prove a live workflow. Use status unavailable when required client or provider access is missing. Record exact commands/reproduction steps, expected and observed results, and a durable artifact path, commit SHA, or log reference per criterion.",
@@ -297,7 +329,8 @@ export function evidencePrompt(
           : `${id} ${text}`,
     ),
     "Visual and graphics verification: when the change actually affects UI layout, visual rendering, or 2D/3D art assets, independently capture and inspect the rendered output (including matched before/after comparisons for visual quality improvements) and cite the capture paths in evidence.checks (and optionally evidence.graphics). Do not fabricate graphics captures for non-visual code (such as memory management, physics, SLAM/navigation, shader compilation, or backend logic).",
-    "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv and the criteria they prove when ad-hoc verification is supported), set waitSeconds so the finished result comes back in the same call, reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. A receipt counts only for the criteria its command is bound to: the owner's criteria for a listed command, or the criteria given with an argv run. Solla runs commands in an isolated checkout of the exact reviewed commit without touching the Builder's worktree; required runner commands block approval until one passed at this commit.",
+    "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv and the criteria they prove when ad-hoc verification is supported), set waitSeconds so the finished result comes back in the same call, reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. A receipt counts only for the criteria its command is bound to: the owner's criteria for a listed command, or the criteria given with an argv run. Solla runs commands in an isolated checkout of the exact reviewed commit without touching the Builder's worktree; required runner commands block approval until one passed at this commit (item-scoped commands only; whole-system suites are gated at post-merge Deploy unless explicitly requested by the brief).",
+    ...ledgerLines,
     "Missing, stale, failed, skipped or unavailable verification blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
     `When a criterion's only gap is proof that could not be produced here, mark its check unavailable and write the finding as \`${VERIFICATION_ONLY_TAG} C<n>: …\` followed by retest steps. Anything wrong in the work itself, including bugs in runner, CI or receipt code, stays a plain [Blocker] or [Major].`,
     `Unavailable-environment waiver (last resort; an explicit owner waiver above is a separate, independent case): if all code checks pass at or above target grade with zero code defects, zero failed checks, and every locally runnable check green, and a criterion genuinely requires an OS, physical device/hardware, or external environment unavailable from this host (${hostLabel}) with no reachable SSH host, runner, or attested CI, you may waive only that criterion with source reviewer, kind inspection, status waived (explaining in steps and result why execution is unavailable and citing the local verification results in artifact) and pass the review instead of blocking.`,
@@ -332,10 +365,6 @@ function ownerPromptLines(item: Brief) {
     `${ids.join(", ")} ${ids.length === 1 ? "is" : "are"} marked [awaiting owner attestation]. The owner verifies these personally and attests them from the item. Do not submit an evidence.checks entry for them: a reviewer, runner or attested-ci check cited against one is rejected. Leave them out of every grade, Testing included, and list them in your summary as awaiting owner attestation. Still review the code that implements them; defects in that code are ordinary findings.`,
   ];
 }
-
-/** A runner check names its receipt as `receipt:<id>` (or the bare id) in `artifact`. */
-const receiptIdOf = (artifact: string) =>
-  /^(?:receipt:)?([0-9a-f]{32})$/u.exec(artifact.trim())?.[1];
 
 /** Why a proven receipt cannot stand for a criterion its command is not bound to. */
 const runnerBindingMismatch = (criterion: string, receiptId: string, proven: ProvenReceipt) => {

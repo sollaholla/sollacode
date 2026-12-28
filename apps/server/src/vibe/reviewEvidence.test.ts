@@ -7,6 +7,7 @@ import {
   attachCi,
   attestedCiAvailableFor,
   carriedOwnerAttestations,
+  citedRunnerChecks,
   classifyVerificationOnlyFailure,
   criterionNames,
   outstandingOwnerCriteria,
@@ -21,6 +22,7 @@ import {
   reviewRevision,
   reviewCriteria,
   reviewProofBoundToCommit,
+  reviewProofStrictlyBoundToCommit,
 } from "./reviewEvidence.ts";
 import type { ProvenReceipt, RunnerGate } from "./verification/VibeVerification.ts";
 
@@ -1894,5 +1896,68 @@ describe("review proof bound to its commit", () => {
         }),
       }),
     ).toBe(true);
+  });
+
+  it("distinguishes strictly commit-bound proof (owner/attested-ci) from runner checks and formats ledger status in evidencePrompt", () => {
+    const ownerItem = {
+      ...item,
+      description: "## Acceptance\n- [inspection] Inspect the fountain\n- [owner] Play the level",
+    };
+    const runnerChecks = evidence().checks.map((check, index) =>
+      index === 0
+        ? { ...check, source: "runner" as const, artifact: `receipt:${"a".repeat(32)}` }
+        : check,
+    );
+    const ciChecks = evidence().checks.map((check, index) =>
+      index === 0 ? { ...check, source: "attested-ci" as const } : check,
+    );
+    expect(
+      reviewProofStrictlyBoundToCommit(item, { evidence: evidence({ checks: runnerChecks }) }),
+    ).toBe(false);
+    expect(
+      reviewProofStrictlyBoundToCommit(ownerItem, { evidence: evidence({ checks: runnerChecks }) }),
+    ).toBe(true);
+    expect(
+      reviewProofStrictlyBoundToCommit(item, { evidence: evidence({ checks: ciChecks }) }),
+    ).toBe(true);
+    expect(citedRunnerChecks({ evidence: evidence({ checks: runnerChecks }) })).toEqual([
+      { criterion: "C1", receiptId: "a".repeat(32) },
+    ]);
+
+    const promptWithLedger = evidencePrompt(item, round, "darwin", {
+      enabled: true,
+      commit: "1".repeat(40),
+      stage: "review",
+      checks: [
+        {
+          checkId: "unit-tests",
+          scope: "item",
+          adHoc: false,
+          required: true,
+          criteria: ["C1"],
+          status: "valid",
+          inputHash: "2".repeat(64),
+          inputScope: "traced",
+          receiptId: "a".repeat(32),
+          verifiedCommit: "3".repeat(40),
+          carriedForwardFromCommit: "3".repeat(40),
+        },
+        {
+          checkId: "api-tests",
+          scope: "item",
+          adHoc: false,
+          required: false,
+          criteria: ["C2"],
+          status: "stale",
+          verifiedCommit: "4".repeat(40),
+          changedInputs: [{ path: "src/api.ts", category: "production", change: "modified" }],
+        },
+      ],
+    });
+    expect(promptWithLedger).toContain("Verification Ledger Status");
+    expect(promptWithLedger).toContain("VALID `unit-tests`");
+    expect(promptWithLedger).toContain(`receipt:${"a".repeat(32)}`);
+    expect(promptWithLedger).toContain("STALE `api-tests`");
+    expect(promptWithLedger).toContain('"src/api.ts" (production, modified)');
   });
 });

@@ -2118,6 +2118,110 @@ it.effect("vibe_verification answers with the running receipt before a fixed cli
 );
 
 it.effect(
+  "vibe_verification enforces role boundaries for Merge (read-only), Deploy (configured commandId only), and Worker (refused)",
+  () =>
+    Effect.gen(function* () {
+      const calls: Array<string> = [];
+      const receipt = {
+        receiptId: "a".repeat(32),
+        status: "passed" as const,
+        criteria: [],
+        provesCommit: true,
+        startedAt: "2026-12-28T00:00:00.000Z",
+      };
+      const verification = Layer.mock(VibeVerification)({
+        list: (threadId) =>
+          Effect.sync(() => {
+            calls.push(`list:${threadId}`);
+            return { enabled: true, commands: [] };
+          }),
+        get: (threadId, receiptId) =>
+          Effect.sync(() => {
+            calls.push(`get:${threadId}:${receiptId}`);
+            return { receipt: receipt as never, provesCommit: true, artifacts: [] };
+          }),
+        run: (threadId, commandId) =>
+          Effect.sync(() => {
+            calls.push(`run:${threadId}:${commandId}`);
+            return { receipt, reused: false };
+          }),
+      });
+      const asThread = <A, E>(
+        threadId: string,
+        effect: Effect.Effect<A, E, McpInvocationContext.McpInvocationContext | VibeVerification>,
+      ) =>
+        effect.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(McpInvocationContext.McpInvocationContext, {
+                environmentId: EnvironmentId.make("env-test"),
+                threadId: ThreadId.make(threadId),
+                providerSessionId: "session-test",
+                providerInstanceId: ProviderInstanceId.make("mock-provider"),
+                capabilities: new Set<McpInvocationContext.McpCapability>(),
+                issuedAt: 1_700_000_000_000,
+              }),
+              verification,
+            ),
+          ),
+        );
+
+      // Merge Agent: list and get allowed; run refused.
+      yield* asThread("vibe-release:item-1", handleVibeVerification({ action: "list" }));
+      yield* asThread(
+        "vibe-release:item-1",
+        handleVibeVerification({ action: "get", receiptId: receipt.receiptId }),
+      );
+      const mergeRunErr = yield* Effect.flip(
+        asThread(
+          "vibe-release:item-1",
+          handleVibeVerification({ action: "run", commandId: "unit-tests" }),
+        ),
+      );
+      assert.match(mergeRunErr.detail, /read-only/u);
+
+      // Deploy Agent: list, get, and run by commandId allowed; argv and hand-in receiptId refused.
+      yield* asThread("vibe-deploy:rel-1", handleVibeVerification({ action: "list" }));
+      yield* asThread(
+        "vibe-deploy:rel-1",
+        handleVibeVerification({ action: "get", receiptId: receipt.receiptId }),
+      );
+      yield* asThread(
+        "vibe-deploy:rel-1",
+        handleVibeVerification({ action: "run", commandId: "whole-sim" }),
+      );
+      const deployArgvErr = yield* Effect.flip(
+        asThread(
+          "vibe-deploy:rel-1",
+          handleVibeVerification({ action: "run", argv: ["node", "-v"], criteria: ["C1"] }),
+        ),
+      );
+      assert.match(deployArgvErr.detail, /commandId/u);
+      const deployHandInErr = yield* Effect.flip(
+        asThread(
+          "vibe-deploy:rel-1",
+          handleVibeVerification({ action: "run", receiptId: receipt.receiptId, criteria: ["C1"] }),
+        ),
+      );
+      assert.match(deployHandInErr.detail, /commandId/u);
+
+      // Builder worker: refused.
+      const workerErr = yield* Effect.flip(
+        asThread("vibe-item:item-1", handleVibeVerification({ action: "list" })),
+      );
+      assert.match(workerErr.detail, /Reviewer, Merge, or Deploy/u);
+
+      assert.deepStrictEqual(calls, [
+        "list:vibe-release:item-1",
+        `get:vibe-release:item-1:${receipt.receiptId}`,
+        "list:vibe-deploy:rel-1",
+        `get:vibe-deploy:rel-1:${receipt.receiptId}`,
+        "run:vibe-deploy:rel-1:whole-sim",
+      ]);
+    }),
+);
+
+it.effect(
   "vibe_board create_item and update_item resolve and reset per-ticket role model overrides",
   () =>
     Effect.gen(function* () {

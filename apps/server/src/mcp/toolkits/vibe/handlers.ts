@@ -271,10 +271,28 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
   const invocation = yield* McpInvocationContext.McpInvocationContext;
   const threadId = invocation.threadId;
   const input = capToolCallWait("vibe_verification", requested, invocation.toolCallLimitMs);
-  if (!isVibeReviewThreadId(threadId))
+  const isReviewer = isVibeReviewThreadId(threadId);
+  const isMerge = isVibeReleaseThreadId(threadId);
+  const isDeploy = isVibeDeployThreadId(threadId);
+  if (!isReviewer && !isMerge && !isDeploy)
     return yield* new VibeToolError({
       threadId,
-      detail: "Only a Vibe reviewer can use the verification runner.",
+      detail: "Only Vibe Reviewer, Merge, or Deploy chats can use the verification runner.",
+    });
+  if (isMerge && input.action === "run")
+    return yield* new VibeToolError({
+      threadId,
+      detail: "Merge Agent chats have read-only access to vibe_verification (list and get only).",
+    });
+  if (
+    isDeploy &&
+    input.action === "run" &&
+    ((input.argv && input.argv.length > 0) || input.receiptId)
+  )
+    return yield* new VibeToolError({
+      threadId,
+      detail:
+        "Deploy Agent chats can run only owner-configured verification commands by commandId (argv and hand-in receipt binding are reviewer-only).",
     });
   const service = yield* Effect.serviceOption(VibeVerification);
   if (Option.isNone(service))
@@ -320,6 +338,7 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
               argv: input.argv,
               criteria: input.criteria,
               ...(input.includeRoots ? { includeRoots: input.includeRoots } : {}),
+              ...(input.watchPaths ? { watchPaths: input.watchPaths } : {}),
               ...(input.cwd ? { cwd: input.cwd } : {}),
               ...(input.timeoutSeconds !== undefined
                 ? { timeoutSeconds: input.timeoutSeconds }

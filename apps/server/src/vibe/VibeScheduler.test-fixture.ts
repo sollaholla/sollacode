@@ -28,10 +28,14 @@ import { VibeConnectedComputers } from "./connectedDeploys.ts";
 import { vi } from "vite-plus/test";
 import { reviewCriteria, reviewRevision } from "./reviewEvidence.ts";
 import {
+  type CommitChecksReport,
+  type EvaluateCommitChecksInput,
   RUNNER_GATE_TIMEOUT_MS,
   noRunnerGate,
   type RunnerGate,
   VibeVerification,
+  type VibeVerificationError,
+  type VibeVerificationShape,
 } from "./verification/VibeVerification.ts";
 import type { HandInTypecheck } from "./verification/handInTypecheck.ts";
 import { assert } from "@effect/vitest";
@@ -315,7 +319,19 @@ export const makeLayer = (
     readonly realGit?: boolean;
     readonly beforeStatus?: Effect.Effect<void>;
     /** Provides a verification runner that answers every gate with this result. */
-    readonly runnerGate?: RunnerGate | Effect.Effect<RunnerGate>;
+    readonly runnerGate?:
+      | RunnerGate
+      | Effect.Effect<RunnerGate>
+      | ((input: Parameters<VibeVerificationShape["gate"]>[0]) => Effect.Effect<RunnerGate>);
+    /** Provides commit check evaluations for prompt injection tests. */
+    readonly commitChecks?:
+      | CommitChecksReport
+      | Effect.Effect<CommitChecksReport, VibeVerificationError>
+      | ((
+          input: EvaluateCommitChecksInput,
+        ) => Effect.Effect<CommitChecksReport, VibeVerificationError>);
+    /** Provides a custom VibeVerification layer (e.g. a real ledger-backed runner). */
+    readonly verificationLayer?: Layer.Layer<VibeVerification, never, VibeStore>;
     /** Provides a verification runner whose hand-in typecheck answers this way. */
     readonly typecheck?: FakeTypecheck;
   } = {},
@@ -600,16 +616,33 @@ export const makeLayer = (
         Effect.die("No computer should be asked about a deploy."),
     }),
     gitLayer(options.realGit ?? false, options.worktreesDir, options.beforeStatus, world),
-    options.typecheck || options.runnerGate
-      ? Layer.mock(VibeVerification)({
-          gate: () =>
-            Effect.isEffect(options.runnerGate)
-              ? options.runnerGate
-              : Effect.succeed(options.runnerGate ?? noRunnerGate),
-          typecheckHandIn: typecheck.typecheckHandIn,
-          latestTypecheck: typecheck.latestTypecheck,
-        })
-      : Layer.empty,
+    options.verificationLayer
+      ? options.verificationLayer
+      : options.typecheck || options.runnerGate || options.commitChecks
+        ? Layer.mock(VibeVerification)({
+            gate: (input) =>
+              typeof options.runnerGate === "function"
+                ? options.runnerGate(input)
+                : Effect.isEffect(options.runnerGate)
+                  ? options.runnerGate
+                  : Effect.succeed(options.runnerGate ?? noRunnerGate),
+            evaluateCommitChecks: (input) =>
+              typeof options.commitChecks === "function"
+                ? options.commitChecks(input)
+                : Effect.isEffect(options.commitChecks)
+                  ? options.commitChecks
+                  : Effect.succeed(
+                      options.commitChecks ?? {
+                        enabled: false,
+                        commit: input.commit ?? "",
+                        stage: input.stage ?? "review",
+                        checks: [],
+                      },
+                    ),
+            typecheckHandIn: typecheck.typecheckHandIn,
+            latestTypecheck: typecheck.latestTypecheck,
+          })
+        : Layer.empty,
   ).pipe(Layer.provideMerge(storeLayer));
   return VibeSchedulerLive.pipe(Layer.provideMerge(VibeBoardsLive), Layer.provideMerge(hostLayer));
 };

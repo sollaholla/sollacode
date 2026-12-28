@@ -161,6 +161,22 @@ export const CommandCriteria = Schema.Array(CriterionId).check(
   Schema.makeFilter(unique, { expected: "unique criterion IDs" }),
 );
 
+/**
+ * Stage scope of a configured verification command.
+ * - `"item"` (default): per-item check evaluated during Builder/Reviewer/Merge
+ *   and gated as required on review/merge when `required: true`.
+ * - `"whole-system"`: expensive post-merge/deploy whole-system gate owned by
+ *   Deploy on `targetBranch`; excluded from per-branch required blockers.
+ */
+export const VerificationCommandScope = Schema.Literals(["item", "whole-system"]).annotate({
+  expected: '"item" or "whole-system"',
+});
+export type VerificationCommandScope = typeof VerificationCommandScope.Type;
+
+export const commandScope = (
+  command: Pick<VerificationCommand, "scope">,
+): VerificationCommandScope => command.scope ?? "item";
+
 /** Artifact names captured output takes. */
 const RESERVED_RESULTS = new Set(["stdout.txt", "stderr.txt"]);
 
@@ -175,6 +191,14 @@ export const VerificationCommand = Schema.Struct({
   ),
   /** Repository paths to copy. Absent copies the whole tree; present is a partial snapshot. */
   includeRoots: Schema.optionalKey(
+    Schema.Array(RepoPath).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(64),
+      Schema.makeFilter(unique),
+    ),
+  ),
+  /** Additional repository paths whose blob changes invalidate carried-forward receipts. */
+  watchPaths: Schema.optionalKey(
     Schema.Array(RepoPath).check(
       Schema.isMinLength(1),
       Schema.isMaxLength(64),
@@ -215,6 +239,8 @@ export const VerificationCommand = Schema.Struct({
   criteria: Schema.optionalKey(CommandCriteria),
   /** Approval needs a passed receipt of this command for the reviewed commit. */
   required: Schema.optionalKey(Schema.Boolean),
+  /** Stage scope: `"item"` (default per-branch check) or `"whole-system"` (post-merge Deploy gate). */
+  scope: Schema.optionalKey(VerificationCommandScope),
   /** Owner-declared reason this command cannot run here, such as a licensed GPU. */
   unsupported: Schema.optionalKey(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
@@ -330,6 +356,14 @@ function expectedOf(ast: SchemaAST.AST): string {
       return "an object";
     case "Literal":
       return JSON.stringify(ast.literal);
+    case "Union": {
+      const expected = ast.annotations?.expected;
+      if (typeof expected === "string") return expected;
+      if (ast.types.every((member) => member._tag === "Literal")) {
+        return ast.types.map((member) => JSON.stringify(member.literal)).join(" or ");
+      }
+      return "a different value";
+    }
     default: {
       const expected = ast.annotations?.expected;
       return typeof expected === "string" ? expected : "a different value";
@@ -355,10 +389,24 @@ function locatedIssues(
     case "Pointer":
       return locatedIssues(issue.issue, [...path, ...issue.path], out);
     case "Composite":
-    case "AnyOf":
       if (issue.issues.length === 0) return at(`expected ${expectedOf(issue.ast)}`);
       for (const inner of issue.issues) locatedIssues(inner, path, out);
       return;
+    case "AnyOf": {
+      const expected = issue.ast.annotations?.expected;
+      if (typeof expected === "string") return at(`expected ${expected}`);
+      if (
+        issue.ast._tag === "Union" &&
+        issue.ast.types.every((member) => member._tag === "Literal")
+      ) {
+        return at(
+          `expected ${issue.ast.types.map((member) => JSON.stringify(member.literal)).join(" or ")}`,
+        );
+      }
+      if (issue.issues.length === 0) return at(`expected ${expectedOf(issue.ast)}`);
+      for (const inner of issue.issues) locatedIssues(inner, path, out);
+      return;
+    }
     case "Encoding":
       return locatedIssues(issue.issue, path, out);
     case "Filter": {
@@ -498,14 +546,16 @@ function canonical(value: unknown): unknown {
  * Identifies everything about a command that can change its result: the
  * command itself, its environment, readable roots, limits and the pinned
  * sandbox. A receipt only counts for the hash it was produced under. The
- * criteria a command is bound to do not change its result, so rebinding
- * keeps its receipts; the gate reads the current binding instead.
+ * criteria a command is bound to and its stage `scope` are gating policies
+ * rather than execution inputs, so rebinding or re-scoping keeps existing
+ * receipts valid; the gate reads the current policy instead.
  */
 export function commandHash(project: VerificationProject, command: VerificationCommand): string {
-  const { criteria: _binding, ...result } = command;
+  const { criteria: _binding, scope: _scope, watchPaths, ...result } = command;
   const normalizedCommand = {
     ...result,
     resultFiles: command.resultFiles ?? [],
+    ...(watchPaths !== undefined ? { watchPaths } : {}),
   };
   return sha256Hex(
     JSON.stringify(
