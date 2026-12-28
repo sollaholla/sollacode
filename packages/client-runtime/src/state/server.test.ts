@@ -1,9 +1,12 @@
 import {
   EnvironmentId,
   IsoDateTime,
+  NonNegativeInt,
   ProviderDriverKind,
   ProviderInstanceId,
   TrimmedNonEmptyString,
+  type CodexResetFeedStatus,
+  type CodexResetTweetAlert,
   type ProviderAccountSwitchState,
   type ProviderNewModelsAlert,
   type ServerConfig,
@@ -312,6 +315,68 @@ describe("server state projection", () => {
     const projected = Option.getOrThrow(state);
     expect(projected.latestEvent.type).toBe("editorsUpdated");
     expect(projected.providerNewModelAlerts).toEqual([first, second]);
+  });
+
+  it("accumulates deduplicated codexResetTweet alerts and preserves them across subsequent config events and reconnect snapshots", () => {
+    const makeResetAlert = (tweetId: string, text: string): CodexResetTweetAlert => ({
+      tweetId: TrimmedNonEmptyString.make(tweetId),
+      handle: TrimmedNonEmptyString.make("thsottiaux"),
+      authorName: TrimmedNonEmptyString.make("Tibo"),
+      text: TrimmedNonEmptyString.make(text),
+      url: TrimmedNonEmptyString.make(`https://x.com/thsottiaux/status/${tweetId}`),
+      publishedAt: IsoDateTime.make("2026-12-28T00:05:00.000Z"),
+      detectedAt: IsoDateTime.make("2026-12-28T00:06:00.000Z"),
+    });
+
+    const first = makeResetAlert("2137000000000000001", "Codex usage limits reset!");
+    const second = makeResetAlert("2137000000000000002", "Resetting Plus limits now.");
+    const status: CodexResetFeedStatus = {
+      state: "ok",
+      handles: [TrimmedNonEmptyString.make("thsottiaux")],
+      lastCheckedAt: IsoDateTime.make("2026-12-28T00:06:00.000Z"),
+      lastSuccessAt: IsoDateTime.make("2026-12-28T00:06:00.000Z"),
+      lastSource: TrimmedNonEmptyString.make("nitter.perennialte.ch"),
+      consecutiveFailures: NonNegativeInt.make(0),
+    };
+
+    let state = applyServerConfigProjection(Option.none(), snapshotEvent(CONFIG));
+    state = applyServerConfigProjection(state, {
+      version: 1,
+      type: "codexResetTweet",
+      payload: { alert: first },
+    });
+    // Intervening config stream events overwrite latestEvent without dropping codexResetTweetAlerts.
+    state = applyServerConfigProjection(state, {
+      version: 1,
+      type: "settingsUpdated",
+      payload: { settings: CONFIG.settings },
+    });
+    state = applyServerConfigProjection(state, {
+      version: 1,
+      type: "codexResetFeedStatus",
+      payload: { status },
+    });
+    state = applyServerConfigProjection(state, {
+      version: 1,
+      type: "codexResetTweet",
+      payload: { alert: second },
+    });
+    // Duplicate tweetId replay is ignored.
+    state = applyServerConfigProjection(state, {
+      version: 1,
+      type: "codexResetTweet",
+      payload: { alert: first },
+    });
+    // Reconnect snapshot preserves accumulated codexResetTweetAlerts.
+    state = applyServerConfigProjection(
+      state,
+      snapshotEvent({ ...CONFIG, codexResetFeedStatus: status }),
+    );
+
+    const projected = Option.getOrThrow(state);
+    expect(projected.latestEvent.type).toBe("snapshot");
+    expect(projected.codexResetTweetAlerts).toEqual([first, second]);
+    expect(projected.config.codexResetFeedStatus).toEqual(status);
   });
 
   it("retains welcome when a ready event follows in the same stream chunk", () => {

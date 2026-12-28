@@ -668,6 +668,22 @@ function VibeProjectCard({
             {board.deployFailures!.length === 1
               ? "1 deploy failed"
               : `${board.deployFailures!.length} deploys failed`}
+            {(board.pausedDeploys?.length ?? 0) > 0
+              ? ` · ${board.pausedDeploys!.length} deploy paused`
+              : ""}
+            {board.counts.needsYou > 0 ? ` · ${board.counts.needsYou} needs you` : ""}
+          </span>
+        </div>
+      ) : board && (board.pausedDeploys?.length ?? 0) > 0 ? (
+        <div
+          data-slot="vibe-overview-paused-deploy"
+          className="flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300"
+        >
+          <AlertCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 truncate">
+            {board.pausedDeploys!.length === 1
+              ? "Deploy paused on usage limit"
+              : `${board.pausedDeploys!.length} deploys paused on usage limit`}
             {board.counts.needsYou > 0 ? ` · ${board.counts.needsYou} needs you` : ""}
           </span>
         </div>
@@ -952,6 +968,7 @@ export function VibeOverviewPage() {
               counts: board?.counts,
               failedDeployCount: board?.deployFailures?.length,
               activeDeployCount: board?.activeDeployCount,
+              pausedDeployCount: board?.pausedDeploys?.length,
             })
           : null;
         entries.push({

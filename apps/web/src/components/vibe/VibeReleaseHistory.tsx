@@ -9,6 +9,7 @@ import type {
   VibeReleaseHistoryCursor,
   VibeReleaseHistoryEntry,
   VibeReleaseId,
+  VibeStopPausedDeployMode,
 } from "@t3tools/contracts";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
@@ -31,6 +32,8 @@ import {
   GitBranchIcon,
   HistoryIcon,
   LoaderCircleIcon,
+  PauseCircleIcon,
+  PlayIcon,
   RocketIcon,
   SkipForwardIcon,
   TagIcon,
@@ -75,7 +78,7 @@ function deployStatusBadge(
 ): {
   readonly label: string;
   readonly className: string;
-  readonly icon: "clock" | "upload" | "check" | "alert" | "skip";
+  readonly icon: "clock" | "upload" | "check" | "alert" | "skip" | "pause";
 } | null {
   const deployable = isVibeReleaseDeployable(entry);
   // A versionless release is never deployed, so a hold left on one asks for nothing.
@@ -94,6 +97,14 @@ function deployStatusBadge(
         icon: "clock",
       };
     case "running":
+      if (entry.deployPaused) {
+        return {
+          label: "Deploy paused · usage limit",
+          className:
+            "border border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-300",
+          icon: "pause",
+        };
+      }
       return {
         label: "Deploying…",
         className: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
@@ -198,6 +209,8 @@ export function ReleaseHistoryRow({
   onDeployRelease,
   onCancelAutoDeploy,
   onAcknowledgeDeployFailure,
+  onResumePausedDeploy,
+  onStopPausedDeploy,
   onOpenThread,
   onViewDetails,
 }: {
@@ -223,6 +236,14 @@ export function ReleaseHistoryRow({
   readonly onAcknowledgeDeployFailure?:
     | ((entry: VibeReleaseHistoryEntry) => Promise<void>)
     | undefined;
+  readonly onResumePausedDeploy?: ((entry: VibeReleaseHistoryEntry) => Promise<void>) | undefined;
+  readonly onStopPausedDeploy?:
+    | ((
+        entry: VibeReleaseHistoryEntry,
+        mode: VibeStopPausedDeployMode,
+        trigger?: HTMLElement | null,
+      ) => void)
+    | undefined;
   readonly onDeployRelease?: ((releaseId: VibeReleaseId) => void) | undefined;
   readonly onCancelAutoDeploy?: ((releaseId: VibeReleaseId) => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
@@ -232,6 +253,8 @@ export function ReleaseHistoryRow({
   const formattedTime = useMemo(() => formatShortTimestamp(timestamp), [timestamp]);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
+  const [resumingPaused, setResumingPaused] = useState(false);
+  const resumingPausedRef = useRef(false);
   const statusRef = useRef<HTMLSpanElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   const fallbackRef = useRef(afterRemovalFocus);
@@ -263,6 +286,17 @@ export function ReleaseHistoryRow({
       setPending(false);
     }
   };
+  const resumePausedDeploy = async () => {
+    if (!onResumePausedDeploy || resumingPausedRef.current) return;
+    resumingPausedRef.current = true;
+    setResumingPaused(true);
+    try {
+      await onResumePausedDeploy(entry);
+    } finally {
+      resumingPausedRef.current = false;
+      setResumingPaused(false);
+    }
+  };
   const effectiveDeployConfigured = entry.deployConfigured ?? deployConfigured;
   const isWorkspaceDeploy =
     entry.baseBranch === null &&
@@ -281,6 +315,7 @@ export function ReleaseHistoryRow({
     !supersededByDeploy && !blockedByNewerDeploy && hasUnacknowledgedDeployFailure(entry);
   const canAcknowledgeFailure = unacknowledgedFailure && onAcknowledgeDeployFailure !== undefined;
   const isDeployInFlight = deployingReleaseId === entry.releaseId;
+  const isPausedDeploy = entry.deployStatus === "running" && entry.deployPaused != null;
   const isSettlingQueuedDeploy = entry.deployStatus === "queued" && Boolean(entry.deployNotBefore);
   const isActiveNonSettlingDeploy =
     (entry.deployStatus === "queued" && !isSettlingQueuedDeploy) ||
@@ -305,12 +340,15 @@ export function ReleaseHistoryRow({
   }, []);
   const deployable = isVibeReleaseDeployable(entry);
   const showActiveDeployStatusButton =
+    !isPausedDeploy &&
     entry.status === "shipped" &&
     effectiveDeployConfigured &&
     !supersededByDeploy &&
     !blockedByNewerDeploy &&
     deployable &&
     (isDeployInFlight || isOptimisticallyQueued || isActiveNonSettlingDeploy);
+  const canResumePausedDeploy = isPausedDeploy && onResumePausedDeploy !== undefined;
+  const canStopPausedDeploy = isPausedDeploy && onStopPausedDeploy !== undefined;
   const canTriggerDeploy =
     entry.status === "shipped" &&
     effectiveDeployConfigured &&
@@ -429,6 +467,8 @@ export function ReleaseHistoryRow({
                     <AlertTriangleIcon className="size-2.5" aria-hidden="true" />
                   ) : deployBadge.icon === "skip" ? (
                     <SkipForwardIcon className="size-2.5" aria-hidden="true" />
+                  ) : deployBadge.icon === "pause" ? (
+                    <PauseCircleIcon className="size-2.5" aria-hidden="true" />
                   ) : (
                     <CloudUploadIcon className="size-2.5" aria-hidden="true" />
                   )}
@@ -609,6 +649,8 @@ export function ReleaseHistoryRow({
       ) : null}
 
       {canAcknowledgeFailure ||
+      canResumePausedDeploy ||
+      canStopPausedDeploy ||
       canTriggerDeploy ||
       showActiveDeployStatusButton ||
       (entry.deployThreadId && onOpenThread) ||
@@ -644,6 +686,49 @@ export function ReleaseHistoryRow({
               ))
             : null}
           <DeployChatLink threadId={entry.deployThreadId} onOpenThread={onOpenThread} />
+          {canStopPausedDeploy ? (
+            <>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={busy || resumingPaused}
+                aria-label={`Mark paused deploy failed for ${releaseLabel}`}
+                onClick={(event) => onStopPausedDeploy(entry, "fail", event.currentTarget)}
+              >
+                Mark failed
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="border-rose-500/35 text-rose-700 hover:bg-rose-500/10 dark:text-rose-300"
+                disabled={busy || resumingPaused}
+                aria-label={`Abandon paused deploy for ${releaseLabel}`}
+                onClick={(event) => onStopPausedDeploy(entry, "abandon", event.currentTarget)}
+              >
+                Abandon deploy
+              </Button>
+            </>
+          ) : null}
+          {canResumePausedDeploy ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="default"
+              disabled={busy || resumingPaused}
+              aria-busy={resumingPaused || undefined}
+              aria-label={`Resume deploy for ${releaseLabel}`}
+              onClick={() => void resumePausedDeploy()}
+            >
+              {resumingPaused ? (
+                <LoaderCircleIcon className="size-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <PlayIcon className="size-3" aria-hidden="true" />
+              )}
+              {resumingPaused ? "Resuming…" : "Resume deploy"}
+            </Button>
+          ) : null}
           {canAcknowledgeFailure ? (
             <Button
               type="button"
@@ -702,6 +787,7 @@ type DeployDetailsEntry = Pick<
   | "deployAbandonedAt"
   | "deployAbandonNote"
 > & {
+  readonly deployPaused?: VibeReleaseHistoryEntry["deployPaused"] | undefined;
   readonly deployApprovalRequired?: boolean | undefined;
 };
 
@@ -758,7 +844,34 @@ function DeployDetails({
           ) : null}
         </div>
       ) : null}
-      {entry.deployStatus === "running" && entry.deployEstimatedCompletionAt ? (
+      {entry.deployStatus === "running" && entry.deployPaused ? (
+        <div
+          data-slot="deploy-paused-banner"
+          className="flex flex-col gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-caption leading-snug text-amber-900 dark:text-amber-200"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5 font-medium">
+            <span className="inline-flex items-center gap-1">
+              <PauseCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              Paused on usage limit
+            </span>
+            <time dateTime={entry.deployPaused.at} className="text-micro font-normal opacity-80">
+              {formatShortTimestamp(entry.deployPaused.at)}
+            </time>
+          </div>
+          <VibeCollapsibleText
+            text={entry.deployPaused.message}
+            expandLabel="Show full pause details"
+            maxExpandedHeightClassName="max-h-56"
+          />
+          <p className="text-micro opacity-85">
+            Switching the Deploy chat model or board Deploy Agent model resumes this same chat where
+            it left off. Any queued deploys behind this one stay waiting in line.
+          </p>
+        </div>
+      ) : null}
+      {entry.deployStatus === "running" &&
+      !entry.deployPaused &&
+      entry.deployEstimatedCompletionAt ? (
         <VibeDeployEtaProgress entry={entry} variant="card" />
       ) : null}
       {entry.deployError ? (

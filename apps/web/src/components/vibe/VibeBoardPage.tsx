@@ -156,6 +156,7 @@ import {
   LoaderCircleIcon,
   MessageCircleQuestionIcon,
   PaperclipIcon,
+  PauseCircleIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -5134,12 +5135,24 @@ export function VibeBoardPage({
       snapshot?.activeDeployCount ?? snapshot?.recentReleases.filter(isActiveDeploy).length ?? 0,
     [snapshot?.activeDeployCount, snapshot?.recentReleases],
   );
+  const pausedDeployCount = useMemo(
+    () =>
+      snapshot?.recentReleases.filter(
+        (entry) => entry.deployStatus === "running" && entry.deployPaused != null,
+      ).length ?? 0,
+    [snapshot?.recentReleases],
+  );
   const primaryActiveDeployRelease = useMemo(
     () =>
       snapshot?.recentReleases.find(
-        (entry) => entry.deployStatus === "running" && Boolean(entry.deployEstimatedCompletionAt),
+        (entry) =>
+          entry.deployStatus === "running" &&
+          entry.deployPaused == null &&
+          Boolean(entry.deployEstimatedCompletionAt),
       ) ??
-      snapshot?.recentReleases.find((entry) => entry.deployStatus === "running") ??
+      snapshot?.recentReleases.find(
+        (entry) => entry.deployStatus === "running" && entry.deployPaused == null,
+      ) ??
       null,
     [snapshot?.recentReleases],
   );
@@ -5252,7 +5265,11 @@ export function VibeBoardPage({
   }, [snapshot?.recentReleases]);
   const manualDeployBannerStatus = useMemo(() => {
     if (manualDeployBanner === null) return null;
-    if (manualDeployBanner.status === "running") return "running" as const;
+    if (manualDeployBanner.status === "running") {
+      return manualDeployBanner.latestRelease.deployPaused != null
+        ? ("paused" as const)
+        : ("running" as const);
+    }
     if (manualDeployBanner.status === "queued") return "queued" as const;
     if (manualDeployingReleaseId === manualDeployBanner.latestRelease.releaseId) {
       return "pending" as const;
@@ -5288,6 +5305,7 @@ export function VibeBoardPage({
         activeAgents,
         counts: countVibeWorkingItems(snapshot?.items ?? []),
         activeDeployCount,
+        pausedDeployCount,
         isHeld: Boolean(blocker?.deployRecovery) || failedDeployCount > 0,
         deployMode,
         failedDeployCount,
@@ -5297,6 +5315,7 @@ export function VibeBoardPage({
       activeAgents,
       snapshot?.items,
       activeDeployCount,
+      pausedDeployCount,
       blocker?.deployRecovery,
       board?.status,
       deployMode,
@@ -6723,16 +6742,19 @@ export function VibeBoardPage({
   const mobileMenuIndicatorClass =
     failedDeployCount > 0
       ? "bg-rose-600"
-      : readyToReleaseItems.length > 0
-        ? "bg-emerald-600"
-        : dirtyRoleCount > 0 || activeTagFilterCount > 0
-          ? "bg-primary"
-          : showOverflowActivityIndicator
-            ? "bg-sky-500"
-            : null;
+      : pausedDeployCount > 0
+        ? "bg-amber-500"
+        : readyToReleaseItems.length > 0
+          ? "bg-emerald-600"
+          : dirtyRoleCount > 0 || activeTagFilterCount > 0
+            ? "bg-primary"
+            : showOverflowActivityIndicator
+              ? "bg-sky-500"
+              : null;
 
   const mobileMenuAttentionNotes = [
     failedDeployCount > 0 ? "deploy failed" : null,
+    pausedDeployCount > 0 ? "deploy paused on usage limit" : null,
     readyToReleaseItems.length > 0 ? `${readyToReleaseItems.length} ready to merge` : null,
     dirtyRoleCount > 0
       ? `${dirtyRoleCount} unsaved model ${dirtyRoleCount === 1 ? "change" : "changes"}`
@@ -6740,7 +6762,7 @@ export function VibeBoardPage({
     activeTagFilterCount > 0
       ? `${activeTagFilterCount} active ${activeTagFilterCount === 1 ? "filter" : "filters"}`
       : null,
-    activeDeployCount > 0 ? "deploying" : null,
+    activeDeployCount > pausedDeployCount ? "deploying" : null,
     boardSteeringActive ? "steering active" : null,
     boardTerminalWorking ? "project terminal running" : null,
   ].filter((note): note is string => note !== null);
@@ -6887,7 +6909,7 @@ export function VibeBoardPage({
                   <VibeBoardStatusBadge
                     status={displayStatus}
                     onClick={
-                      displayStatus.kind === "deploying"
+                      displayStatus.kind === "deploying" || displayStatus.kind === "deploy-paused"
                         ? () => openReleaseDialog("deploy")
                         : undefined
                     }
@@ -7061,6 +7083,10 @@ export function VibeBoardPage({
                             {failedDeployCount > 0 ? (
                               <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-micro font-semibold leading-none text-white">
                                 Deploy failed
+                              </span>
+                            ) : pausedDeployCount > 0 ? (
+                              <span className="inline-flex h-4 items-center rounded-full bg-amber-500/20 px-1.5 text-micro font-semibold leading-none text-amber-800 dark:text-amber-300">
+                                Deploy paused
                               </span>
                             ) : readyToReleaseItems.length > 0 ? (
                               <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-micro font-semibold leading-none tabular-nums text-white">
@@ -7348,10 +7374,12 @@ export function VibeBoardPage({
                         : VIBE_TOPBAR_OUTLINE_BUTTON_CLASS,
                       failedDeployCount > 0
                         ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
-                        : readyToReleaseItems.length > 0
-                          ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200"
-                          : activeDeployCount > 0 &&
-                            "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:text-sky-200",
+                        : pausedDeployCount > 0
+                          ? "border-amber-500/40 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-200"
+                          : readyToReleaseItems.length > 0
+                            ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200"
+                            : activeDeployCount > 0 &&
+                              "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:text-sky-200",
                     )}
                     ref={desktopReleaseRef}
                     onClick={() => openReleaseDialog()}
@@ -7361,6 +7389,10 @@ export function VibeBoardPage({
                     {failedDeployCount > 0 ? (
                       <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-micro font-semibold leading-none text-white">
                         Deploy failed
+                      </span>
+                    ) : pausedDeployCount > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-amber-500/20 px-1.5 text-micro font-semibold leading-none text-amber-800 dark:text-amber-200">
+                        Deploy paused
                       </span>
                     ) : readyToReleaseItems.length > 0 ? (
                       <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-micro font-semibold leading-none tabular-nums text-white">
@@ -9424,18 +9456,32 @@ export function VibeBoardPage({
                       </>
                     }
                   >
-                    {activeDeployCount > 0 && manualDeployBannerStatus !== "running" ? (
+                    {activeDeployCount > 0 &&
+                    manualDeployBannerStatus !== "running" &&
+                    manualDeployBannerStatus !== "paused" ? (
                       <div
                         data-slot="vibe-active-deployments-banner"
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 p-2 text-xs text-sky-900 dark:text-sky-200"
+                        className={cn(
+                          "flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2 text-xs",
+                          pausedDeployCount > 0
+                            ? "border-amber-500/35 bg-amber-500/12 text-amber-900 dark:text-amber-200"
+                            : "border-sky-500/30 bg-sky-500/10 text-sky-900 dark:text-sky-200",
+                        )}
                       >
                         <span
                           role="status"
                           className="inline-flex items-center gap-1.5 font-medium"
                         >
-                          <RocketIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                          {activeDeployCount} active{" "}
-                          {activeDeployCount === 1 ? "deployment" : "deployments"}
+                          {pausedDeployCount > 0 ? (
+                            <PauseCircleIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                          ) : (
+                            <RocketIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                          )}
+                          {pausedDeployCount > 0
+                            ? activeDeployCount > pausedDeployCount
+                              ? `Deploy paused (usage limit) · ${activeDeployCount - pausedDeployCount} queued`
+                              : "Deploy paused (usage limit)"
+                            : `${activeDeployCount} active ${activeDeployCount === 1 ? "deployment" : "deployments"}`}
                         </span>
                         <Button
                           type="button"
@@ -9461,7 +9507,9 @@ export function VibeBoardPage({
                           />
                         ) : null}
                       </div>
-                    ) : manualDeployBannerStatus === "running" && activeDeployCount > 1 ? (
+                    ) : (manualDeployBannerStatus === "running" ||
+                        manualDeployBannerStatus === "paused") &&
+                      activeDeployCount > 1 ? (
                       <div
                         data-slot="vibe-active-deployments-banner"
                         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 p-2 text-xs text-sky-900 dark:text-sky-200"
@@ -9499,14 +9547,16 @@ export function VibeBoardPage({
                         data-deploy-status={manualDeployBannerStatus}
                         className={cn(
                           "flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2 text-xs",
-                          manualDeployBannerStatus === "running"
-                            ? "border-sky-500/35 bg-sky-500/10 text-sky-950 dark:text-sky-100"
-                            : manualDeployBannerStatus === "pending" ||
-                                manualDeployBannerStatus === "queued"
-                              ? "border-slate-500/30 bg-slate-500/10 text-slate-950 dark:text-slate-100"
-                              : manualDeployBanner.latestRelease.deployApprovalRequired
-                                ? "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100"
-                                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100",
+                          manualDeployBannerStatus === "paused"
+                            ? "border-amber-500/35 bg-amber-500/12 text-amber-950 dark:text-amber-100"
+                            : manualDeployBannerStatus === "running"
+                              ? "border-sky-500/35 bg-sky-500/10 text-sky-950 dark:text-sky-100"
+                              : manualDeployBannerStatus === "pending" ||
+                                  manualDeployBannerStatus === "queued"
+                                ? "border-slate-500/30 bg-slate-500/10 text-slate-950 dark:text-slate-100"
+                                : manualDeployBanner.latestRelease.deployApprovalRequired
+                                  ? "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100"
+                                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100",
                         )}
                       >
                         <div
@@ -9514,7 +9564,12 @@ export function VibeBoardPage({
                           aria-live="polite"
                           className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1"
                         >
-                          {manualDeployBusy ? (
+                          {manualDeployBannerStatus === "paused" ? (
+                            <PauseCircleIcon
+                              aria-hidden="true"
+                              className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                            />
+                          ) : manualDeployBusy ? (
                             <LoaderCircleIcon
                               aria-hidden="true"
                               className={cn(
@@ -9536,26 +9591,30 @@ export function VibeBoardPage({
                             />
                           )}
                           <span className="font-medium">
-                            {manualDeployBannerStatus === "running"
-                              ? "Deploying"
-                              : manualDeployBannerStatus === "pending" ||
-                                  manualDeployBannerStatus === "queued"
-                                ? "Deploy queued"
-                                : manualDeployBanner.latestRelease.deployApprovalRequired
-                                  ? "Deploy approval"
-                                  : "Ready to deploy"}
+                            {manualDeployBannerStatus === "paused"
+                              ? "Deploy paused"
+                              : manualDeployBannerStatus === "running"
+                                ? "Deploying"
+                                : manualDeployBannerStatus === "pending" ||
+                                    manualDeployBannerStatus === "queued"
+                                  ? "Deploy queued"
+                                  : manualDeployBanner.latestRelease.deployApprovalRequired
+                                    ? "Deploy approval"
+                                    : "Ready to deploy"}
                           </span>
                           <span
                             className={cn(
                               "inline-flex max-w-full items-center truncate rounded-full border px-1.5 py-0.5 font-mono text-micro font-semibold leading-none",
-                              manualDeployBannerStatus === "running"
-                                ? "border-sky-500/35 bg-background/75 text-sky-900 dark:bg-sky-500/15 dark:text-sky-200"
-                                : manualDeployBannerStatus === "pending" ||
-                                    manualDeployBannerStatus === "queued"
-                                  ? "border-slate-500/35 bg-background/75 text-slate-900 dark:bg-slate-500/15 dark:text-slate-200"
-                                  : manualDeployBanner.latestRelease.deployApprovalRequired
-                                    ? "border-amber-500/35 bg-background/75 text-amber-900 dark:bg-amber-500/15 dark:text-amber-200"
-                                    : "border-emerald-500/35 bg-background/75 text-emerald-900 dark:bg-emerald-500/15 dark:text-emerald-200",
+                              manualDeployBannerStatus === "paused"
+                                ? "border-amber-500/35 bg-background/75 text-amber-900 dark:bg-amber-500/15 dark:text-amber-200"
+                                : manualDeployBannerStatus === "running"
+                                  ? "border-sky-500/35 bg-background/75 text-sky-900 dark:bg-sky-500/15 dark:text-sky-200"
+                                  : manualDeployBannerStatus === "pending" ||
+                                      manualDeployBannerStatus === "queued"
+                                    ? "border-slate-500/35 bg-background/75 text-slate-900 dark:bg-slate-500/15 dark:text-slate-200"
+                                    : manualDeployBanner.latestRelease.deployApprovalRequired
+                                      ? "border-amber-500/35 bg-background/75 text-amber-900 dark:bg-amber-500/15 dark:text-amber-200"
+                                      : "border-emerald-500/35 bg-background/75 text-emerald-900 dark:bg-emerald-500/15 dark:text-emerald-200",
                             )}
                           >
                             {manualDeployLabel}
@@ -9567,7 +9626,8 @@ export function VibeBoardPage({
                           ) : null}
                         </div>
                         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                          {manualDeployBusy && manualDeployBanner.latestRelease.deployThreadId ? (
+                          {(manualDeployBusy || manualDeployBannerStatus === "paused") &&
+                          manualDeployBanner.latestRelease.deployThreadId ? (
                             <Button
                               type="button"
                               size="xs"
@@ -9589,7 +9649,8 @@ export function VibeBoardPage({
                               Deploy chat
                             </Button>
                           ) : null}
-                          {manualDeployBannerStatus === "running" ? (
+                          {manualDeployBannerStatus === "running" ||
+                          manualDeployBannerStatus === "paused" ? (
                             activeDeployCount <= 1 ? (
                               <Button
                                 type="button"

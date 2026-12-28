@@ -304,3 +304,56 @@ it("closes an active deploy failure toast when the overview drops the cleared de
     await act(async () => root.unmount());
   }
 });
+
+it("announces paused deploys on usage limit as warning toasts and closes them once resumed", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const root = createRoot(document.createElement("div"));
+  const renderPaused = async (
+    pausedDeploys: ReadonlyArray<{
+      releaseId: string;
+      releaseVersion: string | null;
+      deployThreadId: string | null;
+      reason: "usage-limit";
+      message: string;
+      at: string;
+    }>,
+  ) => {
+    fixture.overview = AsyncResult.success({
+      boards: [
+        {
+          projectId: "proj-1",
+          ...(pausedDeploys.length > 0 ? { pausedDeploys } : {}),
+        },
+      ],
+    });
+    await act(async () => {
+      for (const listener of fixture.listeners) listener();
+      root.render(<VibeNotificationHost />);
+    });
+  };
+  try {
+    await renderPaused([]);
+    await renderPaused([
+      {
+        releaseId: "rel-paused-1",
+        releaseVersion: "v0.1.99",
+        deployThreadId: "vibe-deploy:proj-1",
+        reason: "usage-limit",
+        message: "Deploy Agent paused on a provider usage limit.",
+        at: "2026-12-28T15:00:00.000Z",
+      },
+    ]);
+    expect(fixture.add).toHaveBeenCalledTimes(1);
+    expect(fixture.add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Vibe · Vibe board deploy paused on usage limit",
+        type: "warning",
+      }),
+    );
+    await renderPaused([]);
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

@@ -32,6 +32,7 @@ import {
   ChatHistoryCleanupPreview,
   ChatHistoryCleanupPreviewInput,
   ChatHistoryCleanupResult,
+  CodexResetFeedStatus,
   ProjectStorageError,
   ProjectStorageInput,
   ProjectStorageResult,
@@ -124,6 +125,12 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
     instanceId: Schema.optional(ProviderInstanceId),
   }),
   success: ServerProviderUpdatedPayload,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerCheckCodexResetFeedRpc = Rpc.make(WS_METHODS.serverCheckCodexResetFeed, {
+  payload: Schema.Struct({}),
+  success: CodexResetFeedStatus,
   error: EnvironmentAuthorizationError,
 });
 

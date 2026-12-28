@@ -121,6 +121,7 @@ import {
   type VibeClearDoneResult,
   type VibeDeployAttemptsInput,
   type VibeDeployAttemptsPage,
+  type VibeDeployStopIntent,
   type VibeDisciplineGrade,
   type VibeReviewEvidence,
   type VibeError,
@@ -156,6 +157,8 @@ import {
   type VibeReleaseAcknowledgeDeployFailureInput,
   type VibeReleaseDeployInput,
   type VibeReleaseHistoryEntry,
+  type VibeResumePausedDeployInput,
+  type VibeStopPausedDeployInput,
   type VibeReleaseHistoryInput,
   type VibeReleaseHistoryPage,
   type VibeReleaseMemberOutcome,
@@ -663,6 +666,8 @@ const DEPLOY_RESOLUTION_ITEM_PREFIX = "deploy-resolution-";
 /** Bound drain-reachable orchestration dispatches and filesystem probes inside VibeBoards. */
 const VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 const VIBE_BOARDS_FS_TIMEOUT_MS = 15_000;
+/** How long a scratch sweep waits to learn which provider sessions are open. */
+const VIBE_SCRATCH_SESSIONS_TIMEOUT_MS = 500;
 /** Sizes on cards: measured again when the item changed, or after this long anyway. */
 const WORKTREE_SIZE_MAX_AGE_MS = 6 * 60 * 60_000;
 const WORKTREE_SIZE_MIN_AGE_MS = 15 * 60_000;
@@ -1008,6 +1013,12 @@ export interface VibeBoardsShape {
     itemId: VibeItemId,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly deployDirectoryIdentity: (root: string) => Effect.Effect<string | null>;
+  /** Resolves the effective Deploy Agent model from workspace and board settings. */
+  readonly resolveDeployModel: (
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+    root: string,
+  ) => Effect.Effect<ModelSelection | null, VibeError>;
   readonly addNote: (input: {
     readonly item: VibeItemRecord;
     readonly kind: VibeNoteKind;
@@ -1469,6 +1480,12 @@ export interface VibeBoardsShape {
   ) => Effect.Effect<VibeDeployAttemptsPage, VibeError>;
   readonly acknowledgeDeployFailure: (
     input: VibeReleaseAcknowledgeDeployFailureInput,
+  ) => Effect.Effect<VibeReleaseHistoryEntry, VibeError>;
+  readonly resumePausedDeploy: (
+    input: VibeResumePausedDeployInput,
+  ) => Effect.Effect<VibeReleaseHistoryEntry, VibeError>;
+  readonly stopPausedDeploy: (
+    input: VibeStopPausedDeployInput,
   ) => Effect.Effect<VibeReleaseHistoryEntry, VibeError>;
   readonly carryCandidates: (
     release: VibeReleaseRecord,
@@ -2355,6 +2372,15 @@ export function toVibeReleaseHistoryEntry(
     createdAt: record.createdAt,
     shippedAt: record.shippedAt,
     deployStatus: record.deployStatus === "approval-required" ? null : record.deployStatus,
+    ...(record.deployStatus === "running" && record.deployPaused
+      ? {
+          deployPaused: {
+            reason: record.deployPaused.reason,
+            message: record.deployPaused.message,
+            at: record.deployPaused.at,
+          },
+        }
+      : {}),
     deployApprovalRequired: record.deployStatus === "approval-required",
     deployThreadId: record.deployThreadId ?? null,
     deploySummary: record.duplicateOf
@@ -2367,7 +2393,9 @@ export function toVibeReleaseHistoryEntry(
       : (record.deploySummary ?? null),
     deployError: record.deployError ?? null,
     deployStartedAt: record.deployStartedAt ?? null,
-    ...(record.deployStatus === "running" && record.deployEstimatedCompletionAt
+    ...(record.deployStatus === "running" &&
+    !record.deployPaused &&
+    record.deployEstimatedCompletionAt
       ? {
           deployEstimatedCompletionAt: record.deployEstimatedCompletionAt,
           ...(record.deployEtaUpdatedAt ? { deployEtaUpdatedAt: record.deployEtaUpdatedAt } : {}),
@@ -2422,6 +2450,7 @@ export function makeInitialReleaseRecord(
   return {
     ...input,
     deployStatus: null,
+    deployPaused: null,
     deployThreadId: null,
     deploySummary: null,
     deployError: null,
@@ -2454,6 +2483,7 @@ export function clearCancelledVibeDeploy(
     deployExecution: null,
     deployNotBefore: null,
     deployStatus: null,
+    deployPaused: null,
     deployThreadId: preserveThread ? release.deployThreadId : null,
     deploySummary: preserveThread ? release.deploySummary : null,
     deployError: preserveThread ? release.deployError : null,
@@ -3202,6 +3232,39 @@ export const make = Effect.gen(function* () {
       }
     }).pipe(Effect.ignoreCause({ log: false }));
 
+  /**
+   * Chats and jobs whose managed scratch folder must stay, or null when the store cannot
+   * say. `complete` is false when the open provider sessions could not be read. A session
+   * keeps its folder until it closes, because its process still has the path in its
+   * environment and a later turn may use it.
+   */
+  const loadActiveScratchOwners = Effect.gen(function* () {
+    const [storedThreadIds, deployments] = yield* Effect.all([
+      Effect.flatMap(Clock.currentTimeMillis, store.listActiveScratchThreadIds),
+      store.listActiveDeploys(),
+    ]);
+    const activeThreadIds = new Set<string>(storedThreadIds);
+    const sessions = Option.isSome(providerService)
+      ? yield* providerService.value.listSessions({ includeStale: true }).pipe(
+          Effect.timeoutOption(Duration.millis(VIBE_SCRATCH_SESSIONS_TIMEOUT_MS)),
+          Effect.catchDefect(() => Effect.succeedNone),
+        )
+      : Option.some<ReadonlyArray<ProviderSession>>([]);
+    for (const session of Option.getOrElse(sessions, () => [])) {
+      if (session.status !== "closed") activeThreadIds.add(session.threadId);
+    }
+    return {
+      activeThreadIds,
+      // Chats without a managed worktree record their own thread id as the job.
+      activeJobIds: new Set<string>([
+        ...activeThreadIds,
+        ...deployments.map((release) => release.releaseId),
+        ...activeVerificationRunPaths(),
+      ]),
+      complete: Option.isSome(sessions),
+    };
+  }).pipe(Effect.orElseSucceed(() => null));
+
   const runManagedScratchAndCacheHygiene = (options?: {
     readonly includeNotes?: boolean;
   }): Effect.Effect<ReadonlyArray<string>> =>
@@ -3216,12 +3279,30 @@ export const make = Effect.gen(function* () {
       const activeRunPaths = activeVerificationRunPaths();
       for (const runPath of activeRunPaths) activeWorktreePaths.add(runPath);
 
-      if (scratchRoot) {
+      const scratchOwners = scratchRoot ? yield* loadActiveScratchOwners : null;
+      if (scratchRoot && ownership !== null && scratchOwners !== null) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
         const sweptScratch = yield* Effect.tryPromise(() =>
           sweepOrphanedScratchDirs({
             scratchRoot,
             activeWorktreePaths,
-            activeJobIds: activeRunPaths,
+            activeJobIds: scratchOwners.activeJobIds,
+            activeThreadIds: scratchOwners.activeThreadIds,
+            ownershipIncomplete: !scratchOwners.complete,
+            // A chat can start or resume while earlier folders are being swept.
+            stillInactive: ({ jobId, threadId }) =>
+              runPromise(
+                Effect.map(
+                  loadActiveScratchOwners,
+                  (latest) =>
+                    latest !== null &&
+                    (latest.complete || !scratchOwners.complete) &&
+                    !(threadId && latest.activeThreadIds.has(threadId)) &&
+                    !(jobId && latest.activeJobIds.has(jobId)),
+                ),
+              ),
+            nowMs,
             ...(hostPlatform ? { platform: hostPlatform } : {}),
           }),
         ).pipe(
@@ -3334,7 +3415,7 @@ export const make = Effect.gen(function* () {
       const externalRules = resolveDefaultExternalWorktreeCacheRules(
         hostPlatform ? { platform: hostPlatform } : {},
       );
-      if (externalRules.length > 0) {
+      if (externalRules.length > 0 && ownership !== null) {
         const protectedExternalPaths = new Set<string>(activeWorktreePaths);
         const allBoards = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
         for (const board of allBoards) {
@@ -4669,6 +4750,24 @@ export const make = Effect.gen(function* () {
   const deployDirectoryIdentity = (root: string) =>
     vibeDirectoryIdentity(root, isForbiddenRepository);
 
+  const resolveDeployModel: VibeBoardsShape["resolveDeployModel"] = Effect.fn(
+    "VibeBoards.resolveDeployModel",
+  )(function* (board, context, root) {
+    const settings = yield* workspaceSettings(board, context, root);
+    return (
+      settings.deployModelSelection ??
+      board.releaseModelSelection ??
+      board.reviewerModelSelection ??
+      board.modelSelection ??
+      context.defaultModelSelection ??
+      Option.getOrNull(
+        yield* store
+          .latestProjectModelSelection(board.projectId)
+          .pipe(Effect.mapError(storeFailure("finding a deploy model"))),
+      )
+    );
+  });
+
   const approveDeploy = Effect.fn("VibeBoards.approveDeploy")(function* (
     board: VibeStoredBoard,
     context: VibeProjectContext,
@@ -4690,17 +4789,7 @@ export const make = Effect.gen(function* () {
           invalid ??
           "The deploy directory is unavailable or has changed. Review and save its deployment instructions again.",
       });
-    const modelSelection =
-      settings.deployModelSelection ??
-      board.releaseModelSelection ??
-      board.reviewerModelSelection ??
-      board.modelSelection ??
-      context.defaultModelSelection ??
-      Option.getOrNull(
-        yield* store
-          .latestProjectModelSelection(board.projectId)
-          .pipe(Effect.mapError(storeFailure("finding a deploy model"))),
-      );
+    const modelSelection = yield* resolveDeployModel(board, context, root);
     if (!modelSelection)
       return yield* new VibeInvalidRequestError({
         detail: "Select a Deploy Agent model before deploying.",
@@ -7913,6 +8002,7 @@ export const make = Effect.gen(function* () {
       attentionItems,
       candidates,
       activeDeploys,
+      pausedDeployRows,
       chatLinks,
       mergeGroupStates,
     ] = yield* Effect.all([
@@ -7926,6 +8016,7 @@ export const make = Effect.gen(function* () {
       store.attentionItems(),
       store.deployAlertCandidates(),
       store.activeDeployCounts(),
+      store.pausedDeploys(),
       store.itemChatLinks(),
       listMergeGroupStates(store),
     ]).pipe(Effect.mapError(storeFailure("reading the boards")));
@@ -7993,6 +8084,7 @@ export const make = Effect.gen(function* () {
       if (rows) failuresByProject.set(board.projectId, yield* currentDeployFailures(board, rows));
     }
     const activeDeploysByProject = new Map(activeDeploys.map((row) => [row.projectId, row]));
+    const pausedDeploysByProject = Map.groupBy(pausedDeployRows, (row) => row.projectId);
     const steeringByProject = new Map<ProjectId, VibeBoardSteeringState | null>();
     for (const board of boards) {
       if (board.steeringThreadId != null) {
@@ -8090,6 +8182,14 @@ export const make = Effect.gen(function* () {
         error: row.error,
         at: row.at,
       }));
+      const boardPausedDeploys = (pausedDeploysByProject.get(board.projectId) ?? []).map((row) => ({
+        releaseId: row.releaseId,
+        releaseVersion: row.releaseVersion,
+        deployThreadId: row.deployThreadId,
+        reason: row.deployPaused.reason,
+        message: row.deployPaused.message,
+        at: row.deployPaused.at,
+      }));
       const deploy = activeDeploysByProject.get(board.projectId);
       const threads = roleThreads.get(board.projectId);
       return {
@@ -8145,7 +8245,9 @@ export const make = Effect.gen(function* () {
           })),
         ...(itemChatLinks ? { itemChatLinks } : {}),
         activeDeployCount: deploy?.count ?? 0,
-        ...(deploy?.deployStatus === "running" && deploy.deployEstimatedCompletionAt
+        ...(deploy?.deployStatus === "running" &&
+        deploy.isPaused === 0 &&
+        deploy.deployEstimatedCompletionAt
           ? {
               activeDeploy: {
                 releaseId: deploy.releaseId,
@@ -8156,6 +8258,7 @@ export const make = Effect.gen(function* () {
             }
           : {}),
         ...(boardDeployFailures.length > 0 ? { deployFailures: boardDeployFailures } : {}),
+        ...(boardPausedDeploys.length > 0 ? { pausedDeploys: boardPausedDeploys } : {}),
         ...(steeringByProject.has(board.projectId)
           ? { steering: steeringByProject.get(board.projectId) ?? null }
           : {}),
@@ -20321,6 +20424,7 @@ export const make = Effect.gen(function* () {
     deployNotBefore: null,
     deployedCommit: null,
     deployStatus: "queued",
+    deployPaused: null,
     deployThreadId: null,
     deploySummary: null,
     deployError: null,
@@ -21408,6 +21512,12 @@ export const make = Effect.gen(function* () {
       readonly reason?: string;
       readonly failureCategory?: VibeDeployFailureCategory;
       readonly createSourceDefectHold?: boolean;
+      readonly abandon?: {
+        readonly at: IsoDateTime;
+        readonly note: string;
+      };
+      readonly stopIntent?: VibeDeployStopIntent;
+      readonly stopRecordedAt?: IsoDateTime;
     },
   ) {
     const now = yield* nowIso;
@@ -21416,16 +21526,21 @@ export const make = Effect.gen(function* () {
     const updated: VibeReleaseRecord = {
       ...release,
       deployStatus: result.status,
+      deployPaused: null,
       deploySummary: result.summary,
       deployError: result.error,
       deployCompletedAt: now,
       deployEstimatedCompletionAt: null,
       deployEtaUpdatedAt: null,
-      deployFailureAcknowledgedAt: null,
+      deployFailureAcknowledgedAt: result.abandon ? result.abandon.at : null,
       deployFailureRepairedAt: null,
       deployFailureRepairedCommit: null,
-      deployAbandonedAt: null,
-      deployAbandonNote: null,
+      deployAbandonedAt: result.abandon ? result.abandon.at : null,
+      deployAbandonNote: result.abandon ? result.abandon.note : null,
+      ...(result.stopIntent !== undefined ? { deployStopIntent: result.stopIntent } : {}),
+      ...(result.stopRecordedAt !== undefined
+        ? { deployStopRecordedAt: result.stopRecordedAt }
+        : {}),
     };
     const storedBoard =
       result.status === "failed" && createSourceDefectHold
@@ -21522,6 +21637,17 @@ export const make = Effect.gen(function* () {
             summary: result.summary,
             error: result.error,
             completedAt: now,
+            ...(result.abandon
+              ? {
+                  acknowledgedAt: result.abandon.at,
+                  abandonedAt: result.abandon.at,
+                  abandonNote: result.abandon.note,
+                }
+              : {}),
+            ...(result.stopIntent !== undefined ? { stopIntent: result.stopIntent } : {}),
+            ...(result.stopRecordedAt !== undefined
+              ? { stopRecordedAt: result.stopRecordedAt }
+              : {}),
           });
           if (atomic.outcome !== "applied") {
             return {
@@ -21814,6 +21940,161 @@ export const make = Effect.gen(function* () {
       toVibeReleaseHistoryEntry(updated)
     );
   }, withLock);
+
+  const resumePausedDeploy: VibeBoardsShape["resumePausedDeploy"] = Effect.fn(
+    "VibeBoards.resumePausedDeploy",
+  )(function* (input) {
+    const saved = yield* withLock(
+      Effect.gen(function* () {
+        const stored = yield* store
+          .getRelease(input.releaseId)
+          .pipe(Effect.mapError(storeFailure("loading the release")));
+        if (Option.isNone(stored)) {
+          return yield* new VibeNotFoundError({ detail: "That merge entry no longer exists." });
+        }
+        const release = stored.value;
+        if (input.projectId !== undefined && input.projectId !== release.projectId) {
+          return yield* new VibeNotFoundError({
+            detail: "That merge entry does not belong to this project.",
+          });
+        }
+        if (
+          release.deployStatus !== "running" ||
+          release.deployPaused == null ||
+          release.deployThreadId === null
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deploy is not currently paused.",
+          });
+        }
+        if (
+          input.expectedPausedAt !== undefined &&
+          release.deployPaused.at !== input.expectedPausedAt
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deploy's pause state changed. Review the latest status and try again.",
+          });
+        }
+        const storedBoard = yield* ensureBoard(release.projectId);
+        if (storedBoard.status === "paused") {
+          return yield* new VibeInvalidRequestError({
+            detail: "The board is paused. Resume the board before resuming this deploy.",
+          });
+        }
+        const context = yield* requireProject(release.projectId, {
+          gitRepoPath: storedBoard.gitRepoPath ?? null,
+          deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
+        });
+        const now = yield* nowIso;
+        const updated: VibeReleaseRecord = {
+          ...release,
+          deployPaused: {
+            ...release.deployPaused,
+            resumeRequestedAt: now,
+          },
+        };
+        yield* store
+          .saveRelease(updated)
+          .pipe(Effect.mapError(storeFailure("requesting deploy resume")));
+        const entry =
+          (yield* enrichReleaseHistory([updated], storedBoard, context))[0] ??
+          toVibeReleaseHistoryEntry(updated);
+        return { projectId: updated.projectId, entry };
+      }),
+    );
+    yield* finishChange(saved.projectId);
+    return saved.entry;
+  });
+
+  const stopPausedDeploy: VibeBoardsShape["stopPausedDeploy"] = Effect.fn(
+    "VibeBoards.stopPausedDeploy",
+  )(function* (input) {
+    const mode = input.mode ?? "abandon";
+    const trimmedNote = input.note?.trim() ?? "";
+    const cleanNote =
+      trimmedNote.length > 0 ? clip(trimmedNote, VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH) : null;
+    const outcome = yield* withLock(
+      Effect.gen(function* () {
+        const stored = yield* store
+          .getRelease(input.releaseId)
+          .pipe(Effect.mapError(storeFailure("loading the release")));
+        if (Option.isNone(stored)) {
+          return yield* new VibeNotFoundError({ detail: "That merge entry no longer exists." });
+        }
+        const release = stored.value;
+        if (input.projectId !== undefined && input.projectId !== release.projectId) {
+          return yield* new VibeNotFoundError({
+            detail: "That merge entry does not belong to this project.",
+          });
+        }
+        if (release.deployStatus !== "running" || release.deployPaused == null) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deploy is not currently paused.",
+          });
+        }
+        if (
+          input.expectedPausedAt !== undefined &&
+          release.deployPaused.at !== input.expectedPausedAt
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deploy's pause state changed. Review the latest status and try again.",
+          });
+        }
+        const storedBoard = yield* ensureBoard(release.projectId);
+        const context = yield* requireProject(release.projectId, {
+          gitRepoPath: storedBoard.gitRepoPath ?? null,
+          deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
+        });
+        const now = yield* nowIso;
+        const completion =
+          mode === "abandon"
+            ? yield* completeDeploy(release, {
+                status: "failed",
+                summary: release.deploySummary,
+                error: clip(
+                  cleanNote ?? "Paused deploy abandoned by owner.",
+                  VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
+                ),
+                createSourceDefectHold: false,
+                abandon: {
+                  at: now,
+                  note:
+                    cleanNote ??
+                    "Abandoned while paused on a provider usage limit. Nothing was redeployed.",
+                },
+                stopIntent: "cancelled",
+                stopRecordedAt: now,
+              })
+            : yield* completeDeploy(release, {
+                status: "failed",
+                summary: release.deploySummary,
+                error: clip(
+                  cleanNote ?? "Paused deploy marked failed by owner.",
+                  VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
+                ),
+                createSourceDefectHold: false,
+                stopIntent: "cancelled",
+                stopRecordedAt: now,
+              });
+        if (completion.outcome === "conflict-or-stale") {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deploy is no longer paused. Review the latest status.",
+          });
+        }
+        const entry =
+          (yield* enrichReleaseHistory([completion.updated], storedBoard, context))[0] ??
+          toVibeReleaseHistoryEntry(completion.updated);
+        return {
+          projectId: completion.updated.projectId,
+          retired: completion.retired,
+          entry,
+        };
+      }),
+    );
+    yield* cleanUpRetiredDeployWorktrees(outcome.retired);
+    yield* finishChange(outcome.projectId);
+    return outcome.entry;
+  });
 
   const submitDeployResult: VibeBoardsShape["submitDeployResult"] = (input) =>
     withLock(
@@ -22392,6 +22673,7 @@ export const make = Effect.gen(function* () {
     recordRelease,
     resumeItemReleases,
     deployDirectoryIdentity,
+    resolveDeployModel,
     itemRepositoryRoot,
     ensureBoard,
     canStartBuilderRecovery,
@@ -22488,6 +22770,8 @@ export const make = Effect.gen(function* () {
     releaseHistoryStream,
     deployAttempts,
     acknowledgeDeployFailure,
+    resumePausedDeploy,
+    stopPausedDeploy,
     carryCandidates,
     loadDeployQueue,
     queuedDeployOrder,

@@ -23,6 +23,7 @@ import { recordServerTrace } from "../observability/serverTrace.test-fixture.ts"
 import { vi } from "vite-plus/test";
 import { driveOf, listSpacePromises, openSpaceClaim } from "./spacePromises.ts";
 import { journalPath } from "./vibeSparse.ts";
+import { deriveJobScratchDir, provisionManagedScratchDir } from "./vibeScratch.ts";
 import { resolveVerificationRunsDirectory } from "./verification/VibeVerification.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -33,9 +34,15 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { ProviderService } from "../provider/Services/ProviderService.ts";
+import { PersistenceSqlError } from "../persistence/Errors.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ServerConfig } from "../config.ts";
-import { VibeStore, type VibeItemRecord } from "../persistence/Services/VibeStore.ts";
+import {
+  VibeStore,
+  type VibeItemRecord,
+  type VibeReleaseRecord,
+} from "../persistence/Services/VibeStore.ts";
 import {
   expectedVibeWorktreePath,
   REVIEW_WORKTREE_ADD_TIMEOUT_MS,
@@ -2482,6 +2489,362 @@ describe("VibeBoards", () => {
           result.notes.some((note) => note.includes("stale locked Git worktree registration")),
           `notes: ${result.notes.join(" | ")}`,
         );
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        ),
+        Effect.provide(
+          makeLayer(world, { realGit: true, worktreesDir }).pipe(
+            Layer.provideMerge(testServerConfig),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "runManagedScratchAndCacheHygiene preserves active Deploy, Release, and live Vibe thread scratch dirs while sweeping finished orphans",
+    () => {
+      // Provider sessions that are open but idle between turns.
+      const openIdleSessions = new Set<ThreadId>();
+      const world: World = { ...newWorld(), idleWarmProviderThreads: openIdleSessions };
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-scratch-hygiene-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const stateDir = NodePath.join(scratch, "state");
+      const worktreesDir = NodePath.join(stateDir, "worktrees");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      const scratchRootDir = NodePath.join(scratch, "managed-scratch");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(worktreesDir, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      NodeFS.mkdirSync(scratchRootDir, { recursive: true });
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir,
+        stateDir,
+        baseDir: stateDir,
+        scratchRootDir,
+      } as never);
+
+      return Effect.gen(function* () {
+        const nowMs = Date.parse("2026-12-28T16:00:00.000Z");
+        const oldIso = "2026-12-28T14:00:00.000Z";
+        const recentIso = "2026-12-28T15:58:00.000Z";
+        const oldSeconds = Date.parse(oldIso) / 1_000;
+        const recentSeconds = Date.parse(recentIso) / 1_000;
+
+        const boards = yield* setUp;
+        yield* TestClock.setTime(nowMs);
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const sql = yield* SqlClient.SqlClient;
+        const provider = yield* ProviderService;
+
+        const activeDeployThreadId = ThreadId.make(`vibe-deploy:${projectId}`);
+        const finishedDeployThreadId = ThreadId.make(`vibe-deploy:${projectId}:e1`);
+        const activeReleaseThreadId = ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}`);
+        const finishedReleaseThreadId = ThreadId.make(
+          `${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}:e1`,
+        );
+        const runningSessionThreadId = ThreadId.make("vibe-release:standalone-running");
+        const runningTurnThreadId = ThreadId.make("vibe-deploy:standalone-turn");
+        const bgTaskThreadId = ThreadId.make("vibe-release:standalone-bgtask");
+        const detachedWorkerThreadId = ThreadId.make("vibe-deploy:detached-sim");
+        const liveProviderThreadId = ThreadId.make("vibe-deploy:provider-starting");
+        const activeReviewerThreadId = ThreadId.make("vibe-review:item-active:r1");
+        const finishedReviewerThreadId = ThreadId.make("vibe-review:item-active:r0");
+        const idleSessionThreadId = ThreadId.make("vibe-release:idle-session");
+
+        // One session is working and one is idle but open. Neither has a row in SQLite.
+        world.liveBuilder = liveProviderThreadId;
+        openIdleSessions.add(idleSessionThreadId);
+
+        const deployRecord = (
+          releaseId: string,
+          deployStatus: "running" | "succeeded",
+          deployThreadId: ThreadId,
+        ): VibeReleaseRecord => ({
+          ...makeInitialReleaseRecord({
+            releaseId: VibeReleaseId.make(releaseId),
+            projectId,
+            workspaceRoot: repo,
+            baseBranch: "main",
+            releaseVersion: null,
+            status: "shipped",
+            autoApproved: true,
+            itemIds: [],
+            itemTitles: [],
+            landedCommits: [],
+            createdAt: oldIso as never,
+            shippedAt: oldIso as never,
+          }),
+          deployStatus,
+          deployThreadId,
+        });
+        const runningRelease = deployRecord("rel-running", "running", activeDeployThreadId);
+        const finishedRelease = deployRecord("rel-done", "succeeded", finishedDeployThreadId);
+        yield* store.insertRelease(runningRelease);
+        yield* store.insertRelease(finishedRelease);
+
+        // Active non-done item owning activeReleaseThreadId + activeReviewerThreadId,
+        // plus a completed prior-round review (finishedReviewerThreadId) and a done item.
+        const activeItem = yield* boards.createItem({
+          projectId,
+          title: "Active release check",
+          description: "Protect active release and review scratch",
+        });
+        const activeReviewId = VibeReviewId.make("rev-active-scratch");
+        yield* store.saveItem({
+          ...Option.getOrThrow(yield* store.getItem(activeItem.itemId)),
+          status: "merging",
+          releaseThreadId: activeReleaseThreadId,
+          activeReviewId,
+        });
+        yield* store.insertReview({
+          reviewId: activeReviewId,
+          itemId: activeItem.itemId,
+          round: 2,
+          reviewerThreadId: activeReviewerThreadId,
+          status: "paused",
+          targetGrade: "A",
+          grades: [],
+          summary: null,
+          workspaceFingerprint: null,
+          reviewedCommit: null,
+          promptMessageId: MessageId.make("msg-rev-2"),
+          promptDispatchedAt: null,
+          promptAttempts: 0,
+          nudgedAt: null,
+          createdAt: oldIso as never,
+          completedAt: null,
+        });
+        yield* store.insertReview({
+          reviewId: VibeReviewId.make("rev-prior-scratch"),
+          itemId: activeItem.itemId,
+          round: 1,
+          reviewerThreadId: finishedReviewerThreadId,
+          status: "failed",
+          targetGrade: "A",
+          grades: [],
+          summary: "Prior round done",
+          workspaceFingerprint: null,
+          reviewedCommit: null,
+          promptMessageId: MessageId.make("msg-rev-1"),
+          promptDispatchedAt: null,
+          promptAttempts: 0,
+          nudgedAt: null,
+          createdAt: oldIso as never,
+          completedAt: oldIso as never,
+        });
+
+        const doneItem = yield* boards.createItem({
+          projectId,
+          title: "Done item",
+          description: "Finished release scratch should be swept",
+        });
+        yield* store.saveItem({
+          ...Option.getOrThrow(yield* store.getItem(doneItem.itemId)),
+          status: "done",
+          releaseThreadId: finishedReleaseThreadId,
+          completedAt: oldIso as never,
+        });
+
+        // Standalone threads backed by running session, running turn, fresh background task,
+        // and unsettled detached process session.
+        for (const threadId of [runningSessionThreadId, runningTurnThreadId, bgTaskThreadId]) {
+          yield* sql`
+            INSERT INTO projection_threads
+              (thread_id, project_id, title, created_at, updated_at, runtime_mode, interaction_mode)
+            VALUES (${threadId}, ${projectId}, ${threadId}, ${oldIso}, ${oldIso}, 'full-access', 'default')
+          `;
+        }
+        yield* sql`
+          INSERT INTO projection_thread_sessions
+            (thread_id, status, active_turn_id, updated_at)
+          VALUES (${runningSessionThreadId}, 'running', 'turn-live-1', ${recentIso})
+        `;
+        yield* sql`
+          INSERT INTO projection_turns
+            (thread_id, turn_id, state, requested_at, checkpoint_files_json)
+          VALUES (${runningTurnThreadId}, 'turn-live-2', 'running', ${recentIso}, '[]')
+        `;
+        yield* sql`
+          UPDATE projection_threads
+          SET background_task_count = 1, background_tasks_activity_at = ${recentIso}
+          WHERE thread_id = ${bgTaskThreadId}
+        `;
+        yield* sql`
+          INSERT INTO vibe_process_sessions
+            (token, epoch, thread_id, release_id, worktree, started, settled)
+          VALUES ('tok-sim-1', 'epoch-1', ${detachedWorkerThreadId}, ${finishedRelease.releaseId}, ${repo}, ${nowMs}, 0)
+        `;
+
+        const provisionOldScratch = (kind: "deploy" | "release", threadId: string) =>
+          Effect.tryPromise(async () => {
+            const dir = deriveJobScratchDir(scratchRootDir, kind, threadId);
+            await provisionManagedScratchDir({
+              scratchRoot: scratchRootDir,
+              scratchDir: dir,
+              owner: {
+                kind,
+                worktreePath: null,
+                jobId: threadId,
+                threadId,
+                createdAt: oldIso,
+              },
+            });
+            NodeFS.writeFileSync(NodePath.join(dir, "sim-output.txt"), "progress\n");
+            NodeFS.utimesSync(NodePath.join(dir, "sim-output.txt"), oldSeconds, oldSeconds);
+            NodeFS.utimesSync(
+              NodePath.join(dir, ".solla-scratch-owner.json"),
+              oldSeconds,
+              oldSeconds,
+            );
+            NodeFS.utimesSync(dir, oldSeconds, oldSeconds);
+            return dir;
+          }).pipe(Effect.orDie);
+
+        const activeDeployDir = yield* provisionOldScratch("deploy", activeDeployThreadId);
+        const finishedDeployDir = yield* provisionOldScratch("deploy", finishedDeployThreadId);
+        const activeReleaseDir = yield* provisionOldScratch("release", activeReleaseThreadId);
+        const finishedReleaseDir = yield* provisionOldScratch("release", finishedReleaseThreadId);
+        const runningSessionDir = yield* provisionOldScratch("release", runningSessionThreadId);
+        const runningTurnDir = yield* provisionOldScratch("deploy", runningTurnThreadId);
+        const bgTaskDir = yield* provisionOldScratch("release", bgTaskThreadId);
+        const detachedWorkerDir = yield* provisionOldScratch("deploy", detachedWorkerThreadId);
+        const liveProviderDir = yield* provisionOldScratch("deploy", liveProviderThreadId);
+        const idleSessionDir = yield* provisionOldScratch("release", idleSessionThreadId);
+        const activeReviewerDir = yield* provisionOldScratch("release", activeReviewerThreadId);
+        const finishedReviewerDir = yield* provisionOldScratch("release", finishedReviewerThreadId);
+
+        // Run both manual storage cleanup and periodic storage maintenance.
+        yield* boards.cleanupStorage({ projectId });
+        const finishedLaterDir = yield* provisionOldScratch("deploy", "vibe-deploy:finished-later");
+        yield* scheduler.runStorageMaintenance;
+
+        // Every one of these survives although it is older than the grace window.
+        for (const dir of [
+          activeDeployDir,
+          activeReleaseDir,
+          runningSessionDir,
+          runningTurnDir,
+          bgTaskDir,
+          detachedWorkerDir,
+          liveProviderDir,
+          idleSessionDir,
+          activeReviewerDir,
+        ]) {
+          assert.isTrue(NodeFS.existsSync(dir), `expected active scratch dir to survive: ${dir}`);
+        }
+
+        // Finished chats, including an earlier review round of an unfinished item, are swept.
+        for (const dir of [
+          finishedDeployDir,
+          finishedReleaseDir,
+          finishedReviewerDir,
+          finishedLaterDir,
+        ]) {
+          assert.isFalse(NodeFS.existsSync(dir), `expected orphan scratch dir to be swept: ${dir}`);
+        }
+
+        // A chat that becomes active after the sweep listed the active ones keeps its folder.
+        const resumedThreadId = "vibe-deploy:resumed-mid-sweep";
+        const resumedDir = yield* provisionOldScratch("deploy", resumedThreadId);
+        const listActive = store.listActiveScratchThreadIds;
+        let listings = 0;
+        const resumeSpy = vi.spyOn(store, "listActiveScratchThreadIds").mockImplementation((now) =>
+          listActive(now).pipe(
+            Effect.map((ids) => {
+              listings += 1;
+              return listings === 1 ? ids : new Set([...ids, resumedThreadId]);
+            }),
+          ),
+        );
+        yield* boards
+          .cleanupStorage({ projectId })
+          .pipe(Effect.ensuring(Effect.sync(() => resumeSpy.mockRestore())));
+        assert.isTrue(NodeFS.existsSync(resumedDir));
+        assert.isAbove(listings, 1);
+
+        // Nothing is swept while the store cannot say which chats are active.
+        const freshOrphanDir = yield* provisionOldScratch("deploy", "vibe-deploy:store-err-test");
+        const storeSpy = vi
+          .spyOn(store, "listActiveScratchThreadIds")
+          .mockReturnValue(
+            Effect.fail(new PersistenceSqlError({ operation: "simulated store failure" })),
+          );
+        yield* boards
+          .cleanupStorage({ projectId })
+          .pipe(Effect.ensuring(Effect.sync(() => storeSpy.mockRestore())));
+        assert.isTrue(NodeFS.existsSync(activeDeployDir));
+        assert.isTrue(NodeFS.existsSync(freshOrphanDir));
+
+        // Fail safe when provider session lookup fails: recent scratch dirs stay protected by
+        // the recency grace window, while truly stale inactive dirs are still swept.
+        const recentUnlistedDir = yield* Effect.tryPromise(async () => {
+          const threadId = "vibe-deploy:recent-provider-outage";
+          const dir = deriveJobScratchDir(scratchRootDir, "deploy", threadId);
+          await provisionManagedScratchDir({
+            scratchRoot: scratchRootDir,
+            scratchDir: dir,
+            owner: {
+              kind: "deploy",
+              worktreePath: null,
+              jobId: threadId,
+              threadId,
+              createdAt: recentIso,
+            },
+          });
+          NodeFS.utimesSync(
+            NodePath.join(dir, ".solla-scratch-owner.json"),
+            recentSeconds,
+            recentSeconds,
+          );
+          NodeFS.utimesSync(dir, recentSeconds, recentSeconds);
+          return dir;
+        }).pipe(Effect.orDie);
+        const providerSpy = vi
+          .spyOn(provider, "listSessions")
+          .mockReturnValue(Effect.die("provider unavailable") as never);
+        yield* boards
+          .cleanupStorage({ projectId })
+          .pipe(Effect.ensuring(Effect.sync(() => providerSpy.mockRestore())));
+        assert.isTrue(NodeFS.existsSync(recentUnlistedDir));
+        assert.isFalse(NodeFS.existsSync(freshOrphanDir));
+
+        // Once the active Deploy finishes and the active Release item finishes, their scratch
+        // directories are swept cleanly on the next hygiene pass.
+        yield* store.saveRelease({
+          ...runningRelease,
+          deployStatus: "succeeded",
+          deployCompletedAt: recentIso as never,
+        });
+        yield* store.saveItem({
+          ...Option.getOrThrow(yield* store.getItem(activeItem.itemId)),
+          status: "done",
+          completedAt: recentIso as never,
+        });
+        yield* sql`UPDATE vibe_reviews SET status = 'passed', completed_at = ${recentIso} WHERE review_id = ${activeReviewId}`;
+        yield* sql`UPDATE vibe_process_sessions SET settled = 1 WHERE token = 'tok-sim-1'`;
+        delete world.liveBuilder;
+        openIdleSessions.clear();
+
+        yield* boards.cleanupStorage({ projectId });
+        assert.isFalse(NodeFS.existsSync(idleSessionDir));
+        assert.isFalse(NodeFS.existsSync(resumedDir));
+        assert.isFalse(NodeFS.existsSync(activeDeployDir));
+        assert.isFalse(NodeFS.existsSync(activeReleaseDir));
+        assert.isFalse(NodeFS.existsSync(activeReviewerDir));
+        assert.isFalse(NodeFS.existsSync(detachedWorkerDir));
+        assert.isFalse(NodeFS.existsSync(liveProviderDir));
+        assert.isFalse(NodeFS.existsSync(recentUnlistedDir));
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {

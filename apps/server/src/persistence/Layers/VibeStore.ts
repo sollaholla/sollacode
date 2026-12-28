@@ -90,6 +90,7 @@ import {
   VibeWorkerActivityState,
   VibeWorkspaceKind,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -98,6 +99,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
 const encodeUnknownJsonString = Schema.encodeEffect(Schema.UnknownFromJsonString);
+import { BACKGROUND_TASK_STALE_AFTER_MS } from "@t3tools/shared/backgroundTasks";
 import {
   VIBE_BOARD_HOLDING_STATUSES,
   inferVibeHostResourcePresetId,
@@ -121,6 +123,7 @@ import {
   VibeDeployExecution,
   VibeItemResetState,
   VibeReleaseAudit,
+  VibeStoredDeployPause,
   VibeStoredDeployStatus,
   VibeDeployReservation,
   VibeWorkspaceSettings,
@@ -333,8 +336,15 @@ const deployDrainOrNull = (json: string | null) =>
 const encodeDeployDrain = (drain: VibeDeployDrain | null | undefined) =>
   drain ? JSON.stringify(drain) : null;
 
+const decodeDeployPause = Schema.decodeUnknownOption(Schema.fromJsonString(VibeStoredDeployPause));
+const deployPausedOrNull = (json: string | null) =>
+  json === null ? null : Option.getOrNull(decodeDeployPause(json));
+const encodeDeployPause = (paused: VibeStoredDeployPause | null | undefined) =>
+  paused ? JSON.stringify(paused) : null;
+
 const ReleaseDbRow = Schema.Struct({
   deployDrain: NullableString,
+  deployPaused: NullableString,
   workspaceRoot: NullableString,
   workspaceIdentity: NullableString,
   deployedCommit: Schema.NullOr(VibeDeployedCommit),
@@ -409,6 +419,12 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   createdAt: row.createdAt,
   shippedAt: row.shippedAt,
   deployStatus: row.deployStatus,
+  ...(row.deployStatus === "running"
+    ? (() => {
+        const paused = deployPausedOrNull(row.deployPaused);
+        return paused ? { deployPaused: paused } : {};
+      })()
+    : {}),
   deployThreadId: row.deployThreadId,
   deploySummary: nonEmptyOrNull(row.deploySummary),
   deployError: nonEmptyOrNull(row.deployError),
@@ -1149,6 +1165,7 @@ const RELEASE_COLUMNS = `
   workspace_root AS "workspaceRoot",
   deployed_commit AS "deployedCommit", deploy_not_before AS "deployNotBefore", carried_by AS "carriedBy",
   deploy_drain_json AS "deployDrain",
+  deploy_paused_json AS "deployPaused",
   deploy_superseded_by AS "deploySupersededBy",
   deploy_execution_json AS "deployExecution",
   workspace_identity AS "workspaceIdentity",
@@ -2691,22 +2708,49 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         deployStatus: Schema.Literals(["queued", "running"]),
         deployStartedAt: Schema.NullOr(IsoDateTime),
         deployEstimatedCompletionAt: Schema.NullOr(IsoDateTime),
+        isPaused: Schema.Number,
       }),
       execute: (projectId) => sql`
-      SELECT projectId, count, releaseId, deployStatus, deployStartedAt, deployEstimatedCompletionAt
+      SELECT projectId, count, releaseId, deployStatus, deployStartedAt, deployEstimatedCompletionAt, isPaused
       FROM (
         SELECT project_id AS projectId, COUNT(*) OVER (PARTITION BY project_id) AS count,
           release_id AS releaseId, deploy_status AS deployStatus,
           deploy_started_at AS deployStartedAt, deploy_estimated_completion_at AS deployEstimatedCompletionAt,
+          CASE WHEN deploy_paused_json IS NOT NULL THEN 1 ELSE 0 END AS isPaused,
           ROW_NUMBER() OVER (
             PARTITION BY project_id
-            ORDER BY (deploy_status = 'running' AND deploy_estimated_completion_at IS NOT NULL) DESC,
+            ORDER BY (deploy_status = 'running' AND deploy_paused_json IS NULL AND deploy_estimated_completion_at IS NOT NULL) DESC,
+              (deploy_status = 'running' AND deploy_paused_json IS NULL) DESC,
               created_at DESC, release_id DESC
           ) AS rank
         FROM vibe_releases
         WHERE deploy_status IN ('queued', 'running')
           ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
       ) WHERE rank = 1
+    `,
+    });
+
+    const pausedDeployRows = SqlSchema.findAll({
+      Request: Schema.UndefinedOr(ProjectId),
+      Result: Schema.Struct({
+        projectId: ProjectId,
+        releaseId: VibeReleaseId,
+        releaseVersion: NullableString,
+        deployThreadId: Schema.NullOr(ThreadId),
+        deployPaused: NullableString,
+      }),
+      execute: (projectId) => sql`
+      SELECT
+        project_id AS "projectId",
+        release_id AS "releaseId",
+        release_version AS "releaseVersion",
+        deploy_thread_id AS "deployThreadId",
+        deploy_paused_json AS "deployPaused"
+      FROM vibe_releases
+      WHERE deploy_status = 'running'
+        AND deploy_paused_json IS NOT NULL
+        ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
+      ORDER BY created_at DESC, release_id DESC
     `,
     });
 
@@ -3806,6 +3850,76 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => new Set(rows.map((row) => row.worktreePath))),
           Effect.mapError(mapStoreError("VibeStore.listActiveThreadWorktreePaths")),
         ),
+      listActiveScratchThreadIds: (nowMs) => {
+        const freshSince = DateTime.formatIso(
+          DateTime.makeUnsafe(nowMs - BACKGROUND_TASK_STALE_AFTER_MS),
+        );
+        return sql<{ readonly threadId: string }>`
+        SELECT deploy_thread_id AS "threadId"
+        FROM vibe_releases
+        WHERE deploy_thread_id IS NOT NULL
+          AND deploy_status IN ('queued', 'running')
+        UNION
+        SELECT worker_thread_id AS "threadId"
+        FROM vibe_items
+        WHERE status != 'done'
+          AND worker_thread_id IS NOT NULL
+        UNION
+        SELECT advisor_thread_id AS "threadId"
+        FROM vibe_items
+        WHERE status != 'done'
+          AND advisor_thread_id IS NOT NULL
+        UNION
+        SELECT release_thread_id AS "threadId"
+        FROM vibe_items
+        WHERE status != 'done'
+          AND release_thread_id IS NOT NULL
+        UNION
+        SELECT r.reviewer_thread_id AS "threadId"
+        FROM vibe_reviews AS r
+        LEFT JOIN vibe_items AS i ON i.item_id = r.item_id
+        WHERE r.reviewer_thread_id IS NOT NULL
+          AND (
+            r.status IN ('running', 'paused')
+            OR (i.active_review_id = r.review_id AND i.status != 'done')
+          )
+        UNION
+        SELECT s.thread_id AS "threadId"
+        FROM projection_thread_sessions AS s
+        JOIN projection_threads AS t ON t.thread_id = s.thread_id
+        WHERE t.deleted_at IS NULL
+          AND (s.status IN ('starting', 'running') OR s.active_turn_id IS NOT NULL)
+        UNION
+        SELECT pt.thread_id AS "threadId"
+        FROM projection_turns AS pt
+        JOIN projection_threads AS t ON t.thread_id = pt.thread_id
+        WHERE t.deleted_at IS NULL
+          AND pt.state = 'running'
+        UNION
+        SELECT t.thread_id AS "threadId"
+        FROM projection_threads AS t
+        WHERE t.deleted_at IS NULL
+          AND (
+            (t.archived_at IS NULL AND t.pending_work_kind IS NOT NULL)
+            OR (
+              t.background_task_count > 0
+              AND t.background_tasks_activity_at >= ${freshSince}
+              AND NOT EXISTS (
+                SELECT 1 FROM projection_thread_sessions AS s
+                WHERE s.thread_id = t.thread_id
+                  AND s.status IN ('error', 'interrupted', 'stopped')
+              )
+            )
+          )
+        UNION
+        SELECT thread_id AS "threadId"
+        FROM vibe_process_sessions
+        WHERE settled = 0
+      `.pipe(
+          Effect.map((rows) => new Set(rows.map((row) => row.threadId))),
+          Effect.mapError(mapStoreError("VibeStore.listActiveScratchThreadIds")),
+        );
+      },
       listActiveWorktreeChats: () =>
         sql<{
           readonly worktreePath: string;
@@ -4367,6 +4481,26 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         activeDeployCountRows(projectId).pipe(
           Effect.mapError(mapStoreError("VibeStore.activeDeployCounts")),
         ),
+      pausedDeploys: (projectId) =>
+        pausedDeployRows(projectId).pipe(
+          Effect.map((rows) =>
+            rows.flatMap((row) => {
+              const deployPaused = deployPausedOrNull(row.deployPaused);
+              return deployPaused
+                ? [
+                    {
+                      projectId: row.projectId,
+                      releaseId: row.releaseId,
+                      releaseVersion: nonEmptyOrNull(row.releaseVersion),
+                      deployThreadId: row.deployThreadId,
+                      deployPaused,
+                    },
+                  ]
+                : [];
+            }),
+          ),
+          Effect.mapError(mapStoreError("VibeStore.pausedDeploys")),
+        ),
       deployAlertCandidates: (projectId, options) =>
         deployAlertRows({
           projectId,
@@ -4775,6 +4909,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         summary,
         error,
         completedAt,
+        acknowledgedAt = null,
+        abandonedAt = null,
+        abandonNote = null,
+        stopIntent = null,
+        stopRecordedAt = null,
       }) =>
         sql
           .withTransaction(
@@ -4782,17 +4921,20 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               const updatedRows = yield* sql<{ releaseId: string }>`
               UPDATE vibe_releases
               SET deploy_status = ${nextStatus},
+                  deploy_paused_json = NULL,
                   ever_deployed = CASE WHEN ever_deployed = 1 OR ${nextStatus === "succeeded" ? 1 : 0} = 1 THEN 1 ELSE 0 END,
                   deploy_summary = ${summary},
                   deploy_error = ${error},
                   deploy_completed_at = ${completedAt},
                   deploy_estimated_completion_at = NULL,
                   deploy_eta_updated_at = NULL,
-                  deploy_failure_acknowledged_at = NULL,
+                  deploy_failure_acknowledged_at = ${acknowledgedAt},
                   deploy_failure_repaired_at = NULL,
                   deploy_failure_repaired_commit = NULL,
-                  deploy_abandoned_at = NULL,
-                  deploy_abandon_note = NULL
+                  deploy_abandoned_at = ${abandonedAt},
+                  deploy_abandon_note = ${abandonNote},
+                  deploy_stop_intent = COALESCE(${stopIntent}, deploy_stop_intent),
+                  deploy_stop_recorded_at = COALESCE(${stopRecordedAt}, deploy_stop_recorded_at)
               WHERE release_id = ${releaseId}
                 AND project_id = ${projectId}
                 AND deploy_status = ${expectedStatus}
@@ -5218,7 +5360,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ),
       holdQueuedDeploy: (releaseId) =>
         sql`
-      UPDATE vibe_releases SET deploy_status = 'approval-required', deploy_not_before = NULL,
+      UPDATE vibe_releases SET deploy_status = 'approval-required', deploy_paused_json = NULL,
+        deploy_not_before = NULL,
         deploy_estimated_completion_at = NULL, deploy_eta_updated_at = NULL,
         deploy_error = 'Held: a newer deploy in this target failed. Deploy the newest release, or approve this one explicitly.'
       WHERE release_id = ${releaseId} AND deploy_status = 'queued'
@@ -5233,7 +5376,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       UPDATE vibe_releases SET deploy_superseded_by = ${label.slice(0, 160)},
         deploy_stop_intent = 'superseded',
         deploy_stop_recorded_at = COALESCE(deploy_stop_recorded_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-        deploy_status = NULL, deploy_not_before = NULL, deploy_execution_json = NULL,
+        deploy_status = NULL, deploy_paused_json = NULL, deploy_not_before = NULL, deploy_execution_json = NULL,
         deploy_drain_json = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_drain_json END,
         deploy_summary = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_summary END,
         deploy_error = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_error END,
@@ -5352,7 +5495,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       insertRelease: (release) =>
         sql`
         INSERT INTO vibe_releases (
-          deploy_not_before, deployed_commit, deploy_drain_json, workspace_root, workspace_identity, deploy_execution_json, deploy_attempt_order,
+          deploy_not_before, deployed_commit, deploy_drain_json, deploy_paused_json, workspace_root, workspace_identity, deploy_execution_json, deploy_attempt_order,
           release_id, project_id, base_branch, release_version, release_version_skip, status, auto_approved,
           item_ids_json, item_titles_json, landed_commits_json, member_outcomes_json, created_at, shipped_at,
           deploy_status, ever_deployed, deploy_thread_id, deploy_summary, deploy_error,
@@ -5366,6 +5509,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ) VALUES (
           ${release.deployNotBefore ?? null}, ${release.deployedCommit ?? null},
           ${encodeDeployDrain(release.deployDrain)},
+          ${release.deployStatus === "running" ? encodeDeployPause(release.deployPaused) : null},
           ${release.workspaceRoot ?? null}, ${release.workspaceIdentity ?? null}, ${release.deployExecution ? JSON.stringify(release.deployExecution) : null},
           ${initialAttemptOrder(release)},
           ${release.releaseId}, ${release.projectId}, ${release.baseBranch},
@@ -5420,6 +5564,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ELSE deploy_attempt_order
           END,
           deploy_status = ${release.deployStatus ?? null},
+          deploy_paused_json = CASE
+            WHEN ${release.deployStatus ?? null} = 'running' THEN ${encodeDeployPause(release.deployPaused)}
+            ELSE NULL
+          END,
           ever_deployed = CASE WHEN ever_deployed = 1 OR ${release.deployStatus === "succeeded" ? 1 : 0} = 1 THEN 1 ELSE 0 END,
           deploy_thread_id = ${release.deployThreadId ?? null},
           deploy_summary = ${release.deploySummary ?? null},

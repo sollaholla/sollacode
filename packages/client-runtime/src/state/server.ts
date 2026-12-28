@@ -1,4 +1,5 @@
 import {
+  type CodexResetTweetAlert,
   type EnvironmentId,
   type ProviderNewModelsAlert,
   type ServerConfig,
@@ -30,11 +31,13 @@ import { subscribe, type EnvironmentRpcInput } from "../rpc/client.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 
 const MAX_PROVIDER_NEW_MODEL_ALERTS = 30;
+const MAX_CODEX_RESET_TWEET_ALERTS = 20;
 
 export interface ServerConfigProjection {
   readonly config: ServerConfig;
   readonly latestEvent: ServerConfigStreamEvent;
   readonly providerNewModelAlerts?: ReadonlyArray<ProviderNewModelsAlert>;
+  readonly codexResetTweetAlerts?: ReadonlyArray<CodexResetTweetAlert>;
   readonly source: "cache" | "live";
 }
 
@@ -49,6 +52,20 @@ function appendProviderNewModelAlert(
   const combined = [...current, incoming];
   return combined.length > MAX_PROVIDER_NEW_MODEL_ALERTS
     ? combined.slice(combined.length - MAX_PROVIDER_NEW_MODEL_ALERTS)
+    : combined;
+}
+
+function appendCodexResetTweetAlert(
+  existing: ReadonlyArray<CodexResetTweetAlert> | undefined,
+  incoming: CodexResetTweetAlert,
+): ReadonlyArray<CodexResetTweetAlert> {
+  const current = existing ?? [];
+  if (current.some((alert) => alert.tweetId === incoming.tweetId)) {
+    return current;
+  }
+  const combined = [...current, incoming];
+  return combined.length > MAX_CODEX_RESET_TWEET_ALERTS
+    ? combined.slice(combined.length - MAX_CODEX_RESET_TWEET_ALERTS)
     : combined;
 }
 
@@ -131,6 +148,9 @@ export function applyServerConfigProjection(
         ...(Option.isSome(current) && current.value.providerNewModelAlerts
           ? { providerNewModelAlerts: current.value.providerNewModelAlerts }
           : {}),
+        ...(Option.isSome(current) && current.value.codexResetTweetAlerts
+          ? { codexResetTweetAlerts: current.value.codexResetTweetAlerts }
+          : {}),
         source: "live",
       });
     case "keybindingsUpdated":
@@ -194,6 +214,23 @@ export function applyServerConfigProjection(
       return Option.map(current, (projection) => ({
         ...projection,
         config: projection.config,
+        latestEvent: event,
+        codexResetTweetAlerts: appendCodexResetTweetAlert(
+          projection.codexResetTweetAlerts,
+          event.payload.alert,
+        ),
+        source: "live",
+      }));
+    case "codexResetFeedStatus":
+      return Option.map(current, (projection) => ({
+        ...projection,
+        config: {
+          ...projection.config,
+          codexResetFeedStatus: reuseUnchanged(
+            projection.config.codexResetFeedStatus,
+            event.payload.status,
+          ),
+        },
         latestEvent: event,
         source: "live",
       }));
@@ -477,6 +514,14 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: {
         mode: "singleFlight",
         key: ({ environmentId, input }) => `${environmentId}:${input?.instanceId ?? "*"}`,
+      },
+    }),
+    checkCodexResetFeed: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:check-codex-reset-feed",
+      tag: WS_METHODS.serverCheckCodexResetFeed,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId }) => environmentId,
       },
     }),
     consumeProviderUsageReset: createEnvironmentRpcCommand(runtime, {

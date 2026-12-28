@@ -87,15 +87,19 @@ export function formatDeployEtaRemaining(remainingMs: number): string {
  * Returns `null` when the deployment is not actively running or has no valid
  * estimated completion timestamp so callers preserve their existing status view.
  */
+export type DeployEtaEntry = Pick<
+  VibeReleaseHistoryEntry,
+  "deployStatus" | "deployStartedAt" | "deployEstimatedCompletionAt"
+> & {
+  readonly deployPaused?: VibeReleaseHistoryEntry["deployPaused"] | undefined;
+};
+
 export function computeDeployEtaProgress(
-  entry: Pick<
-    VibeReleaseHistoryEntry,
-    "deployStatus" | "deployStartedAt" | "deployEstimatedCompletionAt"
-  >,
+  entry: DeployEtaEntry,
   nowMs: number,
   options?: { readonly timeZone?: string | undefined },
 ): DeployEtaProgressState | null {
-  if (entry.deployStatus !== "running") return null;
+  if (entry.deployStatus !== "running" || entry.deployPaused != null) return null;
   const etaIso = entry.deployEstimatedCompletionAt ?? null;
   if (!etaIso) return null;
   const etaMs = Date.parse(etaIso);

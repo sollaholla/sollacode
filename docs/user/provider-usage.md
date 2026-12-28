@@ -58,6 +58,12 @@ usage limit resets. When an earned reset is available, Solla Code shows its titl
 under **Usage limit resets**. Choose **Use reset**, then confirm, to redeem it for that exact Codex
 account. Solla Code refreshes the provider snapshot after Codex reports the result.
 
+Codex can also monitor a public X account (`@thsottiaux` by default) for usage reset announcements
+when **Watch X feed for usage resets** is enabled under **Settings > Providers > Codex**. New
+matching posts stay visible as a persistent notification across reconnects until you open the
+preview lightbox or dismiss them, and the Codex settings card shows the feed's live health, last
+check time, any fetch error, and a **Check now** button.
+
 An earned reset is not spent when Codex reports that there is nothing to reset. Grok's current
 terminal protocol reports the next scheduled rollover but does not expose an earned-reset consume
 command, so Grok reset times are informational rather than actionable.

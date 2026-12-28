@@ -22,6 +22,7 @@ interface VibeAttentionNotice {
   readonly projectTitle: string;
   readonly isUsage: boolean;
   readonly isDeployFailure: boolean;
+  readonly isDeployPaused?: boolean;
   readonly title: string;
   readonly message: string;
 }
@@ -36,11 +37,13 @@ function describeGroup(lead: VibeAttentionNotice, count: number) {
   const title =
     count > 1
       ? `Vibe · ${count} items need attention`
-      : lead.isUsage
-        ? `Vibe · ${lead.projectTitle} paused on usage limit`
-        : lead.isDeployFailure
-          ? `Vibe · ${lead.projectTitle} deploy failed`
-          : `Vibe · ${lead.projectTitle} needs attention`;
+      : lead.isDeployPaused
+        ? `Vibe · ${lead.projectTitle} deploy paused on usage limit`
+        : lead.isUsage
+          ? `Vibe · ${lead.projectTitle} paused on usage limit`
+          : lead.isDeployFailure
+            ? `Vibe · ${lead.projectTitle} deploy failed`
+            : `Vibe · ${lead.projectTitle} needs attention`;
   const description =
     count === 1
       ? `${lead.title}: ${lead.message}`
@@ -113,6 +116,19 @@ function EnvironmentVibeNotificationWatcher({
           isDeployFailure: true,
           title: failure.releaseVersion ? `Merge ${failure.releaseVersion}` : "Deploy",
           message: redactSensitiveTextInline(failure.error),
+        });
+      }
+      for (const paused of board.pausedDeploys ?? []) {
+        allNotices.push({
+          key: `${environmentId}:deploy-paused:${paused.releaseId}:${paused.at}`,
+          environmentId,
+          projectId: board.projectId,
+          projectTitle,
+          isUsage: true,
+          isDeployFailure: false,
+          isDeployPaused: true,
+          title: paused.releaseVersion ? `Merge ${paused.releaseVersion}` : "Deploy",
+          message: redactSensitiveTextInline(paused.message),
         });
       }
     }

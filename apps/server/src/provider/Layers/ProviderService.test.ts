@@ -4877,6 +4877,45 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
+  it.effect("gives a reused Vibe chat its scratch folder back after the folder was swept", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const threadId = asThreadId("vibe-release:scratch-reuse");
+      const start = Effect.gen(function* () {
+        yield* provider.startSession(threadId, {
+          provider: ProviderDriverKind.make("codex"),
+          providerInstanceId: codexInstanceId,
+          threadId,
+          cwd: "/tmp/project-scratch-reuse",
+          runtimeMode: "full-access",
+        });
+        const scratchDir = routing.codex.startSession.mock.calls.at(-1)?.[0].scratchDir;
+        assert.isDefined(scratchDir);
+        return scratchDir!;
+      });
+      const ownerOf = (scratchDir: string) =>
+        JSON.parse(
+          NodeFS.readFileSync(NodePath.join(scratchDir, ".solla-scratch-owner.json"), "utf8"),
+        ) as { readonly threadId: string };
+
+      const first = yield* start;
+      assert.equal(ownerOf(first).threadId, threadId);
+      yield* provider.stopSession({ threadId });
+      NodeFS.rmSync(first, { recursive: true });
+
+      const again = yield* start;
+      assert.equal(again, first);
+      assert.equal(ownerOf(again).threadId, threadId);
+      yield* provider.stopSession({ threadId });
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-scratch-reuse-" }).pipe(
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    ),
+  );
+
   it.effect(
     "prepares the shell client with its provider's shell limit, on start and recovery",
     () =>
