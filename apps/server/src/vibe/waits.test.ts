@@ -3,12 +3,15 @@ import * as NodePath from "node:path";
 
 import {
   EnvironmentId,
+  IsoDateTime,
   MessageId,
   NonNegativeInt,
   ORCHESTRATOR_THREAD_ID,
   ThreadId,
   VibeHostResourceName,
   VibeItemId,
+  VibeResourceLeaseId,
+  VibeReviewId,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import { makeRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
@@ -37,6 +40,7 @@ import {
 } from "./testing/waitHarness.ts";
 import { VibeBoards } from "./VibeBoards.ts";
 import { VibeScheduler } from "./VibeScheduler.ts";
+import { waitRefusal } from "./waits.ts";
 
 const START = Date.parse("2026-06-01T12:00:00.000Z");
 const MINUTE = 60_000;
@@ -928,5 +932,104 @@ describe("ending a wait", () => {
         );
       }),
     ),
+  );
+
+  it.effect(
+    "refuses putting a Reviewer-owned waiting-resource item into a Builder wait while still allowing a Builder-owned waiting-resource item",
+    () =>
+      scenario((world) =>
+        Effect.gen(function* () {
+          const { boards, store } = yield* setUp(world);
+          const now = IsoDateTime.make(at(START));
+          const gpu = VibeHostResourceName.make("GPU");
+          yield* boards.updateBoard({
+            projectId: projectA,
+            hostResources: [{ name: gpu, mode: "percentage", capacity: NonNegativeInt.make(90) }],
+          });
+          const item = yield* addItem("Verify lighting under GPU contention");
+          const reviewId = VibeReviewId.make("rev-waiting-resource-1");
+          const reviewerThreadId = ThreadId.make(`vibe-review:${item.itemId}`);
+          const workerThreadId = ThreadId.make(`vibe-item:${item.itemId}`);
+
+          // Builder-owned waiting-resource item (activeReviewId === null) is still allowed to wait.
+          const builderWaitRow = {
+            ...(yield* record(item.itemId)),
+            status: "waiting-resource" as const,
+            workerThreadId,
+            activeReviewId: null,
+            resumeReviewId: null,
+            updatedAt: now,
+          };
+          assert.strictEqual(waitRefusal(builderWaitRow), null);
+
+          // Reviewer-owned waiting-resource item (activeReviewId !== null) MUST be refused.
+          yield* store.insertReview({
+            reviewId,
+            itemId: item.itemId,
+            round: 1,
+            reviewerThreadId,
+            status: "running",
+            targetGrade: "A+",
+            grades: [],
+            summary: null,
+            reviewedCommit: "abc1234",
+            workspaceFingerprint: null,
+            promptMessageId: MessageId.make("vibe-prompt:review:1"),
+            promptDispatchedAt: now,
+            promptAttempts: 0,
+            nudgedAt: null,
+            evidence: null,
+            fastMode: false,
+            createdAt: now,
+            completedAt: null,
+          });
+          const reviewerWaitRow = {
+            ...builderWaitRow,
+            activeReviewId: reviewId,
+            submittedAt: now,
+            reviewRound: 1,
+          };
+          yield* store.saveItem(reviewerWaitRow);
+          yield* store.insertResourceLease({
+            leaseId: VibeResourceLeaseId.make("lease-rev-wait-refusal"),
+            resourceKey: "gpu",
+            resourceName: gpu,
+            projectId: projectA,
+            itemId: item.itemId,
+            threadId: reviewerThreadId,
+            state: "waiting",
+            origin: "on-demand",
+            amount: 50,
+            unit: "percent",
+            processToken: null,
+            holderEpoch: null,
+            processObserved: false,
+            requestedAt: now,
+            grantedAt: null,
+          });
+
+          const refusal = waitRefusal(reviewerWaitRow);
+          assert.isNotNull(refusal);
+          assert.include(refusal!, "review");
+
+          const err = yield* Effect.flip(
+            boards.setWait(
+              {
+                itemId: item.itemId,
+                request: { target: results, sentence: SENTENCE },
+              },
+              { kind: "owner" },
+            ),
+          );
+          assert.strictEqual(err._tag, "VibeInvalidRequestError");
+
+          // Open review, activeReviewId, waiting-resource status, and lease remain untouched.
+          const after = yield* record(item.itemId);
+          assert.strictEqual(after.status, "waiting-resource");
+          assert.strictEqual(after.activeReviewId, reviewId);
+          assert.strictEqual(Option.getOrThrow(yield* store.getReview(reviewId)).status, "running");
+          assert.strictEqual((yield* store.listItemResourceLeases(item.itemId)).length, 1);
+        }),
+      ),
   );
 });

@@ -5709,4 +5709,138 @@ describe("Vibe Reviewer host resource leases", () => {
         }),
       ),
   );
+
+  it.effect(
+    "preempting a reviewing holder with a live stubborn tracked process whose lease processToken starts null keeps the lease held until the process settles",
+    () =>
+      withWorld((world, dirs) =>
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const gpu = VibeHostResourceName.make("GPU");
+          yield* boards.updateBoard({
+            projectId: projectA,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            hostResources: [{ name: gpu, mode: "percentage", capacity: NonNegativeInt.make(90) }],
+          });
+          yield* boards.updateBoard({
+            projectId: projectB,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+          });
+
+          // Ordinary item enters reviewing and acquires GPU 60% BEFORE any tracked process starts,
+          // so its held lease row initially has processToken === null.
+          const reviewed = yield* boards.createItem({
+            projectId: projectA,
+            title: "Ordinary reviewing GPU holder",
+            description: "Small.",
+          });
+          yield* drainTimes(scheduler, 4);
+          const { item: revItem, review } = yield* handInAndStartReview(
+            world,
+            boards,
+            scheduler,
+            store,
+            reviewed.itemId,
+          );
+          assert.strictEqual(revItem.status, "reviewing");
+          assert.isNotNull(review);
+          const revThread = review!.reviewerThreadId;
+
+          const leaseRes = yield* callResourceLease(revThread, {
+            action: "request",
+            resource: "GPU",
+            amount: 60,
+            unit: "percent",
+          });
+          assert.strictEqual(leaseRes.result.status, "granted");
+          assert.strictEqual(
+            (yield* store.listItemResourceLeases(reviewed.itemId))[0]?.processToken,
+            null,
+          );
+
+          // Start a live stubborn tracked subprocess on the Reviewer thread AFTER lease acquisition,
+          // without reconciling first so the lease row still has processToken === null.
+          yield* store.processes!.start(revThread, revItem.worktreePath ?? dirs.rootA);
+          yield* store.processes!.finishLaunch(revThread);
+          ownedCommand(
+            { command: "gpu-bench-verify", args: [], shell: false },
+            { SOLLA_THREAD_ID: revThread },
+          );
+          const token = currentSession(revThread)!;
+          world.liveProcesses.set(token, [
+            {
+              pid: 5151,
+              group: 5151,
+              session: 5151,
+              started: "600",
+              executable: "gpu-bench-verify",
+            },
+          ]);
+          world.stubbornTokens.add(token);
+          yield* store.processes!.sweep;
+          assert.strictEqual(
+            (yield* store.listItemResourceLeases(reviewed.itemId))[0]?.processToken,
+            null,
+          );
+
+          // A Goes first priority ticket on project B needs GPU 60% -> preempts the reviewing holder.
+          const urgent = yield* boards.createItem({
+            projectId: projectB,
+            title: "Goes first GPU ticket",
+            description: "Small.",
+            priorityResourceAllocation: true,
+            requiredResources: [
+              { resource: gpu, amount: NonNegativeInt.make(60), unit: "percent" },
+            ],
+          });
+          yield* drainTimes(scheduler, 4);
+
+          // Reviewer was interrupted and returned to the queue with resumeReviewId preserved.
+          assert.isTrue(
+            world.commands.some(
+              (c) => c.type === "thread.turn.interrupt" && c.threadId === revThread,
+            ),
+          );
+          const preemptedItem = Option.getOrThrow(yield* store.getItem(reviewed.itemId));
+          const invalidatedReview = Option.getOrThrow(yield* store.getReview(review!.reviewId));
+          assert.strictEqual(preemptedItem.status, "queued");
+          assert.strictEqual(preemptedItem.activeReviewId, null);
+          assert.strictEqual(preemptedItem.resumeReviewId, review!.reviewId);
+          assert.strictEqual(invalidatedReview.status, "invalid");
+
+          // Crucially, returnSwappedItem stamped processToken BEFORE abandonActiveReview invalidated
+          // the review, so Migration 184's trigger kept the held lease alive while the stubborn
+          // subprocess is still running — and the incoming priority ticket stays waiting!
+          const heldAfterPreempt = yield* store.listItemResourceLeases(reviewed.itemId);
+          assert.strictEqual(heldAfterPreempt.length, 1);
+          assert.strictEqual(heldAfterPreempt[0]?.state, "held");
+          assert.strictEqual(heldAfterPreempt[0]?.processToken, token);
+          const urgentWhileRunning = Option.getOrThrow(yield* store.getItem(urgent.itemId));
+          assert.strictEqual(urgentWhileRunning.status, "waiting-resource");
+          assert.strictEqual(
+            (yield* store.listItemResourceLeases(urgent.itemId))[0]?.state,
+            "waiting",
+          );
+
+          // Once the stubborn Reviewer process exits and sweeps, the lease releases and urgent starts.
+          world.stubbornTokens.delete(token);
+          world.liveProcesses.delete(token);
+          finishWorkerTurn(world, revThread);
+          yield* store.processes!.sweep;
+          yield* boards.reconcileResourceLeases();
+          yield* drainTimes(scheduler, 4);
+
+          assert.deepStrictEqual(yield* store.listItemResourceLeases(reviewed.itemId), []);
+          const urgentStarted = Option.getOrThrow(yield* store.getItem(urgent.itemId));
+          assert.strictEqual(urgentStarted.status, "working");
+          assert.strictEqual(
+            (yield* store.listItemResourceLeases(urgent.itemId))[0]?.state,
+            "held",
+          );
+        }),
+      ),
+  );
 });

@@ -193,6 +193,9 @@ export function waitRefusal(item: VibeItemRecord): string | null {
     case "working":
     case "waiting-resource":
     case "waiting-merge":
+      if (item.activeReviewId !== null) {
+        return "This ticket's work is handed in and its review is active, so there is nothing for its Builder to wait for.";
+      }
       return null;
     case "needs-you":
       if (item.attention?.kind === "owner-question") {

@@ -10256,6 +10256,37 @@ export const make = Effect.gen(function* () {
       }
     }).pipe(Effect.ignoreCause({ log: true }));
 
+  /**
+   * Ties held device leases to each chat's active tracked process session before
+   * saving a review invalidation or item status change that triggers SQLite lease
+   * cleanup, so nobody else gets the device until the running job has exited.
+   */
+  const bindHeldLeaseProcessTokens = Effect.fn("VibeBoards.bindHeldLeaseProcessTokens")(function* (
+    itemId: VibeItemId,
+    now: IsoDateTime,
+    threadId?: ThreadId,
+  ) {
+    const held = (yield* store.listItemResourceLeases(itemId)).filter(
+      (lease) => lease.state === "held" && (threadId === undefined || lease.threadId === threadId),
+    );
+    for (const lease of held) {
+      if (lease.processToken !== null) continue;
+      const session = Option.getOrNull(
+        yield* store.findActiveProcessSession(lease.threadId, itemId),
+      );
+      if (session === null) continue;
+      yield* store.updateResourceLease({
+        leaseId: lease.leaseId,
+        state: "held",
+        processToken: session.token,
+        holderEpoch: lease.holderEpoch ?? store.runtimeEpoch,
+        processObserved: lease.processObserved,
+        grantedAt: lease.grantedAt ?? now,
+      });
+    }
+    return held;
+  });
+
   const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
     item: VibeItemRecord,
     now: string,
@@ -10270,6 +10301,11 @@ export const make = Effect.gen(function* () {
       review.value.itemId === item.itemId &&
       (review.value.status === "running" || review.value.status === "paused")
     ) {
+      yield* bindHeldLeaseProcessTokens(
+        item.itemId,
+        IsoDateTime.make(now),
+        review.value.reviewerThreadId,
+      );
       const summary =
         review.value.summary ?? (review.value.grades.length === 0 && reason ? reason : null);
       yield* store.saveReview({
@@ -14071,6 +14107,11 @@ export const make = Effect.gen(function* () {
     "VibeBoards.returnSwappedItem",
   )(function* ({ item, now, position, reviewReason, priorityPreemption }) {
     const threadIds = [item.advisorThreadId, item.workerThreadId].filter((id) => id !== null);
+    // Load and bind held leases to any active tracked process session BEFORE
+    // abandoning the review or saving the returned item, because Migration 184's
+    // SQLite triggers delete held leases with NULL process_token immediately on
+    // review invalidation or status exit.
+    const held = yield* bindHeldLeaseProcessTokens(item.itemId, now);
     let reviewCancelled = false;
     if (
       (item.status === "reviewing" || item.status === "waiting-resource") &&
@@ -14084,9 +14125,6 @@ export const make = Effect.gen(function* () {
       position === undefined
         ? yield* store.listProjectItemsByStatus(item.projectId, ["queued"])
         : [];
-    const held = (yield* store.listItemResourceLeases(item.itemId)).filter(
-      (lease) => lease.state === "held",
-    );
     // Its saved reservations are made again when it restarts; the rest it has to ask for.
     const lost = held
       .filter((lease) => lease.origin === "on-demand")
@@ -14121,23 +14159,6 @@ export const make = Effect.gen(function* () {
       })(),
       updatedAt: now,
     };
-    // Ties each device to the chat's running job before the save tells that job to stop, so
-    // nobody else gets the device until the job has really exited.
-    for (const lease of held) {
-      if (lease.processToken !== null) continue;
-      const session = Option.getOrNull(
-        yield* store.findActiveProcessSession(lease.threadId, item.itemId),
-      );
-      if (session === null) continue;
-      yield* store.updateResourceLease({
-        leaseId: lease.leaseId,
-        state: "held",
-        processToken: session.token,
-        holderEpoch: lease.holderEpoch ?? store.runtimeEpoch,
-        processObserved: lease.processObserved,
-        grantedAt: lease.grantedAt ?? now,
-      });
-    }
     yield* store.saveItem(returned);
     return { returned, threadIds };
   });
