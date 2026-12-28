@@ -188,6 +188,7 @@ import {
   type ComponentProps,
   type HTMLAttributes,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -325,6 +326,7 @@ import {
   VibeMergeAnywayDialog,
   vibeMergeHoldActions,
   VibeMergeHoldLine,
+  type VibeMergeHoldAction,
   type VibeMergeHoldHandlers,
 } from "./VibeMergeHold";
 import {
@@ -1282,6 +1284,44 @@ interface MobileCardAction {
   readonly onSelect: () => void;
 }
 
+/** Shared card action menu items rendered by both the mobile tap menu and desktop right-click menu. */
+function VibeCardActionMenuItems({
+  mobileActions,
+  mergeActions,
+}: {
+  readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
+  readonly mergeActions: ReadonlyArray<VibeMergeHoldAction>;
+}) {
+  const hasMobileEntries = (mobileActions?.length ?? 0) > 0;
+  return (
+    <>
+      {mobileActions?.map((action, index) => (
+        <div key={action.id}>
+          {index > 0 && action.separatorBefore ? <MenuSeparator /> : null}
+          <MenuItem
+            disabled={action.disabled}
+            onClick={() => {
+              action.onSelect();
+            }}
+          >
+            {action.icon}
+            <span>{action.label}</span>
+          </MenuItem>
+        </div>
+      ))}
+      {mergeActions.map((action, index) => (
+        <div key={action.id}>
+          {index === 0 && hasMobileEntries ? <MenuSeparator /> : null}
+          <MenuItem onClick={action.onSelect}>
+            <action.icon className="size-4" aria-hidden="true" />
+            <span>{action.label}</span>
+          </MenuItem>
+        </div>
+      ))}
+    </>
+  );
+}
+
 /**
  * Strips common Markdown tokens into plain single-paragraph preview text for
  * Kanban cards, where mounting interactive Markdown elements inside the card
@@ -1400,14 +1440,6 @@ function VibeItemCard({
     environmentId,
     onSteer: isOverlay ? undefined : onSteer,
   });
-  // The message, its images and the sending state live only in this card.
-  useKeepCardMounted(
-    steer.open ||
-      steer.sending ||
-      steer.confirmation !== null ||
-      steer.draft.length > 0 ||
-      steer.attachments.length > 0,
-  );
   useKeepWhileSearching(
     item.itemId,
     steer.open || steer.sending || steer.draft.trim() !== "" || steer.attachments.length > 0,
@@ -1484,6 +1516,30 @@ function VibeItemCard({
             })
           : []),
       ];
+  const hasCardMenuActions =
+    !isOverlay && !bulkSelecting && ((mobileActions?.length ?? 0) > 0 || mergeActions.length > 0);
+  const canOpenDragContextMenu = Boolean(dragHandleProps) && hasCardMenuActions;
+  const dragHandleRef = useRef<HTMLButtonElement | null>(null);
+  const [dragContextMenuOpen, setDragContextMenuOpen] = useState(false);
+  const isDragContextMenuOpen = canOpenDragContextMenu && dragContextMenuOpen;
+  useEffect(() => {
+    if (!canOpenDragContextMenu && dragContextMenuOpen) {
+      setDragContextMenuOpen(false);
+    }
+  }, [canOpenDragContextMenu, dragContextMenuOpen]);
+  // The message, its images, its sending state and any open drag-handle menu live only in this card.
+  useKeepCardMounted(
+    isDragContextMenuOpen ||
+      steer.open ||
+      steer.sending ||
+      steer.confirmation !== null ||
+      steer.draft.length > 0 ||
+      steer.attachments.length > 0,
+  );
+  const dragHandlePointerDown =
+    typeof dragHandleProps?.onPointerDown === "function"
+      ? (dragHandleProps.onPointerDown as (event: ReactPointerEvent<HTMLButtonElement>) => void)
+      : undefined;
   const waitsForGroup = isVibeWaitingForMergeGroup(item);
   // Its latest note only repeats what the wait line says.
   const wait = vibeItemWait(item);
@@ -2021,17 +2077,65 @@ function VibeItemCard({
             <GripVerticalIcon className="size-3.5" />
           </span>
         ) : dragHandleProps ? (
-          <button
-            type="button"
-            aria-label={dragHandleLabel ?? `Drag ${item.title}`}
-            className={cn(
-              "mt-0.5 shrink-0 touch-none cursor-grab items-center justify-center rounded-md p-1 text-muted-foreground/70 hover:bg-muted/70 hover:text-foreground active:cursor-grabbing",
-              hasMobileActions ? "hidden md:flex" : "flex max-md:size-9",
-            )}
-            {...dragHandleProps}
-          >
-            <GripVerticalIcon className="size-3.5" />
-          </button>
+          <>
+            <button
+              ref={dragHandleRef}
+              type="button"
+              aria-label={dragHandleLabel ?? `Drag ${item.title}`}
+              aria-haspopup={canOpenDragContextMenu ? "menu" : undefined}
+              aria-expanded={canOpenDragContextMenu ? isDragContextMenuOpen : undefined}
+              className={cn(
+                "mt-0.5 shrink-0 touch-none cursor-grab items-center justify-center rounded-md p-1 text-muted-foreground/70 hover:bg-muted/70 hover:text-foreground active:cursor-grabbing",
+                hasMobileActions ? "hidden md:flex" : "flex max-md:size-9",
+              )}
+              {...dragHandleProps}
+              onPointerDown={
+                dragHandlePointerDown
+                  ? (event) => {
+                      if (canOpenDragContextMenu && event.ctrlKey && event.button === 0) {
+                        return;
+                      }
+                      dragHandlePointerDown(event);
+                    }
+                  : undefined
+              }
+              onContextMenu={
+                canOpenDragContextMenu
+                  ? (event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setDragContextMenuOpen(true);
+                    }
+                  : undefined
+              }
+            >
+              <GripVerticalIcon className="size-3.5" />
+            </button>
+            {isDragContextMenuOpen ? (
+              <div
+                className="contents"
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+              >
+                <Menu open={isDragContextMenuOpen} onOpenChange={setDragContextMenuOpen}>
+                  <MenuPopup
+                    anchor={dragHandleRef}
+                    align="start"
+                    side="bottom"
+                    aria-label={`Actions for ${item.title}`}
+                    className="min-w-44"
+                  >
+                    <VibeCardActionMenuItems
+                      mobileActions={mobileActions}
+                      mergeActions={mergeActions}
+                    />
+                  </MenuPopup>
+                </Menu>
+              </div>
+            ) : null}
+          </>
         ) : null}
         {hasMobileActions ? (
           <Menu>
@@ -2043,29 +2147,7 @@ function VibeItemCard({
               <GripVerticalIcon className="size-4" />
             </MenuTrigger>
             <MenuPopup align="start" side="bottom" className="min-w-44">
-              {mobileActions?.map((action) => (
-                <div key={action.id}>
-                  {action.separatorBefore ? <MenuSeparator /> : null}
-                  <MenuItem
-                    disabled={action.disabled}
-                    onClick={() => {
-                      action.onSelect();
-                    }}
-                  >
-                    {action.icon}
-                    <span>{action.label}</span>
-                  </MenuItem>
-                </div>
-              ))}
-              {mergeActions.map((action, index) => (
-                <div key={action.id}>
-                  {index === 0 ? <MenuSeparator /> : null}
-                  <MenuItem onClick={action.onSelect}>
-                    <action.icon className="size-4" aria-hidden="true" />
-                    <span>{action.label}</span>
-                  </MenuItem>
-                </div>
-              ))}
+              <VibeCardActionMenuItems mobileActions={mobileActions} mergeActions={mergeActions} />
             </MenuPopup>
           </Menu>
         ) : null}
