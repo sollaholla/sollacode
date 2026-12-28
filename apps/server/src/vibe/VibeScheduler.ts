@@ -2512,7 +2512,11 @@ export const make = Effect.gen(function* () {
       reviewCheckouts.delete(item.itemId);
       return true;
     }
-    reviewFolderNotes.set(item.itemId, vibeReviewFolderNote(folder, checkout.kind === "ready"));
+    const rebuilt = checkout.kind === "ready";
+    // Before its first turn of the round the Reviewer had made no files there.
+    const worked = shell.latestTurn !== null && shell.latestTurn.requestedAt >= review.createdAt;
+    if (worked || !rebuilt)
+      reviewFolderNotes.set(item.itemId, vibeReviewFolderNote(folder, rebuilt));
     yield* boards.wake;
     return false;
   });

@@ -561,6 +561,8 @@ describe("interrupted reviewer", () => {
           [threadId],
         );
         assert.include(lastTurnStart(world).message.text, folder);
+        // It never started, so it had made no files there.
+        assert.notInclude(lastTurnStart(world).message.text, rebuiltNote);
         const resumed = Option.getOrThrow(yield* store.getReview(review.reviewId));
         assert.strictEqual(resumed.promptMessageId, lastTurnStart(world).message.messageId);
         yield* gradeAndSettle(world, resumed, passingGrades);
