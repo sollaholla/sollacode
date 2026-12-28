@@ -499,6 +499,8 @@ const PROVIDER_TERMINAL_REFUSAL_SIGNATURES = [
   /\bisn't installed\b/i,
   /\bis not installed\b/i,
   /\bnative binary not found\b/i,
+  // The folder has to come back first. The server words this itself (`missingFolderMessage`).
+  /\bfolder is missing, so the provider could not start\b/i,
   // OpenCode Zen's gateway 402: the account has no credit for the model.
   // Retrying re-bills nothing and re-fails the same way (2026-09-17).
   /\bHTTP 402 Payment Required\b/i,

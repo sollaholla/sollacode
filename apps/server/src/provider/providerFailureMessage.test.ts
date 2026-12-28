@@ -1,12 +1,29 @@
-import { describe, expect, it } from "vite-plus/test";
+// @effect-diagnostics nodeBuiltinImport:off - One test makes a real folder for the spawner.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as ChildProcess from "effect/unstable/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
+import { describe, expect } from "vite-plus/test";
+
+import { isTerminalProviderRefusal } from "@t3tools/shared/agentMode";
 
 import { ProviderAdapterProcessError, ProviderAdapterRequestError } from "./Errors.ts";
 import {
   CLAUDE_CODE_NOT_INSTALLED_MESSAGE,
+  CODEX_CLI_NOT_INSTALLED_MESSAGE,
   GROK_CLI_NOT_INSTALLED_MESSAGE,
+  MISSING_FOLDER_MESSAGES,
   PROVIDER_DISCONNECTED_MESSAGE,
   formatProviderFailureDetail,
+  missingFolderMessage,
+  missingFolderRole,
   sanitizeProviderFailureText,
   formatAutomaticResumptionPausedMessage,
   humanizeProviderFailureDetail,
@@ -71,6 +88,77 @@ describe("formatProviderFailureDetail", () => {
       ),
     ).toBe(CLAUDE_CODE_NOT_INSTALLED_MESSAGE);
   });
+});
+
+describe("a missing working folder", () => {
+  const reviewFolder = "/Users/me/worktrees/acme/vibe-review-1a2b3c4d";
+
+  it("names the folder's role and never its path", () => {
+    const cases = [
+      ["vibe-review:item:1", reviewFolder, "review"],
+      ["vibe-review:item:1", "C:\\worktrees\\acme\\vibe-review-1a2b3c4d", "review"],
+      // A Reviewer without its own checkout works in the item's folder.
+      ["vibe-review:item:1", "/Users/me/worktrees/acme/vibe-add-search-1a2b3c4d", "item"],
+      // An item titled "Review …" gets a folder that starts like a review's.
+      ["vibe-item:item", "/Users/me/worktrees/acme/vibe-review-queue-1a2b3c4d", "item"],
+      ["vibe-advisor:item", "/Users/me/worktrees/acme/vibe-add-search-1a2b3c4d", "item"],
+      ["vibe-deploy:project", "/Users/me/acme", "chat"],
+      ["thread-1", "/Users/me/acme", "chat"],
+    ] as const;
+    for (const [threadId, folder, role] of cases) {
+      const message = missingFolderMessage(threadId, folder);
+      expect(message).toBe(MISSING_FOLDER_MESSAGES[role]);
+      expect(missingFolderRole(message)).toBe(role);
+      expect(message).not.toContain("acme");
+    }
+  });
+
+  it("wins over the missing CLI the provider reported", () => {
+    const error = new ProviderAdapterProcessError({
+      provider: "claudeAgent",
+      threadId: "vibe-review:item:1",
+      detail: MISSING_FOLDER_MESSAGES.review,
+      cause: new ProviderAdapterProcessError({
+        provider: "claudeAgent",
+        threadId: "vibe-review:item:1",
+        detail: CLAUDE_CODE_NOT_INSTALLED_MESSAGE,
+        cause: new Error("spawn claude ENOENT"),
+      }),
+    });
+    expect(formatProviderFailureDetail(Cause.fail(error))).toBe(MISSING_FOLDER_MESSAGES.review);
+  });
+
+  it("is final, so no automatic retry repeats it", () => {
+    for (const message of Object.values(MISSING_FOLDER_MESSAGES))
+      expect(isTerminalProviderRefusal(message)).toBe(true);
+  });
+
+  // Some providers start their process with the first prompt, so the text is all there is.
+  // Run the real spawner: this breaks if Effect ever words the failure differently.
+  it.effect("is told apart from a missing command by what the spawner says", () =>
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "missing-folder-"));
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(folder, { recursive: true, force: true })),
+      );
+      const explain = (command: string, cwd: string) =>
+        spawner.spawn(ChildProcess.make(command, ["--version"], { cwd })).pipe(
+          Effect.scoped,
+          Effect.exit,
+          Effect.map((exit) =>
+            Exit.isFailure(exit) ? formatProviderFailureDetail(exit.cause) : "started",
+          ),
+        );
+      expect(yield* explain("codex", NodePath.join(folder, "vibe-review-1a2b3c4d"))).toBe(
+        MISSING_FOLDER_MESSAGES.review,
+      );
+      expect(yield* explain("codex", NodePath.join(folder, "gone"))).toBe(
+        MISSING_FOLDER_MESSAGES.chat,
+      );
+      expect(yield* explain("no-such-codex-cli", folder)).toBe(CODEX_CLI_NOT_INSTALLED_MESSAGE);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("sanitizeProviderFailureText", () => {

@@ -1,3 +1,8 @@
+import {
+  isVibeAdvisorThreadId,
+  isVibeReviewThreadId,
+  isVibeWorkerThreadId,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 
@@ -22,6 +27,21 @@ export const CODEX_CLI_NOT_INSTALLED_MESSAGE =
 export const CURSOR_CLI_NOT_INSTALLED_MESSAGE =
   "Cursor isn't installed. Install the Cursor CLI, or set its path in Settings → Providers.";
 export const PROVIDER_DISCONNECTED_MESSAGE = "The provider disconnected. Send again to reconnect.";
+
+/** Whose working folder is missing. The folder's path stays out of what people read. */
+export type MissingFolderRole = "review" | "item" | "chat";
+
+export const MISSING_FOLDER_MESSAGES: Record<MissingFolderRole, string> = {
+  review: "The review folder is missing, so the provider could not start.",
+  item: "This item's working folder is missing, so the provider could not start.",
+  chat: "This chat's working folder is missing, so the provider could not start.",
+};
+const MISSING_FOLDER_ROLES = ["review", "item", "chat"] as const;
+/** Effect checks a command's working folder this way before it runs the command. */
+const SPAWN_FOLDER_NOT_FOUND = /\bNotFound: FileSystem\.access \(/u;
+const SPAWN_REVIEW_FOLDER_NOT_FOUND =
+  /\bNotFound: FileSystem\.access \([^\n]*[/\\]vibe-review-[^/\\\s)]+\)/u;
+const REVIEW_FOLDER = /(?:^|[/\\])vibe-review-[^/\\]+[/\\]?$/u;
 
 const STACK_FRAME_LINE = /^\s*at\s+/u;
 const EFFECT_FIBER_LINE = /^\s*(?:at catch|at ~effect|at failWithCatch)\b/u;
@@ -64,6 +84,28 @@ function collectFailureTexts(error: unknown): string {
     break;
   }
   return parts.join("\n");
+}
+
+/** Which folder a provider failure says is missing, or null when it is about something else. */
+export function missingFolderRole(text: string): MissingFolderRole | null {
+  const named = MISSING_FOLDER_ROLES.find((role) => text.includes(MISSING_FOLDER_MESSAGES[role]));
+  if (named) return named;
+  if (SPAWN_REVIEW_FOLDER_NOT_FOUND.test(text)) return "review";
+  return SPAWN_FOLDER_NOT_FOUND.test(text) ? "chat" : null;
+}
+
+/** What to say when `folder`, the folder this chat's provider starts in, is missing. */
+export function missingFolderMessage(threadId: string, folder: string): string {
+  if (isVibeReviewThreadId(threadId))
+    return MISSING_FOLDER_MESSAGES[REVIEW_FOLDER.test(folder) ? "review" : "item"];
+  return MISSING_FOLDER_MESSAGES[
+    isVibeWorkerThreadId(threadId) || isVibeAdvisorThreadId(threadId) ? "item" : "chat"
+  ];
+}
+
+function describeMissingFolder(text: string): string | null {
+  const role = missingFolderRole(text);
+  return role === null ? null : MISSING_FOLDER_MESSAGES[role];
 }
 
 function describeMissingCli(text: string): string | null {
@@ -112,7 +154,8 @@ function describeDisconnect(text: string): string | null {
 }
 
 export function mapKnownProviderFailure(text: string): string | null {
-  return describeMissingCli(text) ?? describeDisconnect(text);
+  // First, because a missing folder makes the provider report its own command as missing.
+  return describeMissingFolder(text) ?? describeMissingCli(text) ?? describeDisconnect(text);
 }
 
 export function sanitizeProviderFailureText(text: string): string {

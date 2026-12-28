@@ -8,10 +8,13 @@ import {
   isVibeDeployThreadId,
   NonNegativeInt,
   MessageId,
+  VIBE_MAX_WORKTREE_RESERVE_BYTES,
+  VibeHostResourceName,
   VibeReleaseId,
   ProviderInstanceId,
   ThreadId,
   VibeItemId,
+  VibeResourceLeaseId,
   VibeReviewId,
   type OrchestrationCommand,
 } from "@t3tools/contracts";
@@ -54,6 +57,7 @@ import {
   resetProcessShutdownForTesting,
   watchProcessShutdown,
 } from "../provider/processShutdown.ts";
+import { buildReviewResourceWaitClearedNote } from "./hostResources.ts";
 import { restartCutMessage } from "./restartCut.ts";
 import {
   type World,
@@ -81,6 +85,7 @@ import {
   runGit,
   setUp,
   settleTurn,
+  spaceWaitOf,
   startItem,
   submitInspected,
   turnStarts,
@@ -476,6 +481,331 @@ describe("interrupted reviewer", () => {
       assert.strictEqual((yield* getItem(itemId)).status, "working");
     }).pipe(Effect.provide(makeLayer(world)));
   });
+
+  /** The Reviewer's own folder, which its chat works in. */
+  const reviewFolderOf = (world: World, threadId: ThreadId) => {
+    const folder = world.shells.get(threadId)?.worktreePath;
+    assert.ok(folder);
+    assert.isTrue(NodePath.basename(folder).startsWith("vibe-review-"));
+    return folder;
+  };
+
+  const folderMissing = "The review folder is missing, so the provider could not start.";
+  const rebuiltNote = "Files you had made there are gone, including builds and notes.";
+
+  const pauseFailedStart = Effect.fn("test.pauseFailedStart")(function* (
+    world: World,
+    reason: string,
+  ) {
+    const started = yield* start(world);
+    const folder = reviewFolderOf(world, started.threadId);
+    assert.isTrue(NodeFS.existsSync(folder));
+    yield* failStart(started.threadId, started.review.promptMessageId, 2, reason);
+    yield* drainSettled;
+    const paused = yield* getItem(started.itemId);
+    assert.strictEqual(paused.status, "needs-you");
+    assert.strictEqual(paused.attention?.kind, "dispatch-failed");
+    return { ...started, folder, paused };
+  });
+
+  // 2026-12-28: Retry now deleted the review folder it was about to use.
+  it.effect("keeps the review folder when Retry now resumes the same review", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { boards, scheduler, itemId, review, threadId, folder, starts } =
+          yield* pauseFailedStart(world, 'Unknown model ID "example"');
+        const marker = NodePath.join(folder, "reviewer-notes.txt");
+        NodeFS.writeFileSync(marker, "kept");
+        yield* boards.retryItem(itemId, "front");
+        assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
+        assert.strictEqual(NodeFS.readFileSync(marker, "utf8"), "kept");
+        yield* scheduler.drain;
+        assert.strictEqual(NodeFS.readFileSync(marker, "utf8"), "kept");
+        assert.strictEqual(turnStarts(world).length, starts + 1);
+        assert.strictEqual(lastTurnStart(world).threadId, threadId);
+        assert.notInclude(lastTurnStart(world).message.text, rebuiltNote);
+        assert.strictEqual((yield* getItem(itemId)).activeReviewId, review.reviewId);
+      }),
+    ),
+  );
+
+  it.effect("rebuilds a missing review folder on Retry now and continues the same round", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { boards, store, scheduler, itemId, review, threadId, folder, paused, starts } =
+          yield* pauseFailedStart(world, folderMissing);
+        const message = paused.attention?.message ?? "";
+        assert.strictEqual(
+          message,
+          "The review folder is missing. Choose Retry now to rebuild it.",
+        );
+        assert.notMatch(message, /model|access|permission|refused|installed/iu);
+        assert.notInclude(message, folder);
+
+        NodeFS.rmSync(folder, { recursive: true, force: true });
+        yield* boards.retryItem(itemId, "front");
+        for (let poll = 0; poll < 3; poll += 1) yield* scheduler.drain;
+
+        assert.strictEqual(gitOutput(folder, "rev-parse", "HEAD").trim(), review.reviewedCommit);
+        assert.isTrue(NodeFS.existsSync(NodePath.join(folder, "app.txt")));
+        assert.strictEqual(reviewFolderOf(world, threadId), folder);
+        const item = yield* getItem(itemId);
+        assert.strictEqual(item.status, "reviewing");
+        assert.strictEqual(item.activeReviewId, review.reviewId);
+        assert.strictEqual(item.reviewRound, review.round);
+        // One new prompt, to the Reviewer. The Builder gets none.
+        assert.deepEqual(
+          turnStarts(world)
+            .slice(starts)
+            .map((turn) => turn.threadId),
+          [threadId],
+        );
+        assert.include(lastTurnStart(world).message.text, folder);
+        // It never started, so it had made no files there.
+        assert.notInclude(lastTurnStart(world).message.text, rebuiltNote);
+        const resumed = Option.getOrThrow(yield* store.getReview(review.reviewId));
+        assert.strictEqual(resumed.promptMessageId, lastTurnStart(world).message.messageId);
+        yield* gradeAndSettle(world, resumed, passingGrades);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+          "passed",
+        );
+      }),
+    ),
+  );
+
+  const followUps = [
+    ["an interrupted turn", "Your review was interrupted."],
+    ["a turn cut by a restart", "Solla restarted while your review was in progress."],
+    ["a missing verdict", "vibe_submit_review"],
+    ["a dropped shared reply", "Continue the same review."],
+    ["a cleared device wait", "The test bench is free."],
+    ["a granted device", "submit your grades with `vibe_submit_review` when ready"],
+    ["a model change", "Settings updated: gpt-reviewer-next"],
+  ] as const;
+  type FollowUp = (typeof followUps)[number][0];
+
+  /** Leaves the review where its next prompt is `followUp`, with the Reviewer's folder gone. */
+  const awaitFollowUp = Effect.fn("test.awaitFollowUp")(function* (
+    world: World,
+    followUp: FollowUp,
+  ) {
+    const started = yield* start(world);
+    const { boards, store, scheduler, itemId, threadId, review } = started;
+    const messageId = review.promptMessageId;
+    const folder = reviewFolderOf(world, threadId);
+    const settle = (state: "completed" | "incomplete") =>
+      settleTurn(world, { threadId, messageId, state });
+    yield* recordEvent(threadId, 2, messageId);
+    switch (followUp) {
+      case "an interrupted turn":
+        yield* interruptReview(world, threadId, messageId);
+        break;
+      case "a turn cut by a restart":
+        yield* settle("incomplete");
+        break;
+      case "a missing verdict":
+        yield* settle("completed");
+        break;
+      case "a dropped shared reply": {
+        const lastError =
+          "The provider did not return an addressed JSON reply. No other chat’s response was used.";
+        yield* failStart(threadId, messageId, 3, lastError);
+        yield* settleTurn(world, { threadId, messageId, state: "error", lastError });
+        break;
+      }
+      case "a cleared device wait":
+        yield* settle("completed");
+        yield* store.saveItem({
+          ...(yield* getItem(itemId)),
+          resumeNote: buildReviewResourceWaitClearedNote(
+            "The test bench is free.",
+            "Owner's note.",
+          ),
+        });
+        break;
+      case "a granted device": {
+        yield* settle("completed");
+        const item = yield* getItem(itemId);
+        yield* store.saveItem({ ...item, status: "waiting-resource", resumeNote: "Owner's note." });
+        yield* store.insertResourceLease({
+          leaseId: VibeResourceLeaseId.make("granted-lease"),
+          resourceKey: "test bench",
+          resourceName: VibeHostResourceName.make("Test bench"),
+          projectId,
+          itemId,
+          threadId,
+          state: "granted",
+          origin: "on-demand",
+          amount: 1,
+          unit: "count",
+          processToken: null,
+          holderEpoch: null,
+          processObserved: false,
+          requestedAt: item.updatedAt,
+          grantedAt: item.updatedAt,
+        });
+        break;
+      }
+      case "a model change":
+        yield* settle("completed");
+        yield* boards.updateBoard({
+          projectId,
+          reviewerModelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-reviewer-next",
+          },
+        });
+        break;
+    }
+    NodeFS.rmSync(folder, { recursive: true, force: true });
+    // Whether the folder was there each time a prompt went out.
+    const folderAtSend: Array<boolean> = [];
+    world.failTurnStart = () => {
+      folderAtSend.push(NodeFS.existsSync(NodePath.join(folder, "app.txt")));
+      return null;
+    };
+    return { ...started, scheduler, folder, folderAtSend };
+  });
+
+  /** Root and Windows ignore the folder permissions `withoutNewFolders` sets. */
+  const ignoresFolderPermissions = (process.getuid?.() ?? 0) === 0;
+  /** Runs `use` while no new folder can be made next to `folder`. */
+  const withoutNewFolders = <A, E, R>(folder: string, use: Effect.Effect<A, E, R>) => {
+    const parent = NodePath.dirname(folder);
+    return Effect.acquireUseRelease(
+      Effect.sync(() => NodeFS.chmodSync(parent, 0o555)),
+      () => use,
+      () => Effect.sync(() => NodeFS.chmodSync(parent, 0o755)),
+    );
+  };
+
+  const lastFolderMove = (world: World, threadId: ThreadId) =>
+    world.commands.findLast(
+      (command) =>
+        command.type === "thread.meta.update" &&
+        command.threadId === threadId &&
+        command.worktreePath !== undefined,
+    ) as Extract<OrchestrationCommand, { type: "thread.meta.update" }> | undefined;
+
+  for (const [followUp, expected] of followUps) {
+    it.effect(`rebuilds a missing review folder before the prompt after ${followUp}`, () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const { itemId, review, threadId, folder, folderAtSend, starts } = yield* awaitFollowUp(
+            world,
+            followUp,
+          );
+          yield* drainSettled;
+          yield* afterGrace;
+          assert.deepEqual(folderAtSend, [true]);
+          assert.deepEqual(
+            turnStarts(world)
+              .slice(starts)
+              .map((turn) => turn.threadId),
+            [threadId],
+          );
+          const { text } = lastTurnStart(world).message;
+          assert.include(text, expected);
+          assert.include(text, `rebuilt it at the reviewed commit: ${folder}. ${rebuiltNote}`);
+          assert.strictEqual(gitOutput(folder, "rev-parse", "HEAD"), review.reviewedCommit);
+          assert.strictEqual(reviewFolderOf(world, threadId), folder);
+          const item = yield* getItem(itemId);
+          assert.strictEqual(item.status, "reviewing");
+          assert.isNull(item.attention);
+          assert.strictEqual(item.activeReviewId, review.reviewId);
+          assert.strictEqual(item.reviewRound, review.round);
+          if (followUp === "a cleared device wait" || followUp === "a granted device")
+            assert.strictEqual(item.resumeNote, "Owner's note.");
+        }),
+      ),
+    );
+  }
+
+  it.effect("keeps a review open while its missing folder waits for disk space", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const { boards, scheduler, itemId, review, threadId, folder, folderAtSend } =
+          yield* awaitFollowUp(world, "an interrupted turn");
+        // More room than any test machine has.
+        yield* boards.updateBoard({
+          projectId,
+          worktreeReserveBytes: VIBE_MAX_WORKTREE_RESERVE_BYTES,
+        });
+        yield* drainSettled;
+        yield* afterGrace;
+        assert.deepEqual(folderAtSend, []);
+        assert.isFalse(NodeFS.existsSync(folder));
+        assert.isAbove((yield* spaceWaitOf(itemId))?.neededBytes ?? 0, 0);
+        const waiting = yield* getItem(itemId);
+        assert.strictEqual(waiting.status, "reviewing");
+        assert.strictEqual(waiting.activeReviewId, review.reviewId);
+
+        yield* boards.updateBoard({ projectId, worktreeReserveBytes: null });
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        assert.deepEqual(folderAtSend, [true]);
+        assert.isUndefined(yield* spaceWaitOf(itemId));
+
+        // The Reviewer hears about the rebuilt folder once.
+        const { message } = lastTurnStart(world);
+        assert.include(message.text, rebuiltNote);
+        yield* recordEvent(threadId, 3, message.messageId);
+        yield* interruptReview(world, threadId, message.messageId);
+        yield* drainSettled;
+        yield* afterGrace;
+        assert.deepEqual(folderAtSend, [true, true]);
+        assert.notInclude(lastTurnStart(world).message.text, rebuiltNote);
+      }),
+    ),
+  );
+
+  it.effect.skipIf(ignoresFolderPermissions)(
+    "moves the Reviewer to the item's folder when its own cannot be rebuilt",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const { itemId, threadId, folder, starts } = yield* awaitFollowUp(
+            world,
+            "a missing verdict",
+          );
+          yield* withoutNewFolders(folder, drainSettled.pipe(Effect.andThen(afterGrace)));
+          const item = yield* getItem(itemId);
+          assert.isFalse(NodeFS.existsSync(folder));
+          assert.strictEqual(world.shells.get(threadId)?.worktreePath, item.worktreePath);
+          assert.strictEqual(lastFolderMove(world, threadId)?.branch, item.branch);
+          // Its first prompt called the folder disposable. This one is the Builder's.
+          assert.include(
+            lastTurnStart(world).message.text,
+            `You now work in ${item.worktreePath}, which is not disposable. Read only`,
+          );
+          assert.strictEqual(turnStarts(world).length, starts + 1);
+          assert.strictEqual(item.status, "reviewing");
+        }),
+      ),
+  );
+
+  it.effect.skipIf(ignoresFolderPermissions)(
+    "does not start a later round in the folder an earlier round deleted",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const { itemId, review, threadId, scheduler } = yield* start(world);
+          const folder = reviewFolderOf(world, threadId);
+          yield* gradeAndSettle(world, review, failingGrades);
+          yield* scheduler.drain;
+          assert.isFalse(NodeFS.existsSync(folder));
+          const { worktreePath, branch } = yield* getItem(itemId);
+          assert.ok(worktreePath);
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "app.txt"), "second draft");
+          const second = yield* withoutNewFolders(folder, handInAndOpenReview(world, itemId));
+          assert.strictEqual(second.round, 2);
+          assert.strictEqual(lastTurnStart(world).threadId, threadId);
+          assert.strictEqual(world.shells.get(threadId)?.worktreePath, worktreePath);
+          assert.strictEqual(lastFolderMove(world, threadId)?.branch, branch);
+        }),
+      ),
+  );
 
   for (const signal of [
     "stop",
