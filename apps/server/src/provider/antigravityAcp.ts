@@ -1063,15 +1063,87 @@ const ANTIGRAVITY_QUOTA_PREFIXES = ANTIGRAVITY_QUOTA_WARNINGS.map((warning) =>
   warning.toLowerCase(),
 );
 
+export type AntigravityAssistantChunkClassification =
+  | "auth-error"
+  | "usage-error"
+  | "network-error"
+  | "retryable-api-error"
+  | "fatal-api-error"
+  | "prefix"
+  | "none";
+
+const ANTIGRAVITY_API_STATUS_ERROR_PATTERN = /^([A-Z][A-Z0-9_]{1,39})[ \t]*\(code (\d{3})\)[ \t]*:/;
+const ANTIGRAVITY_API_REQUEST_FAILED_PATTERN = /^request failed[ \t]*\(code (\d{3})\)[ \t]*:/i;
+const ANTIGRAVITY_API_REQUEST_FAILED_EMPTY_BODY_PATTERN =
+  /^request failed with empty body[ \t]*\(code (\d{3})\)(?:[ \t.!?,;]*$|[ \t.!?,;]*\r?\n)/i;
+const ANTIGRAVITY_REQUEST_FAILED_BASE = "request failed";
+const ANTIGRAVITY_REQUEST_FAILED_EMPTY_BODY_BASE = "request failed with empty body";
+
+function isRetryableAntigravityApiStatus(status: string | null, code: number): boolean {
+  if (code === 404 || code === 429 || (code >= 500 && code <= 599)) {
+    return true;
+  }
+  return status === "ABORTED" && code === 409;
+}
+
+function isAntigravityCodeParenPrefix(rest: string): boolean {
+  if (rest.length === 0) return true;
+  if ("(code ".startsWith(rest)) return true;
+  if (!rest.startsWith("(code ")) return false;
+  const afterCode = rest.slice("(code ".length);
+  if (/^\d{1,3}$/.test(afterCode)) return true;
+  if (/^\d{3}\)[ \t]*$/.test(afterCode)) return true;
+  return false;
+}
+
+function isAntigravityApiStatusPrefix(text: string): boolean {
+  if (/^[A-Z][A-Z0-9_]{0,39}$/.test(text)) return true;
+  const match = /^([A-Z][A-Z0-9_]{1,39})([ \t]*)(.*)$/s.exec(text);
+  if (!match) return false;
+  const space = match[2] ?? "";
+  const rest = match[3] ?? "";
+  if (rest.length === 0) return space.length > 0;
+  return isAntigravityCodeParenPrefix(rest);
+}
+
+function isAntigravityRequestFailedPrefix(text: string): boolean {
+  const lower = text.toLowerCase();
+  if (ANTIGRAVITY_REQUEST_FAILED_BASE.startsWith(lower)) return true;
+  if (!lower.startsWith(ANTIGRAVITY_REQUEST_FAILED_BASE)) return false;
+
+  const afterBase = lower.slice(ANTIGRAVITY_REQUEST_FAILED_BASE.length);
+  const baseRestMatch = /^([ \t]*)(.*)$/s.exec(afterBase);
+  if (baseRestMatch) {
+    const space = baseRestMatch[1] ?? "";
+    const rest = baseRestMatch[2] ?? "";
+    if (rest.length === 0 && space.length > 0) return true;
+    if (rest.length > 0 && isAntigravityCodeParenPrefix(rest)) return true;
+  }
+
+  if (ANTIGRAVITY_REQUEST_FAILED_EMPTY_BODY_BASE.startsWith(lower)) return true;
+  if (lower.startsWith(ANTIGRAVITY_REQUEST_FAILED_EMPTY_BODY_BASE)) {
+    const afterEmpty = lower.slice(ANTIGRAVITY_REQUEST_FAILED_EMPTY_BODY_BASE.length);
+    const emptyRestMatch = /^([ \t]*)(.*)$/s.exec(afterEmpty);
+    if (emptyRestMatch) {
+      const space = emptyRestMatch[1] ?? "";
+      const rest = emptyRestMatch[2] ?? "";
+      if (rest.length === 0 && space.length > 0) return true;
+      if (rest.length > 0 && isAntigravityCodeParenPrefix(rest)) return true;
+    }
+  }
+
+  return false;
+}
+
 /** Recognizes CLI errors sent through ACP assistant text, including split warnings. */
 export function classifyAntigravityAssistantChunk(
   bufferedText: string,
-): "auth-error" | "usage-error" | "network-error" | "prefix" | "none" {
+): AntigravityAssistantChunkClassification {
   const trimmed = bufferedText.trimStart();
   if (trimmed.length === 0) return "none";
 
   const startsWithWarningIcon = trimmed.startsWith("⚠");
-  const stripped = trimmed.replace(/^⚠️?\s*/u, "");
+  const stripped = trimmed.replace(/^⚠️?[ \t]*/u, "");
   if (stripped.length === 0) {
     return startsWithWarningIcon ? "prefix" : "none";
   }
@@ -1080,7 +1152,7 @@ export function classifyAntigravityAssistantChunk(
     return "auth-error";
   }
 
-  // Require the CLI warning marker and its exact message. Ordinary replies can quote it.
+  // Require the CLI warning marker and a structured CLI error shape. Ordinary replies can quote them.
   if (startsWithWarningIcon) {
     if (stripped.trimEnd() === ANTIGRAVITY_INSUFFICIENT_CREDITS_MESSAGE) {
       return "usage-error";
@@ -1094,11 +1166,37 @@ export function classifyAntigravityAssistantChunk(
     if (ANTIGRAVITY_NETWORK_ERROR_MESSAGE.startsWith(stripped)) {
       return "prefix";
     }
+
+    const statusMatch = ANTIGRAVITY_API_STATUS_ERROR_PATTERN.exec(stripped);
+    if (statusMatch) {
+      const status = statusMatch[1] ?? "";
+      const code = Number(statusMatch[2]);
+      return isRetryableAntigravityApiStatus(status, code)
+        ? "retryable-api-error"
+        : "fatal-api-error";
+    }
+
+    const requestFailedMatch =
+      ANTIGRAVITY_API_REQUEST_FAILED_PATTERN.exec(stripped) ??
+      ANTIGRAVITY_API_REQUEST_FAILED_EMPTY_BODY_PATTERN.exec(stripped);
+    if (requestFailedMatch) {
+      const code = Number(requestFailedMatch[1]);
+      return isRetryableAntigravityApiStatus(null, code)
+        ? "retryable-api-error"
+        : "fatal-api-error";
+    }
   }
 
   const lower = stripped.toLowerCase();
   if (ANTIGRAVITY_QUOTA_PREFIXES.some((prefix) => lower.startsWith(prefix))) return "usage-error";
   if (ANTIGRAVITY_QUOTA_PREFIXES.some((prefix) => prefix.startsWith(lower))) return "prefix";
+
+  if (
+    startsWithWarningIcon &&
+    (isAntigravityApiStatusPrefix(stripped) || isAntigravityRequestFailedPrefix(stripped))
+  ) {
+    return "prefix";
+  }
 
   const normalizedPrefix = stripped
     .replace(/\s+/gu, " ")

@@ -419,7 +419,10 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
                         context,
                         proc,
                         steeringTurn,
-                        steeringTurn.plannerEndObserved
+                        steeringTurn.plannerEndObserved ||
+                          steeringTurn.assistantUsageError !== null ||
+                          (steeringTurn.assistantApiError !== null &&
+                            !steeringTurn.assistantApiError.retryable)
                           ? "planner_end"
                           : steeringTurn.textSinceLastTool ||
                               steeringTurn.assistantWarningBuffer.length > 0

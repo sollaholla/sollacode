@@ -79,17 +79,20 @@ export function makeTurnRuntime(
     if (turn.settled) return;
     if (turn.assistantUsageError !== null && !turn.interrupted) {
       outcome = { kind: "failed", failure: error("run", turn.assistantUsageError.trim()) };
-    } else if (turn.assistantNetworkError !== null && outcome.kind === "completed") {
-      // Retried silently on the transient-upstream backoff, which resumes the
-      // started turn with a recovery nudge rather than resending the request.
+    } else if (turn.assistantApiError !== null && outcome.kind === "completed") {
+      const detail = `Antigravity: ${turn.assistantApiError.detail.trim()}`;
       outcome = {
         kind: "failed",
-        failure: new ProviderAdapterRequestError({
-          provider: ANTIGRAVITY_DRIVER_KIND,
-          method: "run",
-          detail: `Antigravity: ${turn.assistantNetworkError}`,
-          failureKind: "retryable-upstream",
-        }),
+        failure: turn.assistantApiError.retryable
+          ? // Retried silently on the transient-upstream backoff, which resumes the
+            // started turn with a recovery nudge rather than resending the request.
+            new ProviderAdapterRequestError({
+              provider: ANTIGRAVITY_DRIVER_KIND,
+              method: "run",
+              detail,
+              failureKind: "retryable-upstream",
+            })
+          : error("run", detail),
       };
     }
     turn.settled = true;
@@ -278,7 +281,11 @@ export function makeTurnRuntime(
       if (hasPendingInteractions(context) || hasOpenForegroundToolCalls(proc, turn.id)) return;
       const myEpoch = proc.reactiveSettleEpoch;
       const delay =
-        reason === "planner_end" || turn.plannerEndObserved || turn.transientAuthFailure !== null
+        reason === "planner_end" ||
+        turn.plannerEndObserved ||
+        turn.transientAuthFailure !== null ||
+        turn.assistantUsageError !== null ||
+        (turn.assistantApiError !== null && !turn.assistantApiError.retryable)
           ? reactiveSettleAfterPlannerEndDuration
           : reason === "usage" && (turn.textSinceLastTool || turn.assistantWarningBuffer.length > 0)
             ? REACTIVE_SETTLE_AFTER_USAGE
@@ -319,7 +326,11 @@ export function makeTurnRuntime(
             if (proc.reactiveSettleEpoch === myEpoch) {
               proc.reactiveSettleFiber = undefined;
             }
-            if (turn.assistantUsageError === null && turn.transientAuthFailure !== null) {
+            if (
+              turn.assistantUsageError === null &&
+              (turn.assistantApiError === null || turn.assistantApiError.retryable) &&
+              turn.transientAuthFailure !== null
+            ) {
               yield* promptRecovery
                 .recoverReactiveTurnAfterTransientAuthError(context, proc, turn)
                 .pipe(Effect.forkIn(scope));
@@ -334,6 +345,7 @@ export function makeTurnRuntime(
               turn.sawWakeupSystemMessageDuringTurn;
             if (
               turn.assistantUsageError === null &&
+              turn.assistantApiError === null &&
               completedBackgroundTask &&
               !proc.closed &&
               !hasLiveActiveTurn(context, proc)

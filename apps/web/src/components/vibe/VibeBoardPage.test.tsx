@@ -20736,4 +20736,612 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  describe("right-clicking a card's drag handle", () => {
+    const REPOSITORY_ROOT = "/Users/me/acme";
+    const setupBoard = async ({
+      items,
+      reviews = [],
+      autoDequeue = false,
+      maxConcurrentAgents = 2,
+    }: {
+      readonly items: ReadonlyArray<VibeItem>;
+      readonly reviews?: ReadonlyArray<VibeReview>;
+      readonly autoDequeue?: boolean;
+      readonly maxConcurrentAgents?: number;
+    }) => {
+      fixture.configs = new Map([
+        [
+          ENV_ID,
+          {
+            providers: [],
+            environment: { label: "Studio Mac" },
+            vibeMergeAfter: true,
+            vibeContainedIn: true,
+            vibeMergeGroups: true,
+            vibeMergeAnyway: true,
+          },
+        ],
+      ]);
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          usesWorktrees: true,
+          repositoryRoot: REPOSITORY_ROOT,
+          autoDequeue,
+          maxConcurrentAgents,
+          items,
+          reviews,
+        }),
+      );
+      fixture.moveItem.mockClear();
+      fixture.startItem.mockClear();
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const onAncestorContextMenu = vi.fn();
+      const root = createRoot(container);
+      const render = async () => {
+        await act(async () => {
+          fixture.publishProjectThreads();
+          root.render(
+            <div className="h-full" onContextMenu={onAncestorContextMenu}>
+              <AppAtomRegistryProvider>
+                <TooltipProvider>
+                  <SidebarProvider className="h-full">
+                    <VibeBoardPage environmentId={ENV_ID} projectId={PROJECT_ID} />
+                  </SidebarProvider>
+                </TooltipProvider>
+              </AppAtomRegistryProvider>
+            </div>,
+          );
+        });
+      };
+      await render();
+      return {
+        container,
+        render,
+        onAncestorContextMenu,
+        close: async () => {
+          await act(async () => root.unmount());
+          container.remove();
+        },
+      };
+    };
+
+    const readOpenMenuSnapshot = () => {
+      const popup = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!popup) return null;
+      const nodes = Array.from(
+        popup.querySelectorAll<HTMLElement>('[role="menuitem"], [role="separator"]'),
+      );
+      return nodes.map((node) =>
+        node.getAttribute("role") === "separator"
+          ? { kind: "separator" as const }
+          : {
+              kind: "item" as const,
+              label: node.textContent ?? "",
+              disabled:
+                node.getAttribute("aria-disabled") === "true" || node.hasAttribute("data-disabled"),
+              hasIcon: node.querySelector("svg") !== null,
+            },
+      );
+    };
+
+    const dispatchContextMenu = async (target: HTMLElement) => {
+      const event = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        button: 2,
+        clientX: 40,
+        clientY: 40,
+      });
+      await act(async () => {
+        target.dispatchEvent(event);
+      });
+      return event;
+    };
+
+    it("suppresses native context menu, matches mobile actions + merge actions, runs actions without opening details, and preserves mobile tap", async () => {
+      const first: VibeItem = {
+        ...makeItem("q-first", "queued"),
+        title: "First queued task",
+        position: 1,
+        workspaceKind: "worktree",
+      };
+      const second: VibeItem = {
+        ...makeItem("q-second", "queued"),
+        title: "Second queued task",
+        position: 2,
+        workspaceKind: "worktree",
+      };
+      const board = await setupBoard({ items: [first, second] });
+      try {
+        const dragHandle = board.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Reorder Second queued task"]',
+        );
+        const mobileTrigger = board.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Reorder or move Second queued task"]',
+        );
+        expect(dragHandle).not.toBeNull();
+        expect(mobileTrigger).not.toBeNull();
+        expect(dragHandle!.getAttribute("aria-haspopup")).toBe("menu");
+        expect(dragHandle!.getAttribute("aria-expanded")).toBe("false");
+
+        // Capture mobile tap menu structure first.
+        await act(async () => {
+          mobileTrigger!.click();
+        });
+        const mobileSnapshot = readOpenMenuSnapshot();
+        expect(mobileSnapshot).not.toBeNull();
+        const mobileLabels = mobileSnapshot!
+          .filter((entry) => entry.kind === "item")
+          .map((entry) => entry.label);
+        expect(mobileLabels).toEqual([
+          "Move to top",
+          "Move up",
+          "Move down",
+          "Move to bottom",
+          "Start now",
+          "Merge after…",
+          "Contained in…",
+          "Merge together…",
+        ]);
+        await act(async () => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+
+        // Right-click the desktop drag handle -> prevents default, stops propagation,
+        // does not open item details, and shows the exact same items, disabled states,
+        // icons, and separators as mobile.
+        const event = await dispatchContextMenu(dragHandle!);
+        expect(event.defaultPrevented).toBe(true);
+        expect(board.onAncestorContextMenu).not.toHaveBeenCalled();
+        expect(dragHandle!.getAttribute("aria-expanded")).toBe("true");
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+        expect(readOpenMenuSnapshot()).toEqual(mobileSnapshot);
+
+        // Right-clicking inside the open menu also suppresses native context menu (Electron).
+        const firstMenuItem = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+        const nestedEvent = new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+        });
+        await act(async () => {
+          firstMenuItem.dispatchEvent(nestedEvent);
+        });
+        expect(nestedEvent.defaultPrevented).toBe(true);
+        expect(board.onAncestorContextMenu).not.toHaveBeenCalled();
+
+        // Click "Move to top" -> executes reorder handler, closes menu, does not open item details.
+        const moveToTop = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent === "Move to top");
+        expect(moveToTop).toBeDefined();
+        await act(async () => {
+          moveToTop!.click();
+        });
+        expect(fixture.moveItem).toHaveBeenCalledTimes(1);
+        expect(fixture.moveItem.mock.lastCall?.[0]).toMatchObject({
+          input: { itemId: "q-second", beforeItemId: "q-first" },
+        });
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+        expect(dragHandle!.getAttribute("aria-expanded")).toBe("false");
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+        // Re-open via right-click and trigger a mergeAction ("Merge after…").
+        await dispatchContextMenu(dragHandle!);
+        const mergeAfter = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent === "Merge after…");
+        expect(mergeAfter).toBeDefined();
+        await act(async () => {
+          mergeAfter!.click();
+        });
+        expect(document.querySelector('[data-testid="vibe-merge-after-dialog"]')).not.toBeNull();
+        await act(async () => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+
+        // Mobile tap behavior remains intact afterwards, reflecting the card's new top position
+        // and matching desktop right-click parity.
+        await act(async () => {
+          mobileTrigger!.click();
+        });
+        const afterMoveMobileSnapshot = readOpenMenuSnapshot();
+        expect(afterMoveMobileSnapshot).not.toBeNull();
+        expect(
+          afterMoveMobileSnapshot!
+            .filter((entry) => entry.kind === "item")
+            .slice(0, 4)
+            .map((entry) => [entry.label, entry.disabled]),
+        ).toEqual([
+          ["Move to top", true],
+          ["Move up", true],
+          ["Move down", false],
+          ["Move to bottom", false],
+        ]);
+        await act(async () => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        await dispatchContextMenu(dragHandle!);
+        expect(readOpenMenuSnapshot()).toEqual(afterMoveMobileSnapshot);
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("opens the same action menu across In progress, In review, and draggable Needs you lanes", async () => {
+      const workingItem: VibeItem = {
+        ...makeItem("w-1", "working"),
+        title: "Working task",
+        workspaceKind: "worktree",
+        reviewRound: 1,
+      };
+      const reviewingItem: VibeItem = {
+        ...makeItem("r-1", "reviewing"),
+        title: "Reviewing task",
+        workspaceKind: "worktree",
+        reviewRound: 1,
+      };
+      const needsYouItem: VibeItem = {
+        ...makeItem("n-1", "needs-you"),
+        title: "Needs-you task",
+        workspaceKind: "worktree",
+        reviewRound: 1,
+        attention: {
+          kind: "review-cap",
+          message: "Reached limit.",
+          at: "2026-12-10T11:30:00.000Z" as IsoDateTime,
+        },
+      };
+      const makeAcceptableReview = (itemId: VibeItemId): VibeReview => ({
+        reviewId: `rev-${itemId}` as VibeReview["reviewId"],
+        itemId,
+        round: 1,
+        reviewerThreadId: `thread-rev-${itemId}` as ThreadId,
+        status: "failed",
+        targetGrade: "A",
+        grades: [{ discipline: "Code", grade: "B+", findings: "Close." }],
+        summary: "Minor polish left.",
+        reviewedCommit: "1234567890abcdef1234567890abcdef12345678",
+        createdAt: "2026-12-10T11:20:00.000Z" as IsoDateTime,
+        completedAt: "2026-12-10T11:25:00.000Z" as IsoDateTime,
+      });
+
+      const board = await setupBoard({
+        items: [workingItem, reviewingItem, needsYouItem],
+        reviews: [
+          makeAcceptableReview(workingItem.itemId),
+          makeAcceptableReview(reviewingItem.itemId),
+          makeAcceptableReview(needsYouItem.itemId),
+        ],
+      });
+      try {
+        const lanes = [
+          {
+            dragLabel: "Drag Working task to Queue or Staged",
+            mobileLabel: "Reorder or move Working task",
+            expectedItems: [
+              "Stop & return to queue",
+              "Accept as Staged…",
+              "Merge after…",
+              "Merge together…",
+            ],
+          },
+          {
+            dragLabel: "Drag Reviewing task to Queue or Staged",
+            mobileLabel: "Reorder or move Reviewing task",
+            expectedItems: [
+              "Stop & return to queue",
+              "Accept as Staged…",
+              "Merge after…",
+              "Merge together…",
+            ],
+          },
+          {
+            dragLabel: "Drag Needs-you task to Staged",
+            mobileLabel: "Reorder or move Needs-you task",
+            expectedItems: [
+              "Accept as Staged…",
+              "Merge after…",
+              "Contained in…",
+              "Merge together…",
+            ],
+          },
+        ] as const;
+
+        for (const lane of lanes) {
+          const mobileTrigger = board.container.querySelector<HTMLButtonElement>(
+            `button[aria-label="${lane.mobileLabel}"]`,
+          );
+          const dragHandle = board.container.querySelector<HTMLButtonElement>(
+            `button[aria-label="${lane.dragLabel}"]`,
+          );
+          expect(mobileTrigger, lane.mobileLabel).not.toBeNull();
+          expect(dragHandle, lane.dragLabel).not.toBeNull();
+
+          await act(async () => {
+            mobileTrigger!.click();
+          });
+          const mobileSnapshot = readOpenMenuSnapshot();
+          expect(
+            mobileSnapshot!.filter((entry) => entry.kind === "item").map((entry) => entry.label),
+          ).toEqual(lane.expectedItems);
+          await act(async () => {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          });
+
+          const event = await dispatchContextMenu(dragHandle!);
+          expect(event.defaultPrevented).toBe(true);
+          expect(board.onAncestorContextMenu).not.toHaveBeenCalled();
+          expect(readOpenMenuSnapshot()).toEqual(mobileSnapshot);
+          expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+          await act(async () => {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          });
+          expect(document.querySelector('[role="menu"]')).toBeNull();
+        }
+
+        // Clicking "Accept as Staged…" from the Needs-you drag-handle context menu opens the accept dialog.
+        const needsHandle = board.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Drag Needs-you task to Staged"]',
+        )!;
+        await dispatchContextMenu(needsHandle);
+        const acceptItem = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent === "Accept as Staged…");
+        expect(acceptItem).toBeDefined();
+        await act(async () => {
+          acceptItem!.click();
+        });
+        expect(
+          Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some((el) =>
+            el.textContent?.includes("Accept Round 1"),
+          ),
+        ).toBe(true);
+      } finally {
+        await board.close();
+      }
+    });
+
+    it("closes on Escape, outside press, entering bulk-select mode, and starting a Queue search", async () => {
+      const q1: VibeItem = {
+        ...makeItem("q-a", "queued"),
+        title: "Alpha task",
+        position: 1,
+        workspaceKind: "worktree",
+      };
+      const q2: VibeItem = {
+        ...makeItem("q-b", "queued"),
+        title: "Beta task",
+        position: 2,
+        workspaceKind: "worktree",
+      };
+      const board = await setupBoard({ items: [q1, q2] });
+      try {
+        const dragHandle = () =>
+          board.container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Reorder Beta task"]',
+          );
+
+        // Escape dismissal.
+        await dispatchContextMenu(dragHandle()!);
+        expect(document.querySelector('[role="menu"]')).not.toBeNull();
+        await act(async () => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+
+        // Outside pointerdown dismissal.
+        await dispatchContextMenu(dragHandle()!);
+        expect(document.querySelector('[role="menu"]')).not.toBeNull();
+        await act(async () => {
+          document.body.dispatchEvent(
+            new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }),
+          );
+        });
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+
+        // Entering bulk-select mode closes an open menu and does not pop it back open on exit.
+        await dispatchContextMenu(dragHandle()!);
+        expect(document.querySelector('[role="menu"]')).not.toBeNull();
+        const bulkToggle = board.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Select tickets in Queue"]',
+        )!;
+        await act(async () => {
+          bulkToggle.click();
+        });
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+        expect(dragHandle()).toBeNull();
+        // Bulk-select card click still toggles selection as before.
+        const betaCard = board.container.querySelector<HTMLElement>("#vibe-item-card-q-b")!;
+        await act(async () => {
+          betaCard.click();
+        });
+        expect(betaCard.getAttribute("aria-checked")).toBe("true");
+        const doneBulk = Array.from(board.container.querySelectorAll("button")).find(
+          (btn) => btn.textContent === "Done",
+        )!;
+        await act(async () => {
+          doneBulk.click();
+        });
+        expect(dragHandle()).not.toBeNull();
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+
+        // Searching Queue hides the drag handle, closes any open menu, and does not reopen it when cleared.
+        await dispatchContextMenu(dragHandle()!);
+        expect(document.querySelector('[role="menu"]')).not.toBeNull();
+        const searchInput = board.container.querySelector<HTMLInputElement>(
+          'input[aria-label="Search Queue"]',
+        )!;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+            searchInput,
+            "Beta",
+          );
+          searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        expect(dragHandle()).toBeNull();
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+            searchInput,
+            "",
+          );
+          searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        expect(dragHandle()).not.toBeNull();
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+      } finally {
+        await board.close();
+      }
+    });
+
+    defineTest.runIf(inBrowser)(
+      "anchors cleanly on desktop, keeps pointer drag-and-drop working, and preserves phone tap menu",
+      async () => {
+        const { page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        await page.viewport(1280, 800);
+
+        const q1: VibeItem = {
+          ...makeItem("q-top", "queued"),
+          title: "Top queued item",
+          position: 1,
+          workspaceKind: "worktree",
+        };
+        const q2: VibeItem = {
+          ...makeItem("q-bottom", "queued"),
+          title: "Bottom queued item",
+          position: 2,
+          workspaceKind: "worktree",
+        };
+        const board = await setupBoard({ items: [q1, q2] });
+        const pointer = await createPointer();
+        try {
+          const dragHandle = board.container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Reorder Bottom queued item"]',
+          )!;
+          const mobileTrigger = board.container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Reorder or move Bottom queued item"]',
+          )!;
+          expect(dragHandle.checkVisibility()).toBe(true);
+          expect(mobileTrigger.checkVisibility()).toBe(false);
+
+          // Simulate desktop right-click (pointerdown button=2 -> contextmenu -> pointerup button=2).
+          const handleRect = dragHandle.getBoundingClientRect();
+          const cx = handleRect.left + handleRect.width / 2;
+          const cy = handleRect.top + handleRect.height / 2;
+          const ctxEvent = new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            clientX: cx,
+            clientY: cy,
+          });
+          await act(async () => {
+            dragHandle.dispatchEvent(
+              new PointerEvent("pointerdown", {
+                bubbles: true,
+                cancelable: true,
+                isPrimary: true,
+                button: 2,
+                clientX: cx,
+                clientY: cy,
+              }),
+            );
+            dragHandle.dispatchEvent(ctxEvent);
+            dragHandle.dispatchEvent(
+              new PointerEvent("pointerup", {
+                bubbles: true,
+                cancelable: true,
+                isPrimary: true,
+                button: 2,
+                clientX: cx,
+                clientY: cy,
+              }),
+            );
+          });
+          expect(ctxEvent.defaultPrevented).toBe(true);
+
+          // Menu stays open after right-button release, anchored cleanly below the handle inside viewport,
+          // with no drag initiated and no detail dialog opened.
+          const popup = await vi.waitFor(() => {
+            const el = document.querySelector<HTMLElement>('[role="menu"]');
+            expect(el?.checkVisibility()).toBe(true);
+            return el!;
+          });
+          await settle(100);
+          expect(board.container.querySelector('[data-dragging="true"]')).toBeNull();
+          expect(document.querySelector('[data-slot="vibe-drag-overlay"]')).toBeNull();
+          expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+          const popupRect = popup.getBoundingClientRect();
+          expect(popupRect.left).toBeGreaterThanOrEqual(0);
+          expect(popupRect.right).toBeLessThanOrEqual(1280);
+          expect(popupRect.top).toBeGreaterThanOrEqual(handleRect.bottom - 2);
+          expect(popupRect.bottom).toBeLessThanOrEqual(800);
+
+          const desktopItems = Array.from(
+            popup.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+          ).map((el) => el.textContent);
+          expect(desktopItems).toEqual([
+            "Move to top",
+            "Move up",
+            "Move down",
+            "Move to bottom",
+            "Start now",
+            "Merge after…",
+            "Contained in…",
+            "Merge together…",
+          ]);
+
+          // Click outside closes the menu cleanly.
+          await pointer.click({ x: 1200, y: 120 });
+          await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+          // Normal left-click pointer drag on the drag handle still reorders Queue items.
+          const topCard = board.container.querySelector<HTMLElement>("#vibe-item-card-q-top")!;
+          const topBox = topCard.getBoundingClientRect();
+          await pointer.drag(centerOf(dragHandle), {
+            x: topBox.left - 14,
+            y: topBox.top + 12,
+          });
+          await vi.waitFor(() =>
+            expect(fixture.moveItem.mock.lastCall?.[0]).toMatchObject({
+              input: { itemId: "q-bottom", beforeItemId: "q-top" },
+            }),
+          );
+
+          // At phone width, mobile grip button is shown instead of desktop drag handle and opens the same menu.
+          await act(async () => page.viewport(390, 844));
+          await board.render();
+          await settle(100);
+          expect(dragHandle.checkVisibility()).toBe(false);
+          expect(mobileTrigger.checkVisibility()).toBe(true);
+          expect(
+            board.container
+              .querySelector<HTMLElement>('[data-testid="vibe-item-more-q-bottom"]')!
+              .checkVisibility(),
+          ).toBe(false);
+          await pointer.click(centerOf(mobileTrigger));
+          const mobilePopup = await vi.waitFor(() => {
+            const el = document.querySelector<HTMLElement>('[role="menu"]');
+            expect(el?.checkVisibility()).toBe(true);
+            return el!;
+          });
+          await settle(100);
+          const mobileItems = Array.from(
+            mobilePopup.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+          ).map((el) => el.textContent);
+          expect(mobileItems).toEqual(desktopItems);
+        } finally {
+          await board.close();
+        }
+      },
+    );
+  });
 });

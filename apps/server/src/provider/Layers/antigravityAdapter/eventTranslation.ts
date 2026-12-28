@@ -159,6 +159,9 @@ export function makeEventTranslation(
   };
 
   const flushPendingAssistantWarning = (context: SessionContext, turn: ActiveTurn): void => {
+    if (turn.assistantApiError !== null) {
+      turn.assistantApiError.lineClosed = true;
+    }
     if (turn.assistantWarningBuffer.length === 0) return;
     const buffered = turn.assistantWarningBuffer;
     turn.assistantWarningBuffer = "";
@@ -459,10 +462,6 @@ export function makeEventTranslation(
         turn.assistantUsageError = (turn.assistantUsageError + text).slice(0, 512);
         return;
       }
-      if (turn.assistantNetworkError !== null) {
-        if (text.trim().length === 0) return;
-        turn.assistantNetworkError = null;
-      }
       if (turn.suppressingAuthErrorSegment) {
         turn.transientAuthFailure = `${turn.transientAuthFailure ?? ""}${text}`;
         if (turn.synthetic && turn.promptsInFlight === 0) {
@@ -471,50 +470,139 @@ export function makeEventTranslation(
         return;
       }
 
-      const candidate = turn.assistantWarningBuffer + text;
-      const classification = classifyAntigravityAssistantChunk(candidate);
-      if (classification === "prefix") {
-        turn.assistantWarningBuffer = candidate;
+      let incoming = text;
+      while (incoming.length > 0) {
+        const pendingApiError = turn.assistantApiError;
+        if (pendingApiError !== null) {
+          if (!pendingApiError.lineClosed) {
+            const newlineMatch = /\r?\n/.exec(incoming);
+            if (!newlineMatch) {
+              pendingApiError.detail = (pendingApiError.detail + incoming).slice(0, 512);
+              if (!pendingApiError.retryable && turn.synthetic && turn.promptsInFlight === 0) {
+                yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "planner_end");
+              }
+              return;
+            }
+            const beforeNewline = incoming.slice(0, newlineMatch.index);
+            if (beforeNewline.length > 0) {
+              pendingApiError.detail = (pendingApiError.detail + beforeNewline).slice(0, 512);
+            }
+            pendingApiError.lineClosed = true;
+            incoming = incoming.slice(newlineMatch.index + newlineMatch[0].length);
+            if (incoming.trim().length === 0) {
+              if (!pendingApiError.retryable && turn.synthetic && turn.promptsInFlight === 0) {
+                yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "planner_end");
+              }
+              return;
+            }
+          } else if (incoming.trim().length === 0) {
+            if (!pendingApiError.retryable && turn.synthetic && turn.promptsInFlight === 0) {
+              yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "planner_end");
+            }
+            return;
+          }
+
+          if (!pendingApiError.retryable) {
+            if (turn.synthetic && turn.promptsInFlight === 0) {
+              yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "planner_end");
+            }
+            return;
+          }
+
+          // Non-whitespace assistant text after a closed retryable notice means
+          // agy carried on within the same turn, so drop the notice and process
+          // the new text normally.
+          turn.assistantApiError = null;
+        }
+
+        const candidate = turn.assistantWarningBuffer + incoming;
+        const classification = classifyAntigravityAssistantChunk(candidate);
+        if (classification === "prefix") {
+          turn.assistantWarningBuffer = candidate;
+          if (turn.synthetic && turn.promptsInFlight === 0) {
+            yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "text");
+          }
+          return;
+        }
+        if (classification === "usage-error") {
+          turn.assistantWarningBuffer = "";
+          turn.assistantUsageError = candidate
+            .trimStart()
+            .replace(/^⚠️?\s*/u, "")
+            .slice(0, 512);
+          if (turn.synthetic && turn.promptsInFlight === 0) {
+            yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "planner_end");
+          }
+          return;
+        }
+        if (classification === "auth-error") {
+          turn.assistantWarningBuffer = "";
+          if (turn.activeAssistantItemId !== undefined) {
+            closeActiveAssistantSegment(context, turn);
+          }
+          turn.suppressingAuthErrorSegment = true;
+          turn.transientAuthFailure = candidate.trimStart();
+          if (turn.synthetic && turn.promptsInFlight === 0) {
+            yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "planner_end");
+          }
+          return;
+        }
+        // A reactive wakeup turn has no recovery obligation to retry
+        // `retryable-upstream` (and ingestion suppresses its `runtime.error`
+        // and `lastError`), so retryable notices stay visible on synthetic turns.
+        if (
+          (classification === "network-error" || classification === "retryable-api-error") &&
+          !turn.synthetic
+        ) {
+          turn.assistantWarningBuffer = "";
+          if (classification === "network-error") {
+            turn.assistantApiError = {
+              detail: ANTIGRAVITY_NETWORK_ERROR_MESSAGE,
+              retryable: true,
+              lineClosed: true,
+            };
+            return;
+          }
+          const stripped = candidate.trimStart().replace(/^⚠️?[ \t]*/u, "");
+          const newlineMatch = /\r?\n/.exec(stripped);
+          if (!newlineMatch) {
+            turn.assistantApiError = {
+              detail: stripped.slice(0, 512),
+              retryable: true,
+              lineClosed: false,
+            };
+            return;
+          }
+          turn.assistantApiError = {
+            detail: stripped.slice(0, newlineMatch.index).slice(0, 512),
+            retryable: true,
+            lineClosed: true,
+          };
+          incoming = stripped.slice(newlineMatch.index + newlineMatch[0].length);
+          continue;
+        }
+        if (classification === "fatal-api-error") {
+          turn.assistantWarningBuffer = "";
+          const stripped = candidate.trimStart().replace(/^⚠️?[ \t]*/u, "");
+          const newlineMatch = /\r?\n/.exec(stripped);
+          turn.assistantApiError = {
+            detail: (newlineMatch ? stripped.slice(0, newlineMatch.index) : stripped).slice(0, 512),
+            retryable: false,
+            lineClosed: newlineMatch !== null,
+          };
+          if (turn.synthetic && turn.promptsInFlight === 0) {
+            yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "planner_end");
+          }
+          return;
+        }
+
+        turn.assistantWarningBuffer = "";
+        emitAssistantDelta(context, turn, candidate);
+
         if (turn.synthetic && turn.promptsInFlight === 0) {
           yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "text");
         }
         return;
-      }
-      if (classification === "usage-error") {
-        turn.assistantWarningBuffer = "";
-        turn.assistantUsageError = candidate
-          .trimStart()
-          .replace(/^⚠️?\s*/u, "")
-          .slice(0, 512);
-        if (turn.synthetic && turn.promptsInFlight === 0) {
-          yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "planner_end");
-        }
-        return;
-      }
-      // A reactive wakeup turn has no recovery obligation to retry it, so
-      // there the notice stays visible as before.
-      if (classification === "network-error" && !turn.synthetic) {
-        turn.assistantWarningBuffer = "";
-        turn.assistantNetworkError = ANTIGRAVITY_NETWORK_ERROR_MESSAGE;
-        return;
-      }
-      if (classification === "auth-error") {
-        turn.assistantWarningBuffer = "";
-        if (turn.activeAssistantItemId !== undefined) {
-          closeActiveAssistantSegment(context, turn);
-        }
-        turn.suppressingAuthErrorSegment = true;
-        turn.transientAuthFailure = candidate.trimStart();
-        if (turn.synthetic && turn.promptsInFlight === 0) {
-          yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "planner_end");
-        }
-        return;
-      }
-      turn.assistantWarningBuffer = "";
-      emitAssistantDelta(context, turn, candidate);
-
-      if (turn.synthetic && turn.promptsInFlight === 0) {
-        yield* deps.scheduleReactiveTurnSettle(context, proc, turn, "text");
       }
       return;
     }

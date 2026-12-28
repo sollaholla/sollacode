@@ -160,6 +160,18 @@ export interface PendingUserInput {
   readonly reply: Deferred.Deferred<UserInputReply | null>;
 }
 
+export interface PendingAssistantApiError {
+  /** Stripped CLI warning text (without leading `⚠`), accumulated until the warning line closes. */
+  detail: string;
+  readonly retryable: boolean;
+  /**
+   * True once the warning line is complete (fixed-string notice or after `\r?\n`).
+   * While false, subsequent chunks continue appending to `detail` rather than
+   * counting as recovery prose that clears a retryable error.
+   */
+  lineClosed: boolean;
+}
+
 export interface ActiveTurn {
   readonly id: TurnId;
   model: string | undefined;
@@ -194,11 +206,12 @@ export interface ActiveTurn {
   lastError: ProviderAdapterRequestError | undefined;
   assistantUsageError: string | null;
   /**
-   * agy's "network issue" notice, held back from the transcript. Settling with
-   * it fails the turn as a retryable upstream failure; text after it means the
-   * CLI carried on, and the notice is dropped.
+   * Pending `agy` CLI API/network error notice held back from the transcript.
+   * Settling with it fails the turn (with `retryable-upstream` when retryable);
+   * non-whitespace text after a closed retryable notice means the CLI carried on
+   * and the notice is dropped.
    */
-  assistantNetworkError: string | null;
+  assistantApiError: PendingAssistantApiError | null;
   textReceived: boolean;
   /** True only when assistant text arrived after the most recent thought/tool step. */
   textSinceLastTool: boolean;
@@ -701,7 +714,7 @@ export const makeAntigravityAdapterContext = Effect.fn("AntigravityAdapter.makeC
         lastStopReason: undefined,
         lastError: undefined,
         assistantUsageError: null,
-        assistantNetworkError: null,
+        assistantApiError: null,
         textReceived: false,
         textSinceLastTool: false,
         toolCallsSeen: 0,
