@@ -90,6 +90,7 @@ import {
   VibeWorkerActivityState,
   VibeWorkspaceKind,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -98,6 +99,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
 const encodeUnknownJsonString = Schema.encodeEffect(Schema.UnknownFromJsonString);
+import { BACKGROUND_TASK_STALE_AFTER_MS } from "@t3tools/shared/backgroundTasks";
 import {
   VIBE_BOARD_HOLDING_STATUSES,
   inferVibeHostResourcePresetId,
@@ -3806,6 +3808,76 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => new Set(rows.map((row) => row.worktreePath))),
           Effect.mapError(mapStoreError("VibeStore.listActiveThreadWorktreePaths")),
         ),
+      listActiveScratchThreadIds: (nowMs) => {
+        const freshSince = DateTime.formatIso(
+          DateTime.makeUnsafe(nowMs - BACKGROUND_TASK_STALE_AFTER_MS),
+        );
+        return sql<{ readonly threadId: string }>`
+        SELECT deploy_thread_id AS "threadId"
+        FROM vibe_releases
+        WHERE deploy_thread_id IS NOT NULL
+          AND deploy_status IN ('queued', 'running')
+        UNION
+        SELECT worker_thread_id AS "threadId"
+        FROM vibe_items
+        WHERE status != 'done'
+          AND worker_thread_id IS NOT NULL
+        UNION
+        SELECT advisor_thread_id AS "threadId"
+        FROM vibe_items
+        WHERE status != 'done'
+          AND advisor_thread_id IS NOT NULL
+        UNION
+        SELECT release_thread_id AS "threadId"
+        FROM vibe_items
+        WHERE status != 'done'
+          AND release_thread_id IS NOT NULL
+        UNION
+        SELECT r.reviewer_thread_id AS "threadId"
+        FROM vibe_reviews AS r
+        LEFT JOIN vibe_items AS i ON i.item_id = r.item_id
+        WHERE r.reviewer_thread_id IS NOT NULL
+          AND (
+            r.status IN ('running', 'paused')
+            OR (i.active_review_id = r.review_id AND i.status != 'done')
+          )
+        UNION
+        SELECT s.thread_id AS "threadId"
+        FROM projection_thread_sessions AS s
+        JOIN projection_threads AS t ON t.thread_id = s.thread_id
+        WHERE t.deleted_at IS NULL
+          AND (s.status IN ('starting', 'running') OR s.active_turn_id IS NOT NULL)
+        UNION
+        SELECT pt.thread_id AS "threadId"
+        FROM projection_turns AS pt
+        JOIN projection_threads AS t ON t.thread_id = pt.thread_id
+        WHERE t.deleted_at IS NULL
+          AND pt.state = 'running'
+        UNION
+        SELECT t.thread_id AS "threadId"
+        FROM projection_threads AS t
+        WHERE t.deleted_at IS NULL
+          AND (
+            (t.archived_at IS NULL AND t.pending_work_kind IS NOT NULL)
+            OR (
+              t.background_task_count > 0
+              AND t.background_tasks_activity_at >= ${freshSince}
+              AND NOT EXISTS (
+                SELECT 1 FROM projection_thread_sessions AS s
+                WHERE s.thread_id = t.thread_id
+                  AND s.status IN ('error', 'interrupted', 'stopped')
+              )
+            )
+          )
+        UNION
+        SELECT thread_id AS "threadId"
+        FROM vibe_process_sessions
+        WHERE settled = 0
+      `.pipe(
+          Effect.map((rows) => new Set(rows.map((row) => row.threadId))),
+          Effect.mapError(mapStoreError("VibeStore.listActiveScratchThreadIds")),
+        );
+      },
       listActiveWorktreeChats: () =>
         sql<{
           readonly worktreePath: string;

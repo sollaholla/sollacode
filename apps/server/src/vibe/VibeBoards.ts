@@ -663,6 +663,8 @@ const DEPLOY_RESOLUTION_ITEM_PREFIX = "deploy-resolution-";
 /** Bound drain-reachable orchestration dispatches and filesystem probes inside VibeBoards. */
 const VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 const VIBE_BOARDS_FS_TIMEOUT_MS = 15_000;
+/** How long a scratch sweep waits to learn which provider sessions are open. */
+const VIBE_SCRATCH_SESSIONS_TIMEOUT_MS = 500;
 /** Sizes on cards: measured again when the item changed, or after this long anyway. */
 const WORKTREE_SIZE_MAX_AGE_MS = 6 * 60 * 60_000;
 const WORKTREE_SIZE_MIN_AGE_MS = 15 * 60_000;
@@ -3202,6 +3204,39 @@ export const make = Effect.gen(function* () {
       }
     }).pipe(Effect.ignoreCause({ log: false }));
 
+  /**
+   * Chats and jobs whose managed scratch folder must stay, or null when the store cannot
+   * say. `complete` is false when the open provider sessions could not be read. A session
+   * keeps its folder until it closes, because its process still has the path in its
+   * environment and a later turn may use it.
+   */
+  const loadActiveScratchOwners = Effect.gen(function* () {
+    const [storedThreadIds, deployments] = yield* Effect.all([
+      Effect.flatMap(Clock.currentTimeMillis, store.listActiveScratchThreadIds),
+      store.listActiveDeploys(),
+    ]);
+    const activeThreadIds = new Set<string>(storedThreadIds);
+    const sessions = Option.isSome(providerService)
+      ? yield* providerService.value.listSessions({ includeStale: true }).pipe(
+          Effect.timeoutOption(Duration.millis(VIBE_SCRATCH_SESSIONS_TIMEOUT_MS)),
+          Effect.catchDefect(() => Effect.succeedNone),
+        )
+      : Option.some<ReadonlyArray<ProviderSession>>([]);
+    for (const session of Option.getOrElse(sessions, () => [])) {
+      if (session.status !== "closed") activeThreadIds.add(session.threadId);
+    }
+    return {
+      activeThreadIds,
+      // Chats without a managed worktree record their own thread id as the job.
+      activeJobIds: new Set<string>([
+        ...activeThreadIds,
+        ...deployments.map((release) => release.releaseId),
+        ...activeVerificationRunPaths(),
+      ]),
+      complete: Option.isSome(sessions),
+    };
+  }).pipe(Effect.orElseSucceed(() => null));
+
   const runManagedScratchAndCacheHygiene = (options?: {
     readonly includeNotes?: boolean;
   }): Effect.Effect<ReadonlyArray<string>> =>
@@ -3216,12 +3251,30 @@ export const make = Effect.gen(function* () {
       const activeRunPaths = activeVerificationRunPaths();
       for (const runPath of activeRunPaths) activeWorktreePaths.add(runPath);
 
-      if (scratchRoot) {
+      const scratchOwners = scratchRoot ? yield* loadActiveScratchOwners : null;
+      if (scratchRoot && ownership !== null && scratchOwners !== null) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
         const sweptScratch = yield* Effect.tryPromise(() =>
           sweepOrphanedScratchDirs({
             scratchRoot,
             activeWorktreePaths,
-            activeJobIds: activeRunPaths,
+            activeJobIds: scratchOwners.activeJobIds,
+            activeThreadIds: scratchOwners.activeThreadIds,
+            ownershipIncomplete: !scratchOwners.complete,
+            // A chat can start or resume while earlier folders are being swept.
+            stillInactive: ({ jobId, threadId }) =>
+              runPromise(
+                Effect.map(
+                  loadActiveScratchOwners,
+                  (latest) =>
+                    latest !== null &&
+                    (latest.complete || !scratchOwners.complete) &&
+                    !(threadId && latest.activeThreadIds.has(threadId)) &&
+                    !(jobId && latest.activeJobIds.has(jobId)),
+                ),
+              ),
+            nowMs,
             ...(hostPlatform ? { platform: hostPlatform } : {}),
           }),
         ).pipe(
@@ -3334,7 +3387,7 @@ export const make = Effect.gen(function* () {
       const externalRules = resolveDefaultExternalWorktreeCacheRules(
         hostPlatform ? { platform: hostPlatform } : {},
       );
-      if (externalRules.length > 0) {
+      if (externalRules.length > 0 && ownership !== null) {
         const protectedExternalPaths = new Set<string>(activeWorktreePaths);
         const allBoards = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
         for (const board of allBoards) {

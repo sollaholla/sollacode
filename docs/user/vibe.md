@@ -185,6 +185,8 @@ Scratch and temp files never need your permission:
 - **Advisors** use the OS temp dir only. The checkout belongs to the Builder, and anything they left in it would be committed with the Builder's work.
 - **Merge agents** use `.solla-cache/`, `$SOLLA_SCRATCH_DIR`, or the OS temp dir, and reject unrequested verification screenshots committed to repo docs unless explicitly requested as deliverables. Changing any other file in the checkout pauses the item for you.
 
+Solla keeps a chat's `$SOLLA_SCRATCH_DIR` while the chat is working, has background work, or has an open session. Storage cleanup can remove the folder after that, and a reused chat gets it back empty when it starts again.
+
 What still needs you: an action request (`request_action_approval`) from a Builder, Reviewer or Advisor always waits for you on the board, even though those chats run in Full access and Agent mode. Merge and Deploy chats carry out the board's own workflow and are not asked again. The other rails stay in place: Vibe refuses a project or worktree inside Solla's live userdata, never commits `.solla-cache/`, refuses to hand in untracked archives or unrequested repo docs verification screenshots outside it, and lets Reviewer, Advisor and Merge chats only inspect the board. Builders are told never to push, rebase or merge outside the Vibe flow.
 
 ## When an agent asks you
