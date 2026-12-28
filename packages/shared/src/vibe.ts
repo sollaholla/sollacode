@@ -31,6 +31,7 @@ import {
   isVibeWorkerThreadId,
   type ThreadId,
   type VibeActor,
+  type VibeBoardBlockerKind,
   type VibeItemWait,
   type VibeItemWaitTarget,
   type VibeWaitActor,
@@ -2081,9 +2082,6 @@ export function vibeItemHoldsBoard(
   );
 }
 
-/** What a board's blocker still has to finish: a merge, or the repair of a failed deploy. */
-export type VibeBoardBlockerKind = "merge" | "deploy";
-
 /** True for a deploy recovery with nothing to run: only the owner can end its hold. */
 export function vibeRecoveryCannotRun(item: Partial<Pick<VibeItem, "deployRecovery">>): boolean {
   return item.deployRecovery?.capacityHold === true || item.deployRecovery?.targetBranch === null;
@@ -2129,9 +2127,9 @@ export function vibeActivationBlocker(items: ReadonlyArray<VibeItem>): VibeItem 
 }
 
 /**
- * A Builder or Advisor paused on a provider usage limit. While one sits in
- * Needs you, the scheduler starts nothing new on that board, the blocker
- * included, so queued work does not run into the same limit.
+ * A Builder or Advisor paused on a provider usage limit. While one sits in Needs you, the
+ * scheduler starts no other work on that board, so it does not run into the same limit. The
+ * board's blocker still starts, unless its own next chat needs the account that is out of usage.
  */
 export function isVibeUsageLimitedAttention(attention: VibeItem["attention"]): boolean {
   return (

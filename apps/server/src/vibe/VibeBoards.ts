@@ -33,11 +33,13 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 
 import {
   CommandId,
   IsoDateTime,
   isVibeDeployThreadId,
+  isVibeReleaseThreadId,
   isVibeIntakeThreadId,
   isVibeReviewThreadId,
   isVibeSteerThreadId,
@@ -101,6 +103,7 @@ import {
   type VibeAutoIntakeRoutedOutcome,
   type VibeAutoIntakeRun,
   type VibeBoard,
+  type VibeBlockerWait,
   type VibeBoardSnapshot,
   type VibeBoardSteerInput,
   type VibeBoardSteerResult,
@@ -219,6 +222,7 @@ import {
   serverHeldLeases,
   resolveRevisedResourceEstimates,
   revokeHostResourceLeaseTx,
+  type LeaseReaders,
   type ReadLeaseTurn,
   type ReleaseResourceLeaseResult,
   type RequestResourceLeaseResult,
@@ -341,6 +345,7 @@ import {
   isVibeItemInShippedArchive,
   isVibeReleaseOpen,
   isVibeComputerBusyPause,
+  isVibeUsageLimitedAttention,
   isVibeReleaseRetestPause,
   isVibeReviewInvalidatedForAccept,
   latestAcceptableVibeReview,
@@ -370,6 +375,8 @@ import {
   formatVibeRecoveryHoldScope,
   vibeCanActivate,
   vibeCanResume,
+  vibeGoesFirst,
+  vibeWaitsForStoppingChats,
   VIBE_COMPUTER_BUSY_PREFIX,
   vibeItemHasBlockedCheckoutCommit,
   vibeItemTakesAgentSlot,
@@ -496,6 +503,7 @@ import {
   type VibeMergeGroupCandidate,
   type VibeMergeGroupRecord,
   type VibeMergedWork,
+  type VibePendingInterrupt,
   type VibeReleaseRecord,
   type VibeReleaseVersionRow,
   type VibeReviewRecord,
@@ -977,10 +985,21 @@ export interface VibeBoardsShape {
       readonly blockerIsCapacityHold: boolean;
       /** The blocker is running, so the owner must return it to Queue before deciding on its hold. */
       readonly blockerActive?: boolean;
+      /** A chat on the board was told to stop and has not stopped yet. */
       readonly pendingInterrupts: boolean;
+      /** Such a chat is one the blocker needs for its own next step. */
+      readonly blockerInterrupts: boolean;
     },
     VibeError
   >;
+  /**
+   * The ticket whose usage-limit pause also keeps this board's own blocker from running,
+   * because its next chat would use the same account, or an account nobody can tell. `null`
+   * when the blocker can go on beside it.
+   */
+  readonly usagePauseKeepingBlocker: (
+    blocker: VibeItemRecord,
+  ) => Effect.Effect<VibeItemRecord | null, VibeError>;
   readonly pauseBuilderForDisk: (
     item: VibeItemRecord,
     message: string,
@@ -1405,6 +1424,10 @@ export interface VibeBoardsShape {
     projectId: ProjectId,
     waits: ReadonlyMap<VibeItemId, Omit<WorktreePause, "kind"> | null>,
   ) => Effect.Effect<void>;
+  /** Replaces what every board's blocker waits for; a board that is left out waits for nothing. */
+  readonly syncBlockerWaits: (
+    waits: ReadonlyMap<ProjectId, VibeBlockerWait>,
+  ) => Effect.Effect<void>;
   /** Every folder that may hold Vibe worktrees, the default one first. */
   readonly loadManagedWorktreesDirs: Effect.Effect<ReadonlyArray<string>>;
   /** The ones that can be read now: a disconnected drive is left out. */
@@ -1587,6 +1610,7 @@ export interface VibeBoardsShape {
     VibeError
   >;
   readonly readLeaseTurn: ReadLeaseTurn;
+  readonly blockerCanGoOn: NonNullable<LeaseReaders["blockerCanGoOn"]>;
   /** Called under the board lock when a transient failure clears. */
   readonly saveResumedBuilder: (item: VibeItemRecord) => Effect.Effect<void, VibeError>;
   /** Reconciles host-wide FIFO resource leases against item states and the process registry. */
@@ -1773,6 +1797,17 @@ export const resolveVibeBuilderModel = (
     Effect.map(Option.getOrNull),
     Effect.orElseSucceed(() => null),
   );
+};
+
+/** The model that runs an item's Reviewer: its own, the board's, or the Builder's. */
+export const resolveVibeReviewerModel = (
+  store: Pick<VibeStoreShape, "latestProjectModelSelection">,
+  item: Pick<VibeItemRecord, "builderModelSelection" | "reviewerModelSelection">,
+  board: Pick<VibeBoard, "modelSelection" | "reviewerModelSelection">,
+  context: Pick<VibeProjectContext, "projectId" | "defaultModelSelection">,
+): Effect.Effect<ModelSelection | null> => {
+  const chosen = item.reviewerModelSelection ?? board.reviewerModelSelection;
+  return chosen ? Effect.succeed(chosen) : resolveVibeBuilderModel(store, item, board, context);
 };
 
 export function nextInvalidatedReviewRound(
@@ -2839,34 +2874,28 @@ const pauseRefusal = (replaceItem: VibeItemRecord): string | null => {
 };
 
 /**
- * The active items a board-holding blocker or a ticket with priority resource allocation may
- * pause, best choice first. A runnable board-holding blocker (`vibeItemHoldsBoard`) outranks
- * every non-hold active item; among allocated tickets, ordinary items go before other allocated
- * ones, then lowest ticket priority, building before in review, and the most recently started,
- * so nearly finished work is kept. An item the incoming ticket does not outrank is never listed,
- * so equal tickets cannot take turns.
+ * The active items that a ticket that goes first (`vibeGoesFirst`) may pause, best choice
+ * first: ordinary items before allocated ones, then lowest ticket priority, building before in
+ * review, and the most recently started, so nearly finished work is kept. An item the incoming
+ * ticket does not outrank is never listed, so equal tickets cannot take turns.
  *
  * Stricter than an owner's own swap: it also leaves alone any item its release already
  * touched, a reviewer edit the owner accepted, and folder items, whose half-done edits the
  * next ticket would inherit. `busy` items are in the middle of a scheduler step. The caller
- * passes only items on running worktree boards without other holds, interrupts, or usage limits.
+ * passes only items on boards where work may be paused.
  */
 export const listPriorityPauseOrder = (
   run: VibeItemRecord,
   active: ReadonlyArray<VibeItemRecord>,
   busy: ReadonlySet<VibeItemId>,
 ): ReadonlyArray<VibeItemRecord> => {
-  const runnableBoardHold =
-    vibeItemHoldsBoard(run) &&
-    run.deployRecovery?.capacityHold !== true &&
-    run.deployRecovery?.targetBranch !== null;
+  const rank = vibeAllocationRank(run);
   return active
     .filter(
       (item) =>
         item.itemId !== run.itemId &&
         pauseRefusal(item) === null &&
-        (runnableBoardHold ||
-          vibeAllocationOutranks(vibeAllocationRank(run), vibeAllocationRank(item))) &&
+        vibeAllocationOutranks(rank, vibeAllocationRank(item)) &&
         item.mergeResolution == null &&
         item.releaseThreadId === null &&
         item.releaseDecision === null &&
@@ -5007,10 +5036,86 @@ export const make = Effect.gen(function* () {
         }
       : null;
 
+  /**
+   * Whether one of `interrupts` is a chat this item's next step needs: its own chats, or, for
+   * a merge, the Release and Deploy Agents that work in the same checkout. Tickets in a plain
+   * folder all share that folder, so there every chat counts.
+   */
+  const waitsForInterrupts = Effect.fn("VibeBoards.waitsForInterrupts")(function* (
+    item: VibeItemRecord,
+    interrupts: ReadonlyArray<Pick<VibePendingInterrupt, "threadId">>,
+  ) {
+    if (interrupts.length === 0) return false;
+    if (item.workspaceKind === "folder") return true;
+    const review =
+      item.activeReviewId === null
+        ? null
+        : Option.getOrNull(yield* store.getReview(VibeReviewId.make(item.activeReviewId)));
+    const own = [
+      item.workerThreadId,
+      item.advisorThreadId,
+      item.releaseThreadId,
+      review?.reviewerThreadId ?? null,
+    ];
+    return interrupts.some(
+      ({ threadId }) =>
+        own.includes(threadId) ||
+        (item.status === "merging" &&
+          (isVibeReleaseThreadId(threadId) || isVibeDeployThreadId(threadId))),
+    );
+  });
+
+  /** The account a chat runs on, or `null` when it cannot be told. */
+  const chatAccount = (threadId: ThreadId | null) =>
+    threadId === null
+      ? Effect.succeed(null)
+      : projections.getThreadShellById(threadId).pipe(
+          Effect.map((shell) =>
+            Option.isNone(shell)
+              ? null
+              : (shell.value.session?.providerInstanceId ?? shell.value.modelSelection.instanceId),
+          ),
+          Effect.orElseSucceed(() => null),
+        );
+
+  const findUsagePauseKeepingBlocker = Effect.fn("VibeBoards.usagePauseKeepingBlocker")(function* (
+    blocker: VibeItemRecord,
+  ) {
+    const { projectId } = blocker;
+    const paused = (yield* store.listProjectItemsByStatus(projectId, ["needs-you"])).filter(
+      (item) => item.itemId !== blocker.itemId && isVibeUsageLimitedAttention(item.attention),
+    );
+    if (paused.length === 0) return null;
+    const board = Option.getOrNull(yield* store.getBoard(projectId));
+    const project = yield* projections
+      .getProjectShellById(projectId, { repositoryIdentity: false })
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (board === null || Option.isNone(project)) return paused[0] ?? null;
+    const next = yield* (
+      blocker.activeReviewId !== null || vibeReviewIsNext(blocker)
+        ? resolveVibeReviewerModel
+        : resolveVibeBuilderModel
+    )(store, blocker, board, {
+      projectId,
+      defaultModelSelection: project.value.defaultModelSelection,
+    });
+    for (const item of paused) {
+      const account = yield* chatAccount(
+        item.attention?.message.startsWith("Advisor") ? item.advisorThreadId : item.workerThreadId,
+      );
+      if (next === null || account === null || account === next.instanceId) return item;
+    }
+    return null;
+  });
+
   const activationGate: VibeBoardsShape["activationGate"] = (projectId) =>
     Effect.gen(function* () {
       const blocker = yield* store.activationBlocker(projectId);
-      const pendingInterrupts = yield* store.hasPendingInterrupts(projectId);
+      const interrupts = yield* store.listPendingInterrupts(projectId);
+      const item =
+        blocker === null || interrupts.length === 0
+          ? null
+          : Option.getOrNull(yield* store.getItem(blocker.itemId));
       return {
         blockerId: blocker?.itemId ?? null,
         blockerTitle: blocker?.title ?? null,
@@ -5019,7 +5124,8 @@ export const make = Effect.gen(function* () {
         blockerIsDeployRecovery: blocker?.isDeployRecovery ?? false,
         blockerIsCapacityHold: blocker?.isCapacityHold ?? false,
         blockerActive: blocker !== null && vibeItemHoldsAgentSlot(blocker.status),
-        pendingInterrupts,
+        pendingInterrupts: interrupts.length > 0,
+        blockerInterrupts: item !== null && (yield* waitsForInterrupts(item, interrupts)),
       };
     }).pipe(Effect.mapError(storeFailure("reading the board hold")));
 
@@ -5102,7 +5208,7 @@ export const make = Effect.gen(function* () {
     itemId?: VibeItemId,
   ) {
     const gate = yield* activationGate(projectId);
-    if (gate.pendingInterrupts) {
+    if (vibeWaitsForStoppingChats(gate, itemId)) {
       return yield* new VibeInvalidRequestError({
         detail: "Wait for the interrupted Vibe chats to stop before starting more work.",
       });
@@ -5211,6 +5317,16 @@ export const make = Effect.gen(function* () {
       return "unknown" as const;
     });
 
+  const blockerCanGoOn: VibeBoardsShape["blockerCanGoOn"] = (blocker) =>
+    Effect.gen(function* () {
+      const interrupts = yield* store.listPendingInterrupts(blocker.projectId);
+      return (
+        !(yield* waitsForInterrupts(blocker, interrupts)) &&
+        (yield* findUsagePauseKeepingBlocker(blocker)) === null
+      );
+    });
+  const leaseReaders: LeaseReaders = { readLeaseTurn, blockerCanGoOn };
+
   const validateResourceIncrease = (
     item: VibeItemRecord,
     resources: readonly VibeResourceEstimate[],
@@ -5241,7 +5357,7 @@ export const make = Effect.gen(function* () {
               nextRequiredResources: item.requiredResources ?? [],
               now: item.updatedAt,
               addSystemNote: addLeaseSystemNote,
-              readLeaseTurn,
+              ...leaseReaders,
             });
           }),
         )
@@ -5264,7 +5380,7 @@ export const make = Effect.gen(function* () {
               store,
               now,
               addSystemNote: addLeaseSystemNote,
-              readLeaseTurn,
+              ...leaseReaders,
             }),
           );
         }),
@@ -5394,7 +5510,7 @@ export const make = Effect.gen(function* () {
                 ...(unit !== undefined ? { unit } : {}),
                 now,
                 addSystemNote: addLeaseSystemNote,
-                readLeaseTurn,
+                ...leaseReaders,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("requesting a host resource lease")));
@@ -5451,7 +5567,7 @@ export const make = Effect.gen(function* () {
                 // This lease comes and goes with the check, so the item's notes leave it out.
                 addSystemNote: (noted, text) =>
                   noted.itemId === item?.itemId ? Effect.void : addLeaseSystemNote(noted, text),
-                readLeaseTurn,
+                ...leaseReaders,
               });
             }),
           )
@@ -5494,7 +5610,7 @@ export const make = Effect.gen(function* () {
                 ...(resource !== undefined ? { resource } : {}),
                 now,
                 addSystemNote: addLeaseSystemNote,
-                readLeaseTurn,
+                ...leaseReaders,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("releasing a host resource lease")));
@@ -5562,7 +5678,7 @@ export const make = Effect.gen(function* () {
                   nextRequiredResources: resolved,
                   now,
                   addSystemNote: addLeaseSystemNote,
-                  readLeaseTurn,
+                  ...leaseReaders,
                 });
               }),
             )
@@ -5689,7 +5805,7 @@ export const make = Effect.gen(function* () {
                 leaseId,
                 now,
                 addSystemNote: addLeaseSystemNote,
-                readLeaseTurn,
+                ...leaseReaders,
               }),
             )
             .pipe(Effect.mapError(mapLeaseError("revoking a host resource lease")));
@@ -6341,6 +6457,7 @@ export const make = Effect.gen(function* () {
                         blockerIsDeployRecovery: false,
                         blockerIsCapacityHold: false,
                         pendingInterrupts: true,
+                        blockerInterrupts: true,
                       })),
                     );
                     if (!vibeCanActivate(gate, waitingItem.itemId)) return false;
@@ -7631,7 +7748,7 @@ export const make = Effect.gen(function* () {
         notes,
         reviews,
         releases,
-        pendingInterrupts,
+        { pendingInterrupts, blockerInterrupts },
         interruptStopUnconfirmed,
         unconfirmedInterruptThreadIds,
         deployHolds,
@@ -7651,9 +7768,7 @@ export const make = Effect.gen(function* () {
         store
           .listRecentAndActiveReleases(projectId, recentReleaseLimit)
           .pipe(Effect.mapError(storeFailure("reading the board"))),
-        store
-          .hasPendingInterrupts(projectId)
-          .pipe(Effect.mapError(storeFailure("reading the board"))),
+        activationGate(projectId),
         store
           .hasFailedInterrupts(projectId)
           .pipe(Effect.mapError(storeFailure("reading the board"))),
@@ -7907,6 +8022,8 @@ export const make = Effect.gen(function* () {
         }),
         ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
+        ...(blockerInterrupts ? { blockerInterrupts } : {}),
+        ...blockerWaitField(projectId, items),
         interruptStopUnconfirmed,
         ...(unconfirmedInterruptThreadIds.length > 0 ? { unconfirmedInterruptThreadIds } : {}),
         deployHolds,
@@ -8519,6 +8636,29 @@ export const make = Effect.gen(function* () {
       }
       return updated ? changed(projectId) : Effect.void;
     });
+  /** What each board's blocker waits for, from the last scheduler pass. */
+  const blockerWaits = new Map<ProjectId, VibeBlockerWait>();
+  const syncBlockerWaits: VibeBoardsShape["syncBlockerWaits"] = (waits) =>
+    Effect.suspend(() => {
+      const updated = [...new Set([...blockerWaits.keys(), ...waits.keys()])].filter(
+        (projectId) =>
+          !NodeUtil.isDeepStrictEqual(blockerWaits.get(projectId), waits.get(projectId)),
+      );
+      blockerWaits.clear();
+      for (const [projectId, wait] of waits) blockerWaits.set(projectId, wait);
+      return Effect.forEach(updated, changed, { discard: true });
+    });
+  /** The wait still counts while its ticket holds the board and has not started. */
+  const blockerWaitField = (
+    projectId: ProjectId,
+    items: ReadonlyArray<VibeItemRecord>,
+  ): Pick<VibeBoardSnapshot, "blockerWait"> => {
+    const wait = blockerWaits.get(projectId);
+    if (wait === undefined) return {};
+    const item = items.find(({ itemId }) => itemId === wait.itemId);
+    const waiting = item?.status === "queued" || item?.status === "waiting-resource";
+    return waiting && vibeAllocationRank(item).blocker !== null ? { blockerWait: wait } : {};
+  };
   /** Waits for memory or a missing folder name no size, and freeing space ends neither. */
   const isDiskWait = (wait: VibeItemSpaceWait) => wait.neededBytes !== null;
   /** Null when space is not short or nothing finished uses it. */
@@ -10119,7 +10259,7 @@ export const make = Effect.gen(function* () {
                 nextRequiredResources: resolvedRequiredResources,
                 now,
                 addSystemNote: addLeaseSystemNote,
-                readLeaseTurn,
+                ...leaseReaders,
               }),
             )
             .pipe(Effect.mapError(storeFailure("reconciling item device resource leases")));
@@ -10288,7 +10428,8 @@ export const make = Effect.gen(function* () {
         }
         const [before, after] = [vibeAllocationRank(item), vibeAllocationRank(next)];
         const allocationChanged =
-          (before.allocated || after.allocated) && compareVibeAllocationRank(before, after) !== 0;
+          (vibeGoesFirst(before) || vibeGoesFirst(after)) &&
+          compareVibeAllocationRank(before, after) !== 0;
         const skipReviewChanged = (item.skipReview === true) !== (next.skipReview === true);
         return { next, roleModelsChanged, resourceChanges, allocationChanged, skipReviewChanged };
       }),
@@ -14498,7 +14639,7 @@ export const make = Effect.gen(function* () {
             });
           }
           const gate = yield* activationGate(item.projectId);
-          if (gate.pendingInterrupts) {
+          if (vibeWaitsForStoppingChats(gate, item.itemId)) {
             return yield* new VibeInvalidRequestError({
               detail: "Wait for the interrupted Vibe chats to stop before escalating.",
             });
@@ -15007,7 +15148,7 @@ export const make = Effect.gen(function* () {
           nextItem = steered;
         } else if (isOwnerQuestion && canClearOwnerQuestion) {
           const gate = yield* activationGate(item.projectId);
-          if (!gate.pendingInterrupts) {
+          if (!vibeWaitsForStoppingChats(gate, item.itemId)) {
             if (parkedReview !== null) {
               const reopened = yield* store
                 .withTransaction(reopenOwnerQuestionReview(store, item, parkedReview, now))
@@ -15087,7 +15228,7 @@ export const make = Effect.gen(function* () {
         const now = yield* nowIso;
 
         const gate = yield* activationGate(item.projectId);
-        if (gate.pendingInterrupts) {
+        if (vibeWaitsForStoppingChats(gate, item.itemId)) {
           return yield* new VibeInvalidRequestError({
             detail: "Wait for the interrupted Vibe chats to stop before starting more work.",
           });
@@ -22678,6 +22819,10 @@ export const make = Effect.gen(function* () {
     ensureBoard,
     canStartBuilderRecovery,
     activationGate,
+    usagePauseKeepingBlocker: (blocker) =>
+      findUsagePauseKeepingBlocker(blocker).pipe(
+        Effect.mapError(storeFailure("reading usage-limit pauses")),
+      ),
     slotHolders,
     reconcilePendingInterrupts,
     pauseBuilderForDisk,
@@ -22749,6 +22894,7 @@ export const make = Effect.gen(function* () {
     withInFlightWorktree,
     setSpaceWait,
     syncQueuedSpaceWaits,
+    syncBlockerWaits,
     loadManagedWorktreesDirs,
     loadExistingManagedWorktreesDirs,
     rememberBackupWorktreesDir,
@@ -22786,6 +22932,7 @@ export const make = Effect.gen(function* () {
     failDeploy,
     clearInterruptHold,
     readLeaseTurn,
+    blockerCanGoOn,
     saveResumedBuilder,
     reconcileResourceLeases,
     requestResourceLease,

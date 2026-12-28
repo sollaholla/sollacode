@@ -42,9 +42,9 @@ import {
   compareVibeAllocationRank,
   vibeAllocationOutranks,
   vibeAllocationRank,
+  vibeGoesFirst,
   type VibeAllocationRank,
 } from "@t3tools/shared/vibe";
-import { hasVibePriorityAllocation } from "@t3tools/shared/vibeSchedule";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -389,16 +389,21 @@ function deployPools(reservations: readonly VibeDeployReservation[]) {
         origin: "reserved",
         requestedAt: row.requestedAt,
         grantedAt: waiting ? null : row.grantedAt,
-        position: waiting ? NonNegativeInt.make(pool.queue.length + 1) : null,
+        position: null,
       });
     }
   }
   return pools;
 }
 
+/**
+ * Whether a waiting deploy may start with everything it needs. A board's blocker that waits for
+ * one of its resources goes first, as long as it could use it; a running deploy is never stopped.
+ */
 export const checkDeployAdmission = (
   store: VibeStoreShape,
   releaseId: VibeDeployReservation["releaseId"],
+  readers: LeaseReaders,
 ) =>
   Effect.gen(function* () {
     const reservations = yield* store.listDeployReservations();
@@ -415,10 +420,12 @@ export const checkDeployAdmission = (
     const pools = deployPools(reservations);
     const caps = computeDeviceResourceCapacities(resources, []);
     const tickets = yield* store.listResourceLeases();
+    const blockerNeeds = yield* resourcesBlockersWaitFor(store, tickets, readers);
     for (const estimate of resolved.resources) {
       const key = vibeHostResourceKey(estimate.resource);
       const pool = pools.get(key);
-      if (!pool || pool.queue[0]?.releaseId !== releaseId) return "waiting" as const;
+      if (!pool || pool.queue[0]?.releaseId !== releaseId || blockerNeeds.has(key))
+        return "waiting" as const;
       let used = pool.used;
       for (const lease of tickets) {
         if (lease.resourceKey === key && lease.state !== "waiting") used += lease.amount;
@@ -439,6 +446,7 @@ export const checkTicketResourceIncrease = (
     if (!pools.size) return false;
     const tickets = yield* store.listResourceLeases();
     const caps = computeDeviceResourceCapacities(yield* loadEffectiveDeviceResources(store));
+    const reserved = isReservedForDeploy(vibeAllocationRank(item));
     return estimates.some(({ resource, amount }) => {
       const key = vibeHostResourceKey(resource);
       const pool = pools.get(key);
@@ -451,7 +459,7 @@ export const checkTicketResourceIncrease = (
         if (row.itemId === item.itemId) own += row.amount;
         else otherUsed += row.amount;
       }
-      return amount > own && (pool.queue.length > 0 || otherUsed + amount > cap);
+      return amount > own && (reserved(pool) || otherUsed + amount > cap);
     });
   });
 
@@ -464,12 +472,19 @@ function itemRequiresResource(item: VibeItemRecord, resourceKey: string): boolea
 /** Every waiter's place in line, by item. A missing item counts as an ordinary one. */
 export type LeaseRanks = ReadonlyMap<VibeItemId, VibeAllocationRank>;
 
-const ORDINARY_RANK: VibeAllocationRank = { allocated: false, priority: null };
+const ORDINARY_RANK: VibeAllocationRank = { blocker: null, allocated: false, priority: null };
 const rankOf = (ranks: LeaseRanks, itemId: VibeItemId) => ranks.get(itemId) ?? ORDINARY_RANK;
 
+/** Whether waiting deploys keep a resource from a ticket of this rank: from all but a blocker. */
+const isReservedForDeploy =
+  (rank: VibeAllocationRank) =>
+  (pool: { readonly queue: ReadonlyArray<unknown> } | undefined): boolean =>
+    rank.blocker === null && pool !== undefined && pool.queue.length > 0;
+
 /**
- * The one order of a resource's waiters, for grants and for every position shown: tickets with
- * priority resource allocation first, then ticket priority, then whoever asked first.
+ * The one order of the tickets that wait for a resource, for grants and for every position
+ * shown: boards' blockers first, then tickets with priority resource allocation, then ticket
+ * priority, then whoever asked first.
  */
 export function compareWaitingLeasePriority(
   left: VibeResourceLeaseRow,
@@ -489,40 +504,81 @@ export function compareWaitingLeasePriority(
   return left.leaseId < right.leaseId ? -1 : left.leaseId > right.leaseId ? 1 : 0;
 }
 
-const computeWaitingLeasePosition = (input: {
-  readonly store: VibeStoreShape;
-  readonly resourceLeases: ReadonlyArray<VibeResourceLeaseRow>;
-  readonly targetLeaseId: VibeResourceLeaseId;
-  readonly knownRanks?: LeaseRanks;
-}): Effect.Effect<number, ProjectionRepositoryError> =>
-  Effect.gen(function* () {
-    const waiting = input.resourceLeases.filter((entry) => entry.state === "waiting");
-    if (waiting.length === 0) return 1;
-    const ranks = new Map<VibeItemId, VibeAllocationRank>(input.knownRanks ?? []);
-    const minSeqByItem = new Map<VibeItemId, number>();
-    for (const row of waiting) {
-      const prevMin = minSeqByItem.get(row.itemId);
-      if (prevMin === undefined || row.seq < prevMin) {
-        minSeqByItem.set(row.itemId, row.seq);
-      }
-      if (!ranks.has(row.itemId)) {
-        const loaded = yield* input.store.getItem(row.itemId);
-        ranks.set(
-          row.itemId,
-          Option.isSome(loaded) ? vibeAllocationRank(loaded.value) : ORDINARY_RANK,
-        );
-      }
-    }
-    const ordered = waiting.toSorted((left, right) =>
-      compareWaitingLeasePriority(left, right, ranks, minSeqByItem),
-    );
-    const index = ordered.findIndex((entry) => entry.leaseId === input.targetLeaseId);
-    const key = waiting[0]?.resourceKey;
-    const ahead = key
-      ? (deployPools(yield* input.store.listDeployReservations()).get(key)?.queue.length ?? 0)
-      : 0;
-    return ahead + (index >= 0 ? index + 1 : ordered.length);
-  });
+/** Each waiting ticket's earliest request, which stands for the ticket in every line. */
+const earliestRequests = (
+  leases: ReadonlyArray<VibeResourceLeaseRow>,
+): ReadonlyMap<VibeItemId, number> => {
+  const earliest = new Map<VibeItemId, number>();
+  for (const { state, itemId, seq } of leases) {
+    if (state === "waiting") earliest.set(itemId, Math.min(seq, earliest.get(itemId) ?? seq));
+  }
+  return earliest;
+};
+
+/** A place in a resource's line: a ticket's lease or a deploy, `position` counting from 1. */
+type ResourceLinePlace = { readonly leaseId: VibeResourceLeaseId; readonly position: number } & (
+  | { readonly ticket: VibeResourceLeaseRow; readonly deploy?: never }
+  | { readonly deploy: VibeResourceLeaseEntry; readonly ticket?: never }
+);
+
+/**
+ * Everything that waits for one resource, in order. Every position shown comes from here:
+ * boards' blockers, then the deploys, which reserve the resource ahead of other tickets, then
+ * the rest.
+ */
+const resourceLine = (
+  rows: ReadonlyArray<VibeResourceLeaseRow>,
+  deploys: ReadonlyArray<VibeResourceLeaseEntry>,
+  ranks: LeaseRanks,
+  earliest: ReadonlyMap<VibeItemId, number>,
+): ReadonlyArray<ResourceLinePlace> => {
+  const tickets = rows
+    .filter((row) => row.state === "waiting")
+    .toSorted((a, b) => compareWaitingLeasePriority(a, b, ranks, earliest))
+    .map((ticket) => ({ leaseId: ticket.leaseId, ticket }));
+  const blockers = tickets.filter(
+    ({ ticket }) => rankOf(ranks, ticket.itemId).blocker !== null,
+  ).length;
+  return [
+    ...tickets.slice(0, blockers),
+    ...deploys.map((deploy) => ({ leaseId: deploy.leaseId, deploy })),
+    ...tickets.slice(blockers),
+  ].map((place, index) => ({ ...place, position: index + 1 }));
+};
+
+/** Reads every resource's line, from the leases as they are now. */
+const readResourceLines = Effect.fn("readResourceLines")(function* (store: VibeStoreShape) {
+  const leases = yield* store.listResourceLeases();
+  const pools = deployPools(yield* store.listDeployReservations());
+  const earliest = earliestRequests(leases);
+  const ranks = new Map<VibeItemId, VibeAllocationRank>();
+  for (const itemId of earliest.keys()) {
+    const item = Option.getOrNull(yield* store.getItem(itemId));
+    if (item) ranks.set(itemId, vibeAllocationRank(item));
+  }
+  return {
+    leases,
+    pools,
+    lineOf: (key: string) =>
+      resourceLine(
+        leases.filter((lease) => lease.resourceKey === key),
+        pools.get(key)?.queue ?? [],
+        ranks,
+        earliest,
+      ),
+  };
+});
+
+const readWaitingLeasePosition = (
+  store: VibeStoreShape,
+  lease: Pick<VibeResourceLeaseRow, "leaseId" | "resourceKey">,
+) =>
+  readResourceLines(store).pipe(
+    Effect.map(
+      ({ lineOf }) =>
+        lineOf(lease.resourceKey).find(({ leaseId }) => leaseId === lease.leaseId)?.position ?? 1,
+    ),
+  );
 
 /**
  * Derives live per-item `resourceWait` badges (with exact 1-based priority queue positions)
@@ -578,17 +634,13 @@ export function buildHostResourceView(input: {
 
   const itemRanks: LeaseRanks = input.itemRanks ?? new Map();
   const placeInLine = (itemId: VibeItemId) => {
-    const { allocated, priority } = rankOf(itemRanks, itemId);
-    return { priority, ...(allocated ? { priorityAllocated: true } : {}) };
+    const { blocker, allocated, priority } = rankOf(itemRanks, itemId);
+    return {
+      priority,
+      ...(blocker ? { blocker } : {}),
+      ...(allocated ? { priorityAllocated: true } : {}),
+    };
   };
-  const minSeqByItem = new Map<VibeItemId, number>();
-  for (const lease of input.leases) {
-    if (lease.state !== "waiting") continue;
-    const prev = minSeqByItem.get(lease.itemId);
-    if (prev === undefined || lease.seq < prev) {
-      minSeqByItem.set(lease.itemId, lease.seq);
-    }
-  }
 
   const leasesByKey = new Map<string, Array<VibeResourceLeaseRow>>();
   for (const lease of input.leases) {
@@ -600,16 +652,21 @@ export function buildHostResourceView(input: {
     }
   }
 
+  const earliest = earliestRequests(input.leases);
+  const lineOf = (key: string) =>
+    resourceLine(
+      leasesByKey.get(key) ?? [],
+      deployments.get(key)?.queue ?? [],
+      itemRanks,
+      earliest,
+    );
+
   const itemWaits = new Map<VibeItemId, VibeItemResourceWait>();
   for (const [key, rows] of leasesByKey) {
     // A turned-off resource blocks nobody, so its waiters only need the next free slot.
     const off = input.deviceResources !== undefined && !configuredKeys.has(key);
-    const waitingRows = rows
-      .filter((row) => row.state === "waiting" && !off)
-      .toSorted((a, b) => compareWaitingLeasePriority(a, b, itemRanks, minSeqByItem));
-    let waitPosition = deployments.get(key)?.queue.length ?? 0;
-    for (const row of waitingRows) {
-      waitPosition += 1;
+    for (const { ticket: row, position: waitPosition } of off ? [] : lineOf(key)) {
+      if (!row) continue;
       const prev = itemWaits.get(row.itemId);
       // Keep the highest queue position (the bottleneck resource) if an item waits on multiple resources.
       if (!prev || prev.state === "granted" || waitPosition > prev.position) {
@@ -689,9 +746,6 @@ export function buildHostResourceView(input: {
           : 1);
     const capacity = NonNegativeInt.make(budgetCap);
     const holders = pool?.holders ?? [];
-    const waitingRows = rows
-      .filter((row) => row.state === "waiting")
-      .toSorted((a, b) => compareWaitingLeasePriority(a, b, itemRanks, minSeqByItem));
     const activeRows = rows.filter((row) => row.state !== "waiting");
 
     let usedTotal = pool?.used ?? 0;
@@ -718,10 +772,13 @@ export function buildHostResourceView(input: {
       });
     }
 
-    const queue = pool?.queue ?? [];
-    let waitPos = queue.length;
-    for (const row of waitingRows) {
-      waitPos += 1;
+    const queue: Array<VibeResourceLeaseEntry> = [];
+    for (const { ticket: row, deploy, position: place } of lineOf(key)) {
+      const position = NonNegativeInt.make(place);
+      if (!row) {
+        queue.push({ ...deploy, position });
+        continue;
+      }
       const title = input.itemTitles.get(row.itemId) ?? row.itemId;
       const projectName = input.projectNames?.get(row.projectId);
       queue.push({
@@ -737,7 +794,7 @@ export function buildHostResourceView(input: {
         itemId: row.itemId,
         itemTitle: title,
         threadId: row.threadId,
-        position: NonNegativeInt.make(waitPos),
+        position,
         requestedAt: row.requestedAt,
         grantedAt: null,
       });
@@ -800,6 +857,90 @@ export type ReadLeaseTurn = (
   threadId: ThreadId,
   requestedAt: IsoDateTime,
 ) => Effect.Effect<"active" | "ended" | "unknown">;
+
+/** What the lease rules have to ask about chats, which the lease rows do not say. */
+export interface LeaseReaders {
+  /**
+   * Only a confirmed end releases an idle on-demand hold. A live Builder
+   * can still own a reservation after an individual subprocess exits.
+   */
+  readonly readLeaseTurn?: ReadLeaseTurn | undefined;
+  /**
+   * Whether a board's own blocker can go on although another ticket there is paused on a usage
+   * limit, or chats there are still stopping. Without it the blocker waits like the rest.
+   */
+  readonly blockerCanGoOn?:
+    | ((blocker: VibeItemRecord) => Effect.Effect<boolean, ProjectionRepositoryError>)
+    | undefined;
+}
+
+export const leaseReaders = ({ readLeaseTurn, blockerCanGoOn }: LeaseReaders): LeaseReaders => ({
+  readLeaseTurn,
+  blockerCanGoOn,
+});
+
+/**
+ * Answers whether a waiting ticket could use a device now: its board runs, nothing else holds
+ * it, no usage limit has paused it and no chat there is still stopping. The last two do not keep
+ * a board's own blocker, unless it needs that account or that chat itself. Remembers what it
+ * read, so make one for each pass.
+ */
+export const makeWaiterClaimable = (
+  store: VibeStoreShape,
+  boards: ReadonlyArray<Pick<VibeBoard, "projectId" | "status">>,
+  readers: LeaseReaders,
+) => {
+  const running = new Set(
+    boards.filter(({ status }) => status === "running").map(({ projectId }) => projectId),
+  );
+  const read = new Map<
+    ProjectId,
+    { readonly blockerId: VibeItemId | null; readonly interrupted: boolean }
+  >();
+  return (item: VibeItemRecord): Effect.Effect<boolean, ProjectionRepositoryError> =>
+    Effect.gen(function* () {
+      const { projectId } = item;
+      if (!running.has(projectId)) return false;
+      let board = read.get(projectId);
+      if (board === undefined) {
+        const paused = yield* store.listProjectItemsByStatus(projectId, ["needs-you"]);
+        board = {
+          blockerId: (yield* store.activationBlocker(projectId))?.itemId ?? null,
+          interrupted:
+            paused.some((entry) => isVibeUsageLimitedAttention(entry.attention)) ||
+            (yield* store.hasPendingInterrupts(projectId)),
+        };
+        read.set(projectId, board);
+      }
+      if (board.blockerId !== null && board.blockerId !== item.itemId) return false;
+      if (!board.interrupted) return true;
+      return (
+        vibeAllocationRank(item).blocker !== null &&
+        readers.blockerCanGoOn !== undefined &&
+        (yield* readers.blockerCanGoOn(item))
+      );
+    });
+};
+
+/** The resources that boards' blockers wait for and could use, so waiting deploys leave them. */
+const resourcesBlockersWaitFor = Effect.fn("resourcesBlockersWaitFor")(function* (
+  store: VibeStoreShape,
+  leases: ReadonlyArray<VibeResourceLeaseRow>,
+  readers: LeaseReaders,
+) {
+  const claimable = makeWaiterClaimable(store, yield* store.listBoards(), readers);
+  const wanted = Map.groupBy(
+    leases.filter((lease) => lease.state === "waiting"),
+    (lease) => lease.itemId,
+  );
+  const keys = new Set<string>();
+  for (const [itemId, rows] of wanted) {
+    const item = Option.getOrNull(yield* store.getItem(itemId));
+    if (item?.status !== "waiting-resource" || vibeAllocationRank(item).blocker === null) continue;
+    if (yield* claimable(item)) for (const row of rows) keys.add(row.resourceKey);
+  }
+  return keys;
+});
 
 export const VIBE_REVIEW_RESOURCE_RESUME_MARKER = "[vibe-review-resource-resume]";
 
@@ -975,19 +1116,20 @@ const resolveActiveLeaseCaller = (
   });
 
 /** Returns a waiting-resource Reviewer cleanly back to `reviewing` without discarding the review. */
-const resumeClearedReviewerWaitTx = (input: {
-  readonly store: VibeStoreShape;
-  readonly item: VibeItemRecord;
-  readonly review: VibeReviewRecord;
-  readonly now: IsoDateTime;
-  readonly reason: string;
-  readonly systemNote: string;
-  readonly addSystemNote: (
-    item: VibeItemRecord,
-    text: string,
-  ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly readLeaseTurn?: ReadLeaseTurn;
-}): Effect.Effect<VibeItemRecord, ProjectionRepositoryError> =>
+const resumeClearedReviewerWaitTx = (
+  input: {
+    readonly store: VibeStoreShape;
+    readonly item: VibeItemRecord;
+    readonly review: VibeReviewRecord;
+    readonly now: IsoDateTime;
+    readonly reason: string;
+    readonly systemNote: string;
+    readonly addSystemNote: (
+      item: VibeItemRecord,
+      text: string,
+    ) => Effect.Effect<void, ProjectionRepositoryError>;
+  } & LeaseReaders,
+): Effect.Effect<VibeItemRecord, ProjectionRepositoryError> =>
   Effect.gen(function* () {
     let needsResumePrompt = false;
     if (input.review.promptDispatchedAt !== null) {
@@ -1027,7 +1169,7 @@ export interface HostResourceReconcileOutcome {
   readonly changedProjects: ReadonlySet<ProjectId>;
   readonly promotedAny: boolean;
   /**
-   * Resources a waiting ticket with priority resource allocation is next in line for but does
+   * Resources a waiting ticket that goes first (`vibeGoesFirst`) is next in line for but does
    * not fit yet, with its rank. Only a ticket that outranks it may take more of them, or a
    * stream of small requests could keep it waiting for ever.
    */
@@ -1051,19 +1193,16 @@ const isKeptFromRank = (
  * `compareWaitingLeasePriority`. Leases on a resource the owner turned off stay on record
  * without a limit, so running work is still counted if the resource comes back.
  */
-export const reconcileHostResourceLeasesTx = (input: {
-  readonly store: VibeStoreShape;
-  readonly now: IsoDateTime;
-  readonly addSystemNote: (
-    item: VibeItemRecord,
-    text: string,
-  ) => Effect.Effect<void, ProjectionRepositoryError>;
-  /**
-   * Only a confirmed end releases an idle on-demand hold. A live Builder
-   * can still own a reservation after an individual subprocess exits.
-   */
-  readonly readLeaseTurn?: ReadLeaseTurn;
-}): Effect.Effect<HostResourceReconcileOutcome, ProjectionRepositoryError> =>
+export const reconcileHostResourceLeasesTx = (
+  input: {
+    readonly store: VibeStoreShape;
+    readonly now: IsoDateTime;
+    readonly addSystemNote: (
+      item: VibeItemRecord,
+      text: string,
+    ) => Effect.Effect<void, ProjectionRepositoryError>;
+  } & LeaseReaders,
+): Effect.Effect<HostResourceReconcileOutcome, ProjectionRepositoryError> =>
   Effect.gen(function* () {
     const { store, now, addSystemNote, readLeaseTurn } = input;
     const [boards, initialLeases] = yield* Effect.all([
@@ -1073,7 +1212,6 @@ export const reconcileHostResourceLeasesTx = (input: {
     const deviceResources = yield* loadEffectiveDeviceResources(store, boards);
     const allProjectIds = boards.map((board) => board.projectId);
     const capacities = computeDeviceResourceCapacities(deviceResources, allProjectIds);
-    const boardByProject = new Map(boards.map((board) => [board.projectId, board]));
     const changedProjects = new Set<ProjectId>();
     const markDeviceAffected = (extraProjectId?: ProjectId) => {
       if (extraProjectId) changedProjects.add(extraProjectId);
@@ -1104,34 +1242,7 @@ export const reconcileHostResourceLeasesTx = (input: {
         ? loadReview(VibeReviewId.make(item.activeReviewId))
         : Effect.succeed<VibeReviewRecord | null>(null);
 
-    const pendingInterruptsCache = new Map<ProjectId, boolean>();
-    const blockerCache = new Map<ProjectId, VibeItemId | null>();
-    const usageLimitedCache = new Map<ProjectId, boolean>();
-    const isWaiterClaimable = (projectId: ProjectId, itemId: VibeItemId) =>
-      Effect.gen(function* () {
-        const board = boardByProject.get(projectId);
-        if (!board || board.status !== "running") return false;
-        let usageLimited = usageLimitedCache.get(projectId);
-        if (usageLimited === undefined) {
-          const paused = yield* store.listProjectItemsByStatus(projectId, ["needs-you"]);
-          usageLimited = paused.some((entry) => isVibeUsageLimitedAttention(entry.attention));
-          usageLimitedCache.set(projectId, usageLimited);
-        }
-        if (usageLimited) return false;
-        let hasInterrupts = pendingInterruptsCache.get(projectId);
-        if (hasInterrupts === undefined) {
-          hasInterrupts = yield* store.hasPendingInterrupts(projectId);
-          pendingInterruptsCache.set(projectId, hasInterrupts);
-        }
-        if (hasInterrupts) return false;
-        let blockerId = blockerCache.get(projectId);
-        if (blockerId === undefined) {
-          const blocker = yield* store.activationBlocker(projectId);
-          blockerId = blocker?.itemId ?? null;
-          blockerCache.set(projectId, blockerId);
-        }
-        return blockerId === null || blockerId === itemId;
-      });
+    const isWaiterClaimable = makeWaiterClaimable(store, boards, input);
 
     const surviving: Array<VibeResourceLeaseRow> = [];
     const itemsWithDroppedReservedWaits = new Set<VibeItemId>();
@@ -1244,7 +1355,7 @@ export const reconcileHostResourceLeasesTx = (input: {
 
       if (lease.state === "granted") {
         if (item.status === "waiting-resource") {
-          if (!(yield* isWaiterClaimable(lease.projectId, lease.itemId))) {
+          if (!(yield* isWaiterClaimable(item))) {
             yield* store.updateResourceLease({
               leaseId: lease.leaseId,
               state: "waiting",
@@ -1413,7 +1524,7 @@ export const reconcileHostResourceLeasesTx = (input: {
           systemNote:
             "Cleared device resource wait because saved reservations were turned off. Resuming review.",
           addSystemNote,
-          ...(readLeaseTurn ? { readLeaseTurn } : {}),
+          ...leaseReaders(input),
         });
         itemCache.set(itemId, resumed);
       } else {
@@ -1490,24 +1601,25 @@ export const reconcileHostResourceLeasesTx = (input: {
         markDeviceAffected(firstRow.projectId);
         continue;
       }
-      if (!(yield* isWaiterClaimable(firstRow.projectId, itemId))) {
+      if (!(yield* isWaiterClaimable(item))) {
         continue;
       }
 
       // Atomic all-or-nothing budget check across every resource this item needs.
       // A resource the owner turned off has no limit, so nothing waits for it.
       const rank = rankOf(waiterRanks, itemId);
+      const reserved = isReservedForDeploy(rank);
       const allAvailable = waiterRows.every((row) => {
         const cap = capacities.get(row.resourceKey)?.budgetCap;
         if (cap === undefined) return true;
         if (isKeptFromRank(keptResources, row.resourceKey, rank)) return false;
         const currentUsed = activeUsedByKey.get(row.resourceKey) ?? 0;
         const pool = deployments.get(row.resourceKey);
-        return !pool?.queue.length && currentUsed + (pool?.used ?? 0) + row.amount <= cap;
+        return !reserved(pool) && currentUsed + (pool?.used ?? 0) + row.amount <= cap;
       });
       if (!allAvailable) {
         // Waiters are in rank order, so the first one to keep a resource outranks the rest.
-        for (const { resourceKey } of rank.allocated ? waiterRows : []) {
+        for (const { resourceKey } of vibeGoesFirst(rank) ? waiterRows : []) {
           if (capacities.has(resourceKey) && !keptResources.has(resourceKey))
             keptResources.set(resourceKey, rank);
         }
@@ -1539,7 +1651,7 @@ export const reconcileHostResourceLeasesTx = (input: {
     return { changedProjects, promotedAny, keptResources };
   });
 
-/** What a ticket with priority resource allocation still waits for on the device. */
+/** What a ticket that goes first (`vibeGoesFirst`) still waits for on the device. */
 export interface PriorityDeviceWaiter {
   readonly item: VibeItemRecord;
   readonly needs: ReadonlyArray<
@@ -1556,11 +1668,10 @@ export interface DeviceUse {
 export interface PriorityDeviceLine {
   /** In the order they are granted. */
   readonly waiters: ReadonlyArray<PriorityDeviceWaiter>;
-  /**
-   * What is left of each resource once the jobs that are already stopping have exited. It
-   * leaves out a resource that a deployment waits for, because nothing can be freed there.
-   */
+  /** What is left of each resource once the jobs that are already stopping have exited. */
   readonly left: ReadonlyMap<string, number>;
+  /** Resources a deployment waits for: nothing can be freed there, except for a blocker. */
+  readonly deployReserved: ReadonlySet<string>;
   /** Active items whose devices can be handed on by pausing them. */
   readonly holders: ReadonlyArray<DeviceUse>;
   /** Waiting items that were granted devices and have not started using them. */
@@ -1570,8 +1681,8 @@ export interface PriorityDeviceLine {
 }
 
 /**
- * The device line as tickets with priority resource allocation see it, or `null` when none
- * of them waits for a device. Reconcile first, so ended jobs no longer count.
+ * The device line as the tickets that go first see it, or `null` when none of them waits for a
+ * device. Reconcile first, so ended jobs no longer count.
  */
 export const readPriorityDeviceLine = (
   store: VibeStoreShape,
@@ -1592,7 +1703,7 @@ export const readPriorityDeviceLine = (
       const item = Option.getOrNull(yield* store.getItem(itemId));
       if (item === null) continue;
       items.set(itemId, item);
-      if (item.status !== "waiting-resource" || !hasVibePriorityAllocation(item)) continue;
+      if (item.status !== "waiting-resource" || !vibeGoesFirst(vibeAllocationRank(item))) continue;
       line.push({
         item,
         first: waiting.reduce((earliest, row) => (row.seq < earliest.seq ? row : earliest)),
@@ -1609,9 +1720,11 @@ export const readPriorityDeviceLine = (
     );
     const deployments = deployPools(yield* store.listDeployReservations());
     const left = new Map<string, number>();
+    const deployReserved = new Set<string>();
     for (const [key, { budgetCap }] of capacities) {
       const pool = deployments.get(key);
-      if (!pool?.queue.length) left.set(key, budgetCap - (pool?.used ?? 0));
+      left.set(key, budgetCap - (pool?.used ?? 0));
+      if (pool?.queue.length) deployReserved.add(key);
     }
 
     const holders: Array<DeviceUse> = [];
@@ -1654,11 +1767,41 @@ export const readPriorityDeviceLine = (
         ),
       })),
       left,
+      deployReserved,
       holders,
       granted,
       stopping,
     };
   });
+
+/**
+ * What uses the most of `resourceKeys` and cannot be asked to stop: a running deploy, or a
+ * ticket that is not one of `pausable`. `null` when there is no such thing.
+ */
+export const readDeviceObstacle = Effect.fn("readDeviceObstacle")(function* (
+  store: VibeStoreShape,
+  resourceKeys: ReadonlySet<string>,
+  pausable: ReadonlySet<VibeItemId>,
+) {
+  const deploys = deployPools(yield* store.listDeployReservations());
+  for (const key of resourceKeys) {
+    const deploy = deploys.get(key)?.holders[0];
+    if (deploy) return { title: deploy.itemTitle, item: null };
+  }
+  const users = (yield* store.listResourceLeases())
+    .filter(
+      (lease) =>
+        lease.state !== "waiting" &&
+        resourceKeys.has(lease.resourceKey) &&
+        !pausable.has(lease.itemId),
+    )
+    .toSorted((a, b) => b.amount - a.amount || a.seq - b.seq);
+  for (const { itemId } of users) {
+    const item = Option.getOrNull(yield* store.getItem(itemId));
+    if (item) return { title: item.title, item };
+  }
+  return null;
+});
 
 /**
  * The fewest of `candidates` (best choice first) that must give up their devices so that
@@ -1816,19 +1959,20 @@ export type AcquireItemResourcesOutcome =
  * - If any required resource does not fit, holds NONE (preventing deadlock), queues `waiting`
  *   leases in priority order, and parks the item in `waiting-resource` so its worker slot stays free.
  */
-export const acquireItemRequiredResourcesTx = (input: {
-  readonly store: VibeStoreShape;
-  readonly item: VibeItemRecord;
-  readonly threadId: ThreadId;
-  readonly now: IsoDateTime;
-  readonly addSystemNote: (
-    item: VibeItemRecord,
-    text: string,
-  ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly readLeaseTurn?: ReadLeaseTurn;
-}): Effect.Effect<AcquireItemResourcesOutcome, ProjectionRepositoryError> =>
+export const acquireItemRequiredResourcesTx = (
+  input: {
+    readonly store: VibeStoreShape;
+    readonly item: VibeItemRecord;
+    readonly threadId: ThreadId;
+    readonly now: IsoDateTime;
+    readonly addSystemNote: (
+      item: VibeItemRecord,
+      text: string,
+    ) => Effect.Effect<void, ProjectionRepositoryError>;
+  } & LeaseReaders,
+): Effect.Effect<AcquireItemResourcesOutcome, ProjectionRepositoryError> =>
   Effect.gen(function* () {
-    const { store, item, threadId, now, addSystemNote, readLeaseTurn } = input;
+    const { store, item, threadId, now, addSystemNote } = input;
     const requested = item.requiredResources ?? [];
     if (requested.length === 0) {
       return { status: "not-needed", changedProjects: new Set() };
@@ -1845,7 +1989,7 @@ export const acquireItemRequiredResourcesTx = (input: {
       store,
       now,
       addSystemNote,
-      ...(readLeaseTurn ? { readLeaseTurn } : {}),
+      ...leaseReaders(input),
     });
     const changedProjects = new Set<ProjectId>(reconciled.changedProjects);
     const markAll = () => {
@@ -1874,6 +2018,8 @@ export const acquireItemRequiredResourcesTx = (input: {
       }
     }
 
+    const rank = vibeAllocationRank(item);
+    const reserved = isReservedForDeploy(rank);
     const canAcquireAll = resolved.every((estimate) => {
       const key = vibeHostResourceKey(estimate.resource);
       const existing = itemLeasesByKey.get(key);
@@ -1885,8 +2031,8 @@ export const acquireItemRequiredResourcesTx = (input: {
       const otherUsed = Math.max(0, (activeUsedByKey.get(key) ?? 0) - ownActive);
       const pool = deployments.get(key);
       if (estimate.amount > ownActive) {
-        if (pool?.queue.length) return false;
-        if (isKeptFromRank(reconciled.keptResources, key, vibeAllocationRank(item))) return false;
+        if (reserved(pool)) return false;
+        if (isKeptFromRank(reconciled.keptResources, key, rank)) return false;
       }
       return otherUsed + (pool?.used ?? 0) + estimate.amount <= cap;
     });
@@ -2001,19 +2147,20 @@ export interface ReconcileRequiredResourcesChangeOutcome {
  * - For `waiting-resource` items, updates waiting/granted `reserved` leases atomically and
  *   returns the item to the front of the queue when no resource waits remain.
  */
-export const reconcileItemRequiredResourcesChangeTx = (input: {
-  readonly store: VibeStoreShape;
-  readonly item: VibeItemRecord;
-  readonly nextRequiredResources: ReadonlyArray<VibeResourceEstimate>;
-  readonly now: IsoDateTime;
-  readonly addSystemNote: (
-    item: VibeItemRecord,
-    text: string,
-  ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly readLeaseTurn?: ReadLeaseTurn;
-}): Effect.Effect<ReconcileRequiredResourcesChangeOutcome, ProjectionRepositoryError> =>
+export const reconcileItemRequiredResourcesChangeTx = (
+  input: {
+    readonly store: VibeStoreShape;
+    readonly item: VibeItemRecord;
+    readonly nextRequiredResources: ReadonlyArray<VibeResourceEstimate>;
+    readonly now: IsoDateTime;
+    readonly addSystemNote: (
+      item: VibeItemRecord,
+      text: string,
+    ) => Effect.Effect<void, ProjectionRepositoryError>;
+  } & LeaseReaders,
+): Effect.Effect<ReconcileRequiredResourcesChangeOutcome, ProjectionRepositoryError> =>
   Effect.gen(function* () {
-    const { store, item, nextRequiredResources, now, addSystemNote, readLeaseTurn } = input;
+    const { store, item, nextRequiredResources, now, addSystemNote } = input;
     const itemLeases = yield* store.listItemResourceLeases(item.itemId);
     const isActiveExecution = item.status === "working" || item.status === "reviewing";
     if (
@@ -2225,7 +2372,7 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
             systemNote:
               "Cleared device resource wait because saved reservations were turned off. Resuming review.",
             addSystemNote,
-            ...(readLeaseTurn ? { readLeaseTurn } : {}),
+            ...leaseReaders(input),
           });
         } else {
           const bounds = yield* store.queuePositionBounds(item.projectId);
@@ -2257,7 +2404,7 @@ export const reconcileItemRequiredResourcesChangeTx = (input: {
         store,
         now,
         addSystemNote,
-        ...(readLeaseTurn ? { readLeaseTurn } : {}),
+        ...leaseReaders(input),
       });
       for (const projectId of reconciled.changedProjects) changedProjects.add(projectId);
       if (reconciled.promotedAny) wake = true;
@@ -2302,21 +2449,22 @@ export interface ResourceLeaseStatusResult {
   readonly detail: string;
 }
 
-export const requestHostResourceLeaseTx = (input: {
-  readonly store: VibeStoreShape;
-  readonly threadId: ThreadId;
-  readonly resource: string;
-  readonly amount?: number | undefined;
-  readonly unit?: VibeResourceUnit | undefined;
-  /** False refuses a busy resource instead of queueing the item for it. */
-  readonly wait?: boolean;
-  readonly now: IsoDateTime;
-  readonly addSystemNote: (
-    item: VibeItemRecord,
-    text: string,
-  ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly readLeaseTurn?: ReadLeaseTurn;
-}): Effect.Effect<
+export const requestHostResourceLeaseTx = (
+  input: {
+    readonly store: VibeStoreShape;
+    readonly threadId: ThreadId;
+    readonly resource: string;
+    readonly amount?: number | undefined;
+    readonly unit?: VibeResourceUnit | undefined;
+    /** False refuses a busy resource instead of queueing the item for it. */
+    readonly wait?: boolean;
+    readonly now: IsoDateTime;
+    readonly addSystemNote: (
+      item: VibeItemRecord,
+      text: string,
+    ) => Effect.Effect<void, ProjectionRepositoryError>;
+  } & LeaseReaders,
+): Effect.Effect<
   {
     readonly result: RequestResourceLeaseResult;
     readonly changedProjects: ReadonlySet<ProjectId>;
@@ -2325,7 +2473,7 @@ export const requestHostResourceLeaseTx = (input: {
   VibeError | ProjectionRepositoryError
 > =>
   Effect.gen(function* () {
-    const { store, threadId, now, addSystemNote, readLeaseTurn } = input;
+    const { store, threadId, now, addSystemNote } = input;
     const caller = yield* resolveActiveLeaseCaller(store, threadId, "request");
     const item = caller.item;
     const isActiveExecution = item.status === "working" || item.status === "reviewing";
@@ -2401,7 +2549,7 @@ export const requestHostResourceLeaseTx = (input: {
       store,
       now,
       addSystemNote,
-      ...(readLeaseTurn ? { readLeaseTurn } : {}),
+      ...leaseReaders(input),
     });
     const changedProjects = new Set<ProjectId>(reconciled.changedProjects);
     let wake = reconciled.promotedAny;
@@ -2417,13 +2565,15 @@ export const requestHostResourceLeaseTx = (input: {
 
     const existing = itemLeases.find((entry) => entry.resourceKey === resourceKey);
     const pool = deployPools(yield* store.listDeployReservations()).get(resourceKey);
+    const rank = vibeAllocationRank(item);
+    const reserved = isReservedForDeploy(rank)(pool);
     if (
       existing &&
       pool &&
       !off &&
       input.amount !== undefined &&
       requestedAmount > existing.amount &&
-      (pool.queue.length ||
+      (reserved ||
         pool.used +
           requestedAmount +
           resourceLeases.reduce(
@@ -2463,7 +2613,7 @@ export const requestHostResourceLeaseTx = (input: {
             store,
             now,
             addSystemNote,
-            ...(readLeaseTurn ? { readLeaseTurn } : {}),
+            ...leaseReaders(input),
           });
           for (const pid of after.changedProjects) changedProjects.add(pid);
           if (after.promotedAny) wake = true;
@@ -2515,12 +2665,7 @@ export const requestHostResourceLeaseTx = (input: {
           wake,
         };
       }
-      const waitPosition = yield* computeWaitingLeasePosition({
-        store,
-        resourceLeases,
-        targetLeaseId: existing.leaseId,
-        knownRanks: new Map([[item.itemId, vibeAllocationRank(item)]]),
-      });
+      const waitPosition = yield* readWaitingLeasePosition(store, existing);
       return {
         result: {
           status: "waiting",
@@ -2528,8 +2673,8 @@ export const requestHostResourceLeaseTx = (input: {
           leaseId: existing.leaseId,
           amount: existing.amount,
           unit: existing.unit,
-          position: Math.max(1, waitPosition),
-          detail: `Waiting on ${configured.name} (${formatVibeResourceAmount(existing.amount, existing.unit)}, position ${Math.max(1, waitPosition)}). Your concurrency slot is freed while you wait; end your turn with AGENT_STOP and Solla will resume this chat once the lease is granted.`,
+          position: waitPosition,
+          detail: `Waiting on ${configured.name} (${formatVibeResourceAmount(existing.amount, existing.unit)}, position ${waitPosition}). Your concurrency slot is freed while you wait; end your turn with AGENT_STOP and Solla will resume this chat once the lease is granted.`,
         },
         changedProjects,
         wake,
@@ -2549,7 +2694,7 @@ export const requestHostResourceLeaseTx = (input: {
     // hand that device over. So may Solla's own check at hand-in, which cannot wait.
     const kept =
       input.wait !== false &&
-      isKeptFromRank(reconciled.keptResources, resourceKey, vibeAllocationRank(item)) &&
+      isKeptFromRank(reconciled.keptResources, resourceKey, rank) &&
       !itemLeases.some(
         (entry) =>
           entry.state === "held" &&
@@ -2559,9 +2704,7 @@ export const requestHostResourceLeaseTx = (input: {
     if (
       isActiveExecution &&
       (off ||
-        (!kept &&
-          !pool?.queue.length &&
-          activeUsed + (pool?.used ?? 0) + requestedAmount <= effectiveCap))
+        (!kept && !reserved && activeUsed + (pool?.used ?? 0) + requestedAmount <= effectiveCap))
     ) {
       const session = Option.getOrNull(
         yield* store.findActiveProcessSession(threadId, item.itemId),
@@ -2650,13 +2793,7 @@ export const requestHostResourceLeaseTx = (input: {
       requestedAt: now,
       grantedAt: null,
     });
-    const updatedResourceLeases = yield* store.listResourceLeases(resourceKey);
-    const position = yield* computeWaitingLeasePosition({
-      store,
-      resourceLeases: updatedResourceLeases,
-      targetLeaseId: leaseId,
-      knownRanks: new Map([[item.itemId, vibeAllocationRank(item)]]),
-    });
+    const position = yield* readWaitingLeasePosition(store, { leaseId, resourceKey });
     const waitingItem: VibeItemRecord = {
       ...item,
       status: "waiting-resource",
@@ -2685,17 +2822,18 @@ export const requestHostResourceLeaseTx = (input: {
     };
   });
 
-export const releaseHostResourceLeaseTx = (input: {
-  readonly store: VibeStoreShape;
-  readonly threadId: ThreadId;
-  readonly resource?: string;
-  readonly now: IsoDateTime;
-  readonly addSystemNote: (
-    item: VibeItemRecord,
-    text: string,
-  ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly readLeaseTurn?: ReadLeaseTurn;
-}): Effect.Effect<
+export const releaseHostResourceLeaseTx = (
+  input: {
+    readonly store: VibeStoreShape;
+    readonly threadId: ThreadId;
+    readonly resource?: string;
+    readonly now: IsoDateTime;
+    readonly addSystemNote: (
+      item: VibeItemRecord,
+      text: string,
+    ) => Effect.Effect<void, ProjectionRepositoryError>;
+  } & LeaseReaders,
+): Effect.Effect<
   {
     readonly result: ReleaseResourceLeaseResult;
     readonly changedProjects: ReadonlySet<ProjectId>;
@@ -2704,7 +2842,7 @@ export const releaseHostResourceLeaseTx = (input: {
   VibeError | ProjectionRepositoryError
 > =>
   Effect.gen(function* () {
-    const { store, threadId, now, addSystemNote, readLeaseTurn } = input;
+    const { store, threadId, now, addSystemNote } = input;
     const caller = yield* resolveActiveLeaseCaller(store, threadId, "release");
     const item = caller.item;
     const boards = yield* store.listBoards();
@@ -2743,7 +2881,7 @@ export const releaseHostResourceLeaseTx = (input: {
                 "You released your pending device resource wait. Continue your review and submit your grades with `vibe_submit_review` when ready.",
               systemNote: "Released pending device resource wait. Resuming review.",
               addSystemNote,
-              ...(readLeaseTurn ? { readLeaseTurn } : {}),
+              ...leaseReaders(input),
             });
           } else {
             const bounds = yield* store.queuePositionBounds(item.projectId);
@@ -2764,7 +2902,7 @@ export const releaseHostResourceLeaseTx = (input: {
       store,
       now,
       addSystemNote,
-      ...(readLeaseTurn ? { readLeaseTurn } : {}),
+      ...leaseReaders(input),
     });
     for (const projectId of reconciled.changedProjects) changedProjects.add(projectId);
     if (removed.length > 0) {
@@ -2785,17 +2923,18 @@ export const releaseHostResourceLeaseTx = (input: {
     };
   });
 
-export const revokeHostResourceLeaseTx = (input: {
-  readonly store: VibeStoreShape;
-  readonly projectId: ProjectId;
-  readonly leaseId: VibeResourceLeaseId;
-  readonly now: IsoDateTime;
-  readonly addSystemNote: (
-    item: VibeItemRecord,
-    text: string,
-  ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly readLeaseTurn?: ReadLeaseTurn;
-}): Effect.Effect<
+export const revokeHostResourceLeaseTx = (
+  input: {
+    readonly store: VibeStoreShape;
+    readonly projectId: ProjectId;
+    readonly leaseId: VibeResourceLeaseId;
+    readonly now: IsoDateTime;
+    readonly addSystemNote: (
+      item: VibeItemRecord,
+      text: string,
+    ) => Effect.Effect<void, ProjectionRepositoryError>;
+  } & LeaseReaders,
+): Effect.Effect<
   {
     readonly changedProjects: ReadonlySet<ProjectId>;
     readonly wake: boolean;
@@ -2806,7 +2945,7 @@ export const revokeHostResourceLeaseTx = (input: {
   VibeError | ProjectionRepositoryError
 > =>
   Effect.gen(function* () {
-    const { store, projectId, leaseId, now, addSystemNote, readLeaseTurn } = input;
+    const { store, projectId, leaseId, now, addSystemNote } = input;
     const leaseOption = yield* store.getResourceLease(leaseId);
     if (Option.isNone(leaseOption)) {
       return yield* new VibeNotFoundError({
@@ -3047,7 +3186,7 @@ export const revokeHostResourceLeaseTx = (input: {
         store,
         now,
         addSystemNote,
-        ...(readLeaseTurn ? { readLeaseTurn } : {}),
+        ...leaseReaders(input),
       });
       for (const affectedProject of reconciled.changedProjects) {
         changedProjects.add(affectedProject);
@@ -3110,43 +3249,20 @@ export const readWorkerHostResourceStatus = (input: {
       targets = [matched];
     }
 
-    const allLeases = yield* store.listResourceLeases();
+    const { leases: allLeases, pools, lineOf } = yield* readResourceLines(store);
     const capacities = computeDeviceResourceCapacities(
       configuredResources,
       boards.map((b) => b.projectId),
     );
-    const waiterItemIds = new Set(
-      allLeases.filter((lease) => lease.state === "waiting").map((lease) => lease.itemId),
-    );
-    const itemRanks = new Map<VibeItemId, VibeAllocationRank>();
-    for (const waiterItemId of waiterItemIds) {
-      const waiterItem = Option.getOrNull(yield* store.getItem(waiterItemId));
-      if (waiterItem) itemRanks.set(waiterItemId, vibeAllocationRank(waiterItem));
-    }
-    const minSeqByItem = new Map<VibeItemId, number>();
-    for (const lease of allLeases) {
-      if (lease.state !== "waiting") continue;
-      const prev = minSeqByItem.get(lease.itemId);
-      if (prev === undefined || lease.seq < prev) minSeqByItem.set(lease.itemId, lease.seq);
-    }
-
-    const deployments = deployPools(yield* store.listDeployReservations());
     const entries: Array<ResourceLeaseStatusEntry> = targets.map((target) => {
       const key = vibeHostResourceKey(target.name);
       const rows = allLeases.filter((lease) => lease.resourceKey === key);
       const holders = rows.filter((row) => row.state === "held" || row.state === "granted");
-      const waiters = rows
-        .filter((row) => row.state === "waiting")
-        .toSorted((a, b) => compareWaitingLeasePriority(a, b, itemRanks, minSeqByItem));
+      const line = lineOf(key);
       const mine = rows.find((row) => row.itemId === item.itemId) ?? null;
-      const pool = deployments.get(key);
-      const ahead = pool?.queue.length ?? 0;
-      const myPosition =
-        mine?.state === "waiting"
-          ? NonNegativeInt.make(
-              ahead + waiters.findIndex((row) => row.leaseId === mine.leaseId) + 1,
-            )
-          : null;
+      const pool = pools.get(key);
+      const myPlace = line.find((place) => place.leaseId === mine?.leaseId);
+      const myPosition = myPlace ? NonNegativeInt.make(myPlace.position) : null;
       const capInfo = capacities.get(key);
       const mode = capInfo?.mode ?? vibeHostResourceEffectiveMode(target);
       const budgetCap = capInfo?.budgetCap ?? vibeHostResourceBudgetCap(target);
@@ -3161,7 +3277,7 @@ export const readWorkerHostResourceStatus = (input: {
         excess: NonNegativeInt.make(excess),
         overBudget: used > budgetCap,
         heldCount: NonNegativeInt.make(holders.length + (pool?.holders.length ?? 0)),
-        queueLength: NonNegativeInt.make(waiters.length + ahead),
+        queueLength: NonNegativeInt.make(line.length),
         myState: mine?.state ?? null,
         myAmount: mine ? NonNegativeInt.make(mine.amount) : null,
         myUnit: mine?.unit ?? null,

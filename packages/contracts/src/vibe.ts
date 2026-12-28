@@ -331,6 +331,13 @@ export type VibeHostResourceConfig = typeof VibeHostResourceConfig.Type;
 export const VibeResourceLeaseState = Schema.Literals(["held", "granted", "waiting"]);
 export type VibeResourceLeaseState = typeof VibeResourceLeaseState.Type;
 
+/**
+ * What a ticket that holds its board still has to finish: a merge, or the repair of a failed
+ * deploy. While it can run it goes ahead of every other ticket.
+ */
+export const VibeBoardBlockerKind = Schema.Literals(["merge", "deploy"]);
+export type VibeBoardBlockerKind = typeof VibeBoardBlockerKind.Type;
+
 export const VibeItemResourceWait = Schema.Struct({
   resource: VibeHostResourceName,
   /** 1-based queue position while waiting; 0 once granted and awaiting the next free slot. */
@@ -341,6 +348,8 @@ export const VibeItemResourceWait = Schema.Struct({
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
   /** The ticket has priority resource allocation. Omitted when it does not. */
   priorityAllocated: Schema.optionalKey(Schema.Boolean),
+  /** The ticket holds its board, so it goes first. Omitted when it does not. */
+  blocker: Schema.optionalKey(VibeBoardBlockerKind),
   /** Which stage owns the resource wait so the UI keeps Reviewer waits in review. */
   role: Schema.optionalKey(Schema.Literals(["builder", "reviewer"])),
   requestedAt: IsoDateTime,
@@ -672,6 +681,8 @@ export const VibeResourceLeaseEntry = Schema.Struct({
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
   /** The ticket has priority resource allocation. Omitted when it does not. */
   priorityAllocated: Schema.optionalKey(Schema.Boolean),
+  /** The ticket holds its board, so it goes first. Omitted when it does not. */
+  blocker: Schema.optionalKey(VibeBoardBlockerKind),
   projectId: ProjectId,
   projectName: Schema.optionalKey(Schema.String),
   releaseId: Schema.optionalKey(VibeReleaseId),
@@ -1854,6 +1865,64 @@ export const VibeBoardSteeringState = Schema.Struct({
 });
 export type VibeBoardSteeringState = typeof VibeBoardSteeringState.Type;
 
+const VIBE_BLOCKER_OBSTACLE_KINDS = [
+  "deploy",
+  "merge",
+  "blocker",
+  "needs-you",
+  "stopping",
+  "busy",
+] as const;
+/**
+ * What keeps a board's blocker from a slot or a device although it goes first: a deploy or a
+ * merge that is running, another board's blocker that asked earlier, a ticket that waits for
+ * the owner, a chat that is still stopping, or a ticket that cannot be paused right now.
+ */
+export const VibeBlockerObstacle = orFutureKind(
+  Schema.Struct({
+    kind: Schema.Literals(VIBE_BLOCKER_OBSTACLE_KINDS),
+    /** The ticket or deploy it is about, when there is one. */
+    title: Schema.optionalKey(Schema.String),
+  }),
+  VIBE_BLOCKER_OBSTACLE_KINDS,
+);
+export type VibeBlockerObstacle = typeof VibeBlockerObstacle.Type;
+
+/** What a board's blocker waits for, with what Vibe is doing about it or what is in the way. */
+export const VibeBlockerWaitCause = orFutureKind(
+  Schema.Union([
+    Schema.Struct({
+      kind: Schema.Literal("resource"),
+      /** The device resources that are short, not everything it asked for. */
+      resources: Schema.Array(VibeHostResourceName),
+      /** Tickets being paused for it whose jobs have not all stopped yet. */
+      pausing: NonNegativeInt,
+      inTheWay: Schema.optionalKey(VibeBlockerObstacle),
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("slot"),
+      inTheWay: Schema.optionalKey(VibeBlockerObstacle),
+    }),
+    /** The computer is short of memory and no running ticket can give up its place. */
+    Schema.Struct({
+      kind: Schema.Literal("memory"),
+      inTheWay: Schema.optionalKey(VibeBlockerObstacle),
+    }),
+    /** Its next chat needs the account that the ticket `title` ran out of usage on. */
+    Schema.Struct({ kind: Schema.Literal("usage-limit"), title: Schema.String }),
+    /** A chat it needs itself is still stopping, or its last turn is still ending. */
+    Schema.Struct({ kind: Schema.Literal("own-chat") }),
+  ]),
+  ["resource", "slot", "memory", "usage-limit", "own-chat"],
+);
+export type VibeBlockerWaitCause = typeof VibeBlockerWaitCause.Type;
+
+export const VibeBlockerWait = Schema.Struct({
+  itemId: VibeItemId,
+  cause: VibeBlockerWaitCause,
+});
+export type VibeBlockerWait = typeof VibeBlockerWait.Type;
+
 export const VibeBoardSnapshot = Schema.Struct({
   board: VibeBoard,
   ...VibeRepositoryFields,
@@ -1863,6 +1932,10 @@ export const VibeBoardSnapshot = Schema.Struct({
   /** Present while a scheduler step has run past the stall bound. */
   schedulerStall: Schema.optionalKey(VibeSchedulerStall),
   pendingInterrupts: Schema.optionalKey(Schema.Boolean),
+  /** One of the chats that are still stopping is needed by the board's blocker itself. */
+  blockerInterrupts: Schema.optionalKey(Schema.Boolean),
+  /** Omitted while the board has no blocker, or nothing keeps it. */
+  blockerWait: Schema.optionalKey(VibeBlockerWait),
   interruptStopUnconfirmed: Schema.optionalKey(Schema.Boolean),
   unconfirmedInterruptThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
   deployHolds: Schema.optionalKey(

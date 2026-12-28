@@ -59,6 +59,9 @@ import {
   type VibeDisciplineGrade,
   type VibeError,
   type EnvironmentId,
+  type VibeBlockerObstacle,
+  type VibeBlockerWait,
+  type VibeBlockerWaitCause,
   type VibeDeployComputer,
   type VibeRestartImpactEntry,
   VIBE_MAX_NOTES_PER_ITEM,
@@ -128,11 +131,7 @@ import {
   isUsageLockedError,
 } from "@t3tools/shared/threadPause";
 import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
-import {
-  isVibeItemSchedulePaused,
-  hasVibePriorityAllocation,
-  isVibeSchedulePriority,
-} from "@t3tools/shared/vibeSchedule";
+import { isVibeItemSchedulePaused, isVibeSchedulePriority } from "@t3tools/shared/vibeSchedule";
 import {
   compareVibeReleaseOrder,
   lowestVibeGrade,
@@ -142,7 +141,6 @@ import {
   vibeGradeRank,
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
-  vibeItemHoldsBoard,
   vibeCanActivate,
   vibeCanResume,
   isVibeUsageLimitedAttention,
@@ -151,8 +149,14 @@ import {
   vibeItemHoldVetoed,
   compareVibeAllocationRank,
   vibeAllocationOutranks,
-  vibeAllocationPriorityRank,
+  VIBE_ORDINARY_PLACE_IN_LINE,
   vibeAllocationRank,
+  vibeGoesFirst,
+  vibeHoldStaleToken,
+  vibeItemIdForThread,
+  vibePlaceInLine,
+  vibeRecoveryCannotRun,
+  vibeWaitsForStoppingChats,
   vibeRecoveryAwaitsRedeploy,
   vibeReviewPasses,
   resolveVibeFastMode,
@@ -238,6 +242,9 @@ import {
   describeGrantedLeases,
   extractReviewResourceWaitResumeNote,
   loadEffectiveDeviceResources,
+  leaseReaders,
+  makeWaiterClaimable,
+  readDeviceObstacle,
   acquireItemRequiredResourcesTx,
   pendingResourceWaitThreadId,
   planDeviceHandover,
@@ -316,6 +323,7 @@ import {
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
   resolveVibeBuilderModel,
+  resolveVibeReviewerModel,
   nowIso,
   resumeReviewerStart,
   startQueuedItem,
@@ -482,8 +490,8 @@ type VibeMergeWaitReason =
   | "no-project-context";
 
 /**
- * Step order for active items. Merging tickets with priority resource allocation go before
- * the other merges, by ticket priority, so they are next for the merge lock and the shared
+ * Step order for active items. Merging tickets that go first (`vibeGoesFirst`) go before the
+ * other merges in `vibePlaceInLine` order, so they are next for the merge lock and the shared
  * Release Agent chat. Merges that already have a release chat still go before them: one may
  * finish and hand that chat over in this same pass. Without such a ticket the order is
  * unchanged.
@@ -491,15 +499,19 @@ type VibeMergeWaitReason =
 export const priorityRunMergesFirst = (
   items: ReadonlyArray<VibeItemRecord>,
 ): ReadonlyArray<VibeItemRecord> => {
-  const isPriorityMerge = (item: VibeItemRecord) =>
-    item.status === "merging" && hasVibePriorityAllocation(item);
-  if (!items.some(isPriorityMerge)) return items;
+  const places = new Map(
+    items.flatMap((item) => {
+      const rank = vibeAllocationRank(item);
+      return item.status === "merging" && vibeGoesFirst(rank)
+        ? [[item.itemId, vibePlaceInLine(rank)] as const]
+        : [];
+    }),
+  );
+  if (places.size === 0) return items;
   const rank = (item: VibeItemRecord) =>
     item.status === "merging" && item.releaseThreadId !== null
-      ? 0
-      : isPriorityMerge(item)
-        ? 1 + vibeAllocationPriorityRank(vibeAllocationRank(item))
-        : 6;
+      ? -1
+      : (places.get(item.itemId) ?? VIBE_ORDINARY_PLACE_IN_LINE);
   return items.toSorted((left, right) => rank(left) - rank(right));
 };
 
@@ -903,6 +915,23 @@ export function endedReleaseAuditThread(event: OrchestrationEvent): ThreadId | n
     ? event.payload.threadId
     : null;
 }
+
+/** What a ticket that goes first is called in the notes of the work it interrupts. */
+const preemptorLabel = (item: VibeItemRecord) => {
+  const { blocker } = vibeAllocationRank(item);
+  if (blocker !== null)
+    return blocker === "deploy" ? "deploy-recovery blocker" : "merge-priority blocker";
+  return isVibeSchedulePriority(item.schedule)
+    ? "priority-scheduled ticket"
+    : "priority-allocated ticket";
+};
+
+/** What starts the note on a ticket that went first. */
+const priorityLabel = (item: VibeItemRecord) => {
+  const { blocker } = vibeAllocationRank(item);
+  if (blocker !== null) return blocker === "deploy" ? "Deploy blocker" : "Merge blocker";
+  return isVibeSchedulePriority(item.schedule) ? "Priority schedule" : "Priority allocation";
+};
 
 /** Why queued cards and new reviews wait while the computer is short of memory. Holds no reading, so the cards stay still. */
 const MEMORY_WAIT = {
@@ -1361,6 +1390,11 @@ export const make = Effect.gen(function* () {
   const mergeStepFailures = new Map<VibeItemId, number>();
   /** Handed-in items whose review waits for memory, with their project. */
   const reviewsHeldForMemory = new Map<VibeItemId, ProjectId>();
+  /**
+   * Blockers for which running work was paused while memory was short, until they or their review
+   * start: that place is theirs, so nothing more is paused for the same start.
+   */
+  const memoryPlaces = new Set<VibeItemId>();
   /** Items whose current step held their review; a step without one ends the wait. */
   const reviewHeldThisStep = new Set<VibeItemId>();
   /** Projects the last pickup found removed. Their items keep a slot but run nothing. */
@@ -2853,12 +2887,7 @@ export const make = Effect.gen(function* () {
     item: VibeItemRecord,
     board: VibeBoard,
     context: VibeProjectContext,
-  ) =>
-    Effect.gen(function* () {
-      if (item.reviewerModelSelection) return item.reviewerModelSelection;
-      if (board.reviewerModelSelection) return board.reviewerModelSelection;
-      return yield* resolveItemBuilderModel(item, board, context);
-    });
+  ) => resolveVibeReviewerModel(store, item, board, context);
 
   /** Existing item chats retain their checkout when the board changes repositories. */
   const workingDirectory = (item: VibeItemRecord, context: VibeProjectContext) => {
@@ -3046,7 +3075,7 @@ export const make = Effect.gen(function* () {
             if (item.value.status === "needs-you" || item.value.mergePriority) {
               const gate = yield* boards.activationGate(item.value.projectId);
               if (
-                gate.pendingInterrupts ||
+                vibeWaitsForStoppingChats(gate, item.value.itemId) ||
                 (item.value.status === "needs-you" && !vibeCanActivate(gate, item.value.itemId))
               )
                 return;
@@ -4450,9 +4479,63 @@ export const make = Effect.gen(function* () {
     holders.filter((item) => item.status !== "needs-you" && !removedProjects.has(item.projectId));
 
   /**
+   * Pauses one running ticket so that a blocker's review can start while memory is short.
+   * Whether the review has a place now.
+   */
+  const makeRoomForReview = Effect.fn("VibeScheduler.makeRoomForReview")(function* (
+    item: VibeItemRecord,
+  ) {
+    if (vibeAllocationRank(item).blocker === null) return false;
+    if (memoryPlaces.has(item.itemId)) return true;
+    const paused = yield* boards.withLock(
+      Effect.gen(function* () {
+        const blocker = Option.getOrNull(yield* store.getItem(item.itemId));
+        if (blocker === null || vibeAllocationRank(blocker).blocker === null) return null;
+        const running = new Set(
+          (yield* store.listBoards())
+            .filter(({ status }) => status === "running")
+            .map(({ projectId }) => projectId),
+        );
+        // A ticket whose own review waits for memory uses none, so pausing it frees nothing.
+        const others = runningItems(yield* boards.slotHolders()).filter(
+          (other) =>
+            running.has(other.projectId) &&
+            other.workspaceKind === "worktree" &&
+            !reviewsHeldForMemory.has(other.itemId),
+        );
+        const [holder] = listPriorityPauseOrder(blocker, others, yield* Ref.get(inFlightItems));
+        if (holder === undefined) return null;
+        const swap = yield* store.withTransaction(
+          boards.returnSwappedItem({
+            item: holder,
+            now: yield* nowIso,
+            reviewReason: `Interrupted so the review of a ${preemptorLabel(blocker)} could start.`,
+            priorityPreemption: true,
+          }),
+        );
+        memoryPlaces.add(blocker.itemId);
+        yield* boards.stopSwappedChats(swap.threadIds);
+        return swap.returned;
+      }),
+    );
+    if (paused === null) return false;
+    yield* boards.changed(paused.projectId);
+    yield* note(
+      paused,
+      `Paused and returned to the front of the queue: memory is low, and the review of ${preemptorLabel(item)} "${item.title}" needed its place. It resumes when there is memory again.`,
+    );
+    yield* note(
+      item,
+      `${priorityLabel(item)}: paused "${paused.title}" so the review can start while memory is low.`,
+    );
+    yield* boards.settlePausedLeases([paused.itemId]);
+    return true;
+  });
+
+  /**
    * Whether a handed-in item's review must wait, with the reason on its card. Only memory
    * that Windows would refuse holds it: a computer short of physical memory gets slower,
-   * and finishing work is what frees it.
+   * and finishing work is what frees it. A blocker's review takes the place of a running ticket.
    * One item may always run: reviews that wait themselves do not hold each other back.
    */
   const holdReviewForMemory = Effect.fn("VibeScheduler.holdReviewForMemory")(function* (
@@ -4462,7 +4545,8 @@ export const make = Effect.gen(function* () {
       (yield* hostMemoryShort.promisable) &&
       runningItems(yield* boards.slotHolders()).some(
         (other) => other.itemId !== item.itemId && !reviewsHeldForMemory.has(other.itemId),
-      )
+      ) &&
+      !(yield* makeRoomForReview(item))
     ) {
       reviewsHeldForMemory.set(item.itemId, item.projectId);
       reviewHeldThisStep.add(item.itemId);
@@ -4935,7 +5019,7 @@ export const make = Effect.gen(function* () {
                         text,
                         createdAt: IsoDateTime.make(now),
                       }),
-                    readLeaseTurn: boards.readLeaseTurn,
+                    ...leaseReaders(boards),
                   })
                 : null;
               const savedItem =
@@ -8500,7 +8584,7 @@ export const make = Effect.gen(function* () {
       if (item.workspaceKind === "worktree") {
         const gate = yield* boards.activationGate(item.projectId);
         if (!vibeCanActivate(gate, item.itemId)) {
-          yield* gate.pendingInterrupts
+          yield* vibeWaitsForStoppingChats(gate, item.itemId)
             ? waitToMerge(
                 item,
                 "pending-interrupts",
@@ -10662,7 +10746,10 @@ export const make = Effect.gen(function* () {
         if (runnerWait.key !== runnerWaitKey(record)) runnerWaits.delete(record.itemId);
         else if ((yield* Clock.currentTimeMillis) < runnerWait.retryAtMs) return;
       }
-      if (record.mergePriority && (yield* store.hasPendingInterrupts(record.projectId))) {
+      if (
+        record.mergePriority &&
+        vibeWaitsForStoppingChats(yield* boards.activationGate(record.projectId), record.itemId)
+      ) {
         if (record.status === "merging") {
           yield* waitToMerge(
             record,
@@ -10769,7 +10856,8 @@ export const make = Effect.gen(function* () {
    * Starts waiting items while their boards, and the host, have room. Runnable board-holding
    * blockers go first, then tickets with priority resource allocation; either may pause the
    * lowest-ranked safely pausable active item (`listPriorityPauseOrder`) when slots are full.
-   * Then boards take turns.
+   * A blocker does so on any board, on Manual dequeue and when memory is short, too. Then
+   * boards take turns.
    */
   const claim = Effect.fnUntraced(function* (resolved: VibeResolvedDirectories) {
     if (isProcessShuttingDown()) return;
@@ -10779,7 +10867,7 @@ export const make = Effect.gen(function* () {
     // `null` when it cannot be read: every running board may then have work.
     const waitingProjects = yield* store.listProjectsWithWaitingItems().pipe(
       Effect.map(
-        (projects) => new Map(projects.map(({ projectId, allocated }) => [projectId, allocated])),
+        (projects) => new Map(projects.map(({ projectId, goesFirst }) => [projectId, goesFirst])),
       ),
       Effect.orElseSucceed(() => null),
     );
@@ -10815,14 +10903,6 @@ export const make = Effect.gen(function* () {
     /** Items this pass leaves queued. Grows while the queue is searched for one that fits. */
     const waitingForSpace = new Set<VibeItemId>();
     const tightDiskBoards = new Set<ProjectId>();
-    const isNonRunnableDeployHold = (item: Pick<VibeItemRecord, "deployRecovery">) =>
-      item.deployRecovery?.capacityHold === true || item.deployRecovery?.targetBranch === null;
-    const isRunnableQueuedMergePriority = (
-      item: Pick<
-        VibeItemRecord,
-        "status" | "mergePriority" | "mergeAfter" | "deployRecovery" | "mergeResolution"
-      >,
-    ) => vibeItemHoldsBoard(item) && !isNonRunnableDeployHold(item) && !vibeItemHoldStopped(item);
     const probeWorktreeHeadroom = (boardsToProbe: ReadonlyArray<VibeStoredBoard>) =>
       Effect.gen(function* () {
         for (const board of boardsToProbe) {
@@ -10852,8 +10932,8 @@ export const make = Effect.gen(function* () {
               (board.autoDequeue !== false ||
                 spaceRetries.has(item.itemId) ||
                 item.preemptedAt != null ||
-                isRunnableQueuedMergePriority(item)) &&
-              !isNonRunnableDeployHold(item) &&
+                vibeAllocationRank(item).blocker !== null) &&
+              !vibeRecoveryCannotRun(item) &&
               !vibeItemHoldVetoed(item) &&
               !vibeItemHoldStopped(item) &&
               (item.startedAt !== null ||
@@ -10877,7 +10957,12 @@ export const make = Effect.gen(function* () {
               liveProjects.set(projectId, context.detection.kind === "worktree");
             }
           }
-          if (holdForMemory) {
+          const { blockerId } = yield* boards.activationGate(projectId);
+          // It takes the place of running work, so memory does not keep it, but its disk may.
+          const blocker = startable.find(
+            (item) => item.itemId === blockerId && vibeAllocationRank(item).blocker !== null,
+          );
+          if (holdForMemory && blocker === undefined) {
             // Only the cards the free slots would go to wait for memory. The rest, and every
             // card on a full board, wait their turn.
             const capacity =
@@ -10886,14 +10971,12 @@ export const make = Effect.gen(function* () {
               capacity - occupiedProjects.filter((id) => id === projectId).length,
               VIBE_MAX_CONCURRENT_AGENTS_GLOBAL - occupiedProjects.length,
             );
-            const { blockerId } = yield* boards.activationGate(projectId);
             // Same order as `VibeStore.nextQueuedItemId`: `startable` is already in queue order.
             const next = startable
               .filter((item) => blockerId === null || item.itemId === blockerId)
               .toSorted(
                 (a, b) =>
-                  Number(hasVibePriorityAllocation(b)) - Number(hasVibePriorityAllocation(a)) ||
-                  (hasVibePriorityAllocation(a)
+                  (vibeGoesFirst(vibeAllocationRank(a)) || vibeGoesFirst(vibeAllocationRank(b))
                     ? 0
                     : Number(b.restartCutAt != null) - Number(a.restartCutAt != null)) ||
                   compareVibeAllocationRank(vibeAllocationRank(a), vibeAllocationRank(b)),
@@ -10905,12 +10988,13 @@ export const make = Effect.gen(function* () {
             );
             continue;
           }
-          if (startable.length === 0 || !context || context.detection.kind !== "worktree") {
+          const probed = holdForMemory && blocker ? [blocker] : startable;
+          if (probed.length === 0 || !context || context.detection.kind !== "worktree") {
             yield* boards.syncQueuedSpaceWaits(projectId, new Map());
             continue;
           }
           const waits = new Map<VibeItemId, WorktreePause | null>();
-          for (const item of startable) {
+          for (const item of probed) {
             const { itemId, worktreePath, branch } = item;
             waitingForSpace.delete(itemId);
             if (
@@ -10932,7 +11016,7 @@ export const make = Effect.gen(function* () {
             if (pause !== null && (pause.pause === null || pause.pause.kind === "config")) continue;
             waits.set(itemId, pause?.pause ?? null);
           }
-          const needingCheckout = startable.filter(
+          const needingCheckout = probed.filter(
             (item) => item.workspaceKind !== "folder" && item.worktreePath === null,
           );
           if (needingCheckout.length > 0) {
@@ -11026,6 +11110,12 @@ export const make = Effect.gen(function* () {
         const running = runningItems(active).length;
         const memoryHeld = () =>
           holdForMemory || (memoryShort && running + started.length > displaced.length);
+        /**
+         * Whether a blocker must take the place of a running item: memory is short, something
+         * runs, and nothing was paused for it yet.
+         */
+        const needsMemoryPlace = (itemId: VibeItemId) =>
+          memoryShort && !memoryPlaces.has(itemId) && running + started.length > displaced.length;
         const resourceWaitChangedProjects = new Set<ProjectId>();
         const deviceResources = yield* loadEffectiveDeviceResources(store);
         let claimedNewWorktrees = 0;
@@ -11042,59 +11132,71 @@ export const make = Effect.gen(function* () {
           liveProjects.get(board.projectId) ? Math.max(1, board.maxConcurrentAgents) : 1;
         const occupiedOn = (projectId: ProjectId) => reservedByProject.get(projectId) ?? 0;
         /**
-         * Tickets with priority allocation that need a slot within seconds: their last turn is
-         * winding down, or the job that holds their device is stopping. A free slot is kept for
-         * each, so nothing starts there only to be paused again.
+         * Slots of a board that chats which were told to stop still use. Only the board's
+         * blocker may start beside them, so nothing else has to count them.
+         */
+        const activeIds = new Set<string>(active.map(({ itemId }) => itemId));
+        const stoppingByProject = new Map<string, Set<string>>();
+        for (const { projectId, threadId } of yield* store.listPendingInterrupts()) {
+          // One ticket can have several chats to stop, and the release and deploy chats of a
+          // board use none of its slots.
+          const itemId = vibeItemIdForThread(threadId);
+          if (itemId === null || activeIds.has(itemId)) continue;
+          const stopping = stoppingByProject.get(projectId);
+          if (stopping) stopping.add(itemId);
+          else stoppingByProject.set(projectId, new Set([itemId]));
+        }
+        const stoppingOn = (projectId: ProjectId) => stoppingByProject.get(projectId)?.size ?? 0;
+        /**
+         * Tickets that go first and need a slot within seconds: their last turn is winding
+         * down, or the job that holds their device is stopping. A free slot is kept for each,
+         * so nothing starts there only to be paused again.
          */
         const awaited = new Map<VibeItemId, VibeItemRecord>();
         const keptFrom = (item: VibeItemRecord | null, projectId?: ProjectId) =>
-          item !== null && vibeItemHoldsBoard(item)
-            ? 0
-            : [...awaited.values()].filter(
-                (other) =>
-                  other.itemId !== item?.itemId &&
-                  (projectId === undefined || other.projectId === projectId) &&
-                  !(
-                    item !== null &&
-                    vibeAllocationOutranks(vibeAllocationRank(item), vibeAllocationRank(other))
-                  ),
-              ).length;
+          [...awaited.values()].filter(
+            (other) =>
+              other.itemId !== item?.itemId &&
+              (projectId === undefined || other.projectId === projectId) &&
+              !(
+                item !== null &&
+                vibeAllocationOutranks(vibeAllocationRank(item), vibeAllocationRank(other))
+              ),
+          ).length;
         const boardHasRoom = (board: VibeStoredBoard, item: VibeItemRecord | null) =>
-          occupiedOn(board.projectId) + keptFrom(item, board.projectId) < capacityOf(board);
+          occupiedOn(board.projectId) +
+            stoppingOn(board.projectId) +
+            keptFrom(item, board.projectId) <
+          capacityOf(board);
         const hostHasRoom = (item: VibeItemRecord | null) =>
           slotsTaken() + keptFrom(item) < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL;
 
         const boardById = new Map(candidates.map((board) => [board.projectId, board]));
+        /** What each board's blocker waits for, for the board's banner. */
+        const blockerWaits = new Map<ProjectId, VibeBlockerWait>();
+        const canClaim = makeWaiterClaimable(store, candidates, boards);
         /**
-         * Whether the scheduler may pause work on a board: running worktree boards without a
-         * hold (or strictly for that board's own runnable blocker), pending interrupts, or a
-         * usage-limit pause. Paused items on Manual dequeue boards record preemption-resume
-         * state so they resume automatically once capacity is free. Tickets in a plain folder
-         * share its files, so pausing one halfway would hand its unfinished edits to the next.
+         * Whether `run` may have work paused on a board. Tickets in a plain folder share its
+         * files, so pausing one halfway would hand its unfinished edits to the next. A blocker
+         * may pause work on every other running board; a ticket with priority allocation leaves
+         * alone a board with a hold, a usage-limit pause or chats that are still stopping.
+         * Paused items on Manual dequeue boards record preemption-resume state, so they resume
+         * by themselves once capacity is free.
          */
-        const mayPauseOn = (projectId: ProjectId, forBlockerId?: VibeItemId) =>
+        const mayPauseOn = (projectId: ProjectId, run: VibeItemRecord) =>
           Effect.gen(function* () {
-            const board = boardById.get(projectId);
-            if (
-              board === undefined ||
-              liveProjects.get(projectId) !== true ||
-              usageLimitedBoards.has(projectId)
-            )
-              return false;
+            if (!boardById.has(projectId) || liveProjects.get(projectId) !== true) return false;
+            if (vibeAllocationRank(run).blocker !== null) return true;
+            if (usageLimitedBoards.has(projectId)) return false;
             const gate = yield* boards.activationGate(projectId);
-            return (
-              !gate.pendingInterrupts &&
-              (gate.blockerId === null ||
-                (forBlockerId !== undefined && gate.blockerId === forBlockerId))
-            );
+            return !gate.pendingInterrupts && gate.blockerId === null;
           });
         /** The active items on `projectIds` that `run` may pause, best choice first. */
         const pausableFor = (run: VibeItemRecord, projectIds: Iterable<ProjectId>) =>
           Effect.gen(function* () {
-            const forBlockerId = vibeItemHoldsBoard(run) ? run.itemId : undefined;
             const items: Array<VibeItemRecord> = [];
             for (const projectId of projectIds) {
-              if (!(yield* mayPauseOn(projectId, forBlockerId))) continue;
+              if (!(yield* mayPauseOn(projectId, run))) continue;
               items.push(
                 ...(yield* store.listProjectItemsByStatus(projectId, ["working", "reviewing"])),
               );
@@ -11114,16 +11216,6 @@ export const make = Effect.gen(function* () {
             return (yield* pausableFor(run, projectIds))[0] ?? null;
           });
 
-        const priorityKind = (item: VibeItemRecord) =>
-          isVibeSchedulePriority(item.schedule) ? "priority-scheduled" : "priority-allocated";
-        const priorityLabel = (item: VibeItemRecord) =>
-          isVibeSchedulePriority(item.schedule) ? "Priority schedule" : "Priority allocation";
-        const preemptorLabel = (item: VibeItemRecord) =>
-          vibeItemHoldsBoard(item)
-            ? item.deployRecovery != null
-              ? "deploy-recovery blocker"
-              : "merge-priority blocker"
-            : `${priorityKind(item)} ticket`;
         type Swap = Effect.Success<ReturnType<typeof boards.returnSwappedItem>>;
         /** Counts a paused item out of its slot. It stays queued for the rest of this pass. */
         const finishPause = (swap: Swap, noteText: string) =>
@@ -11156,6 +11248,8 @@ export const make = Effect.gen(function* () {
                   : `${noteText} Every slot was busy, so "${swap.returned.title}" was paused and went back to the queue.`,
             });
             awaited.delete(item.itemId);
+            memoryPlaces.delete(item.itemId);
+            if (vibeAllocationRank(item).blocker !== null) blockerWaits.delete(item.projectId);
             reservedByProject.set(item.projectId, occupiedOn(item.projectId) + 1);
             if (swap === null) return;
             yield* finishPause(
@@ -11421,7 +11515,7 @@ export const make = Effect.gen(function* () {
                   ? yield* acquireItemRequiredResourcesTx({
                       store,
                       item: next,
-                      readLeaseTurn: boards.readLeaseTurn,
+                      ...leaseReaders(boards),
                       threadId: next.workerThreadId ?? pendingResourceWaitThreadId(next.itemId),
                       now,
                       addSystemNote: leaseNote(now),
@@ -11453,26 +11547,55 @@ export const make = Effect.gen(function* () {
             if (fresh) claimedNewWorktrees += 1;
           });
 
+        const reportWait = (item: VibeItemRecord, cause: VibeBlockerWaitCause) =>
+          Effect.sync(() => {
+            blockerWaits.set(item.projectId, { itemId: item.itemId, cause });
+          });
+        const obstacle = (item: VibeItemRecord): VibeBlockerObstacle => ({
+          kind:
+            item.status === "merging"
+              ? "merge"
+              : vibeAllocationRank(item).blocker !== null
+                ? "blocker"
+                : item.status === "needs-you"
+                  ? "needs-you"
+                  : "busy",
+          title: item.title,
+        });
+
+        /** What uses the slot `run` needs and cannot be paused. Empty when it cannot be told. */
+        const slotObstacle = (run: VibeItemRecord, board: VibeStoredBoard) => {
+          const inTheWay = active.filter(
+            (item) =>
+              item.itemId !== run.itemId &&
+              (boardHasRoom(board, run) || item.projectId === run.projectId),
+          );
+          const item = inTheWay.find(({ status }) => status === "merging") ?? inTheWay[0];
+          if (item) return { inTheWay: obstacle(item) };
+          return stoppingOn(run.projectId) > 0 ? { inTheWay: { kind: "stopping" as const } } : {};
+        };
+
         /**
-         * Frees devices for waiting tickets with priority allocation: takes back grants nobody
-         * uses yet, then pauses the fewest lower-ranked holders. When even that would not be
-         * enough it pauses nothing, and the ticket keeps its place at the head of the line.
+         * Frees devices for waiting tickets that go first: takes back grants nobody uses yet,
+         * then pauses the fewest lower-ranked holders. When even that would not be enough it
+         * pauses nothing, and the ticket keeps its place at the head of the line.
          */
-        const freeDevices = Effect.gen(function* () {
+        const freeDevices = Effect.fnUntraced(function* (options?: {
+          readonly blockersOnly: boolean;
+        }) {
           const line = yield* readPriorityDeviceLine(store);
           if (line === null) return;
           const left = new Map(line.left);
           const paused = new Set<VibeItemId>();
           for (const { item: run, needs } of line.waiters) {
-            const board = boardById.get(run.projectId);
-            if (board === undefined || usageLimitedBoards.has(run.projectId)) continue;
-            const gate = yield* boards.activationGate(run.projectId);
-            if (
-              gate.pendingInterrupts ||
-              (gate.blockerId !== null && gate.blockerId !== run.itemId)
-            )
-              continue;
             const rank = vibeAllocationRank(run);
+            if (rank.blocker === null) {
+              // Blockers stand at the front, so nobody after this one is a blocker either.
+              if (options?.blockersOnly || memoryHeld()) break;
+              for (const key of line.deployReserved) left.delete(key);
+            }
+            const board = boardById.get(run.projectId);
+            if (board === undefined || !(yield* canClaim(run))) continue;
             for (const stopping of line.stopping) {
               const waitsForIt = needs.some(({ resourceKey }) => stopping.amounts.has(resourceKey));
               const item = waitsForIt
@@ -11491,19 +11614,67 @@ export const make = Effect.gen(function* () {
                 takeBack.push(use);
             }
             const holders = new Map(line.holders.map((use) => [use.itemId, use]));
-            const pausable = (yield* pausableFor(run, boardById.keys())).filter(
-              (item) => !paused.has(item.itemId),
-            );
+            const boardFull = !boardHasRoom(board, run);
+            const pausable = (yield* pausableFor(run, boardById.keys()))
+              .filter((item) => !paused.has(item.itemId))
+              // On a full board, one that also frees the slot saves pausing another for it.
+              .toSorted((a, b) =>
+                boardFull &&
+                !compareVibeAllocationRank(vibeAllocationRank(a), vibeAllocationRank(b))
+                  ? Number(b.projectId === run.projectId) - Number(a.projectId === run.projectId)
+                  : 0,
+              );
             const plan = planDeviceHandover(needs, left, [
               ...takeBack,
               ...pausable.flatMap((item) => holders.get(item.itemId) ?? []),
             ]);
             // Freeing a device is no use to a ticket that could not get a slot to use it.
-            const canGetSlot = boardHasRoom(board, run)
-              ? hostHasRoom(run) || pausable.length > 0
-              : pausable.some(({ projectId }) => projectId === run.projectId);
+            const canGetSlot = boardFull
+              ? pausable.some(({ projectId }) => projectId === run.projectId)
+              : hostHasRoom(run) || pausable.length > 0;
             const handover = plan === null || (plan.length > 0 && !canGetSlot) ? null : plan;
             const freed = handover ?? [];
+            if (rank.blocker !== null) {
+              const leaving = line.stopping.filter((use) =>
+                needs.some(({ resourceKey }) => use.amounts.has(resourceKey)),
+              );
+              const short = needs.filter(
+                ({ resourceKey, amount }) =>
+                  amount >
+                  (left.get(resourceKey) ?? 0) -
+                    leaving.reduce((sum, use) => sum + (use.amounts.get(resourceKey) ?? 0), 0),
+              );
+              if (plan !== null && handover === null) {
+                yield* reportWait(run, { kind: "slot", ...slotObstacle(run, board) });
+              } else {
+                const user =
+                  plan === null
+                    ? yield* readDeviceObstacle(
+                        store,
+                        new Set(short.map(({ resourceKey }) => resourceKey)),
+                        new Set(pausable.map(({ itemId }) => itemId)),
+                      )
+                    : null;
+                yield* reportWait(run, {
+                  kind: "resource",
+                  resources: (short.length > 0 ? short : needs).map(
+                    ({ resourceName }) => resourceName,
+                  ),
+                  pausing: NonNegativeInt.make(
+                    plan === null
+                      ? 0
+                      : leaving.length + freed.filter((itemId) => holders.has(itemId)).length,
+                  ),
+                  ...(user
+                    ? {
+                        inTheWay: user.item
+                          ? obstacle(user.item)
+                          : { kind: "deploy" as const, title: user.title },
+                      }
+                    : {}),
+                });
+              }
+            }
             for (const use of [...takeBack, ...line.holders]) {
               if (!freed.includes(use.itemId)) continue;
               for (const [key, amount] of use.amounts)
@@ -11531,7 +11702,7 @@ export const make = Effect.gen(function* () {
                       yield* boards.returnSwappedItem({
                         item: holder,
                         now,
-                        reviewReason: `Interrupted so a ${priorityKind(run)} ticket could use ${names}.`,
+                        reviewReason: `Interrupted so a ${preemptorLabel(run)} could use ${names}.`,
                         priorityPreemption: true,
                       }),
                     );
@@ -11552,7 +11723,7 @@ export const make = Effect.gen(function* () {
                   if (item)
                     deviceNotes.push({
                       item,
-                      noteText: `Still waiting for its device resource(s): ${priorityKind(run)} ticket "${run.title}" goes first for ${names}.`,
+                      noteText: `Still waiting for its device resource(s): ${preemptorLabel(run)} "${run.title}" goes first for ${names}.`,
                     });
                 }
                 // Hands the ticket whatever is free already. The rest follows when the paused
@@ -11561,7 +11732,7 @@ export const make = Effect.gen(function* () {
                   store,
                   now,
                   addSystemNote: leaseNote(now),
-                  readLeaseTurn: boards.readLeaseTurn,
+                  ...leaseReaders(boards),
                 });
                 return swaps;
               }),
@@ -11571,10 +11742,12 @@ export const make = Effect.gen(function* () {
             for (const swap of swaps) {
               yield* finishPause(
                 swap,
-                `Paused and returned to the front of the queue: ${priorityKind(run)} ticket "${run.title}" needed ${names}. It resumes when a slot and its device resource(s) are free.`,
+                `Paused and returned to the front of the queue: ${preemptorLabel(run)} "${run.title}" needed ${names}. It resumes when a slot and its device resource(s) are free.`,
               );
             }
             if (swaps.length > 0) {
+              // Their place is this blocker's, so memory does not have it pause another one.
+              if (rank.blocker !== null && memoryShort) memoryPlaces.add(run.itemId);
               const titles = swaps.map(({ returned }) => `"${returned.title}"`).join(", ");
               deviceNotes.push({
                 item: run,
@@ -11584,10 +11757,10 @@ export const make = Effect.gen(function* () {
           }
         });
 
-        // First, tickets with priority allocation, across all boards by ticket priority. When
-        // no slot is free, one may take the slot of an item it outranks. A hold, a paused board
-        // and a computer short of memory still come before them; untouched queued tickets on a
-        // Manual board still wait for an explicit Start.
+        // Tickets with priority allocation come after the blockers, across all boards by ticket
+        // priority. When no slot is free, one may take the slot of an item it outranks. A hold, a
+        // paused board and a computer short of memory still come before them; untouched queued
+        // tickets on a Manual board still wait for an explicit Start.
         const tried = new Set<VibeItemId>();
         /** The best allocated ticket on a board that is ready to go, or `null`. */
         const allocatedLead = (board: VibeStoredBoard) =>
@@ -11617,7 +11790,7 @@ export const make = Effect.gen(function* () {
                     (item) =>
                       !tried.has(itemId) &&
                       Option.isSome(item) &&
-                      hasVibePriorityAllocation(item.value),
+                      vibeGoesFirst(vibeAllocationRank(item.value)),
                   ),
                 );
             for (const { itemId } of yield* store.listGrantedResourceWaiters(projectId)) {
@@ -11645,10 +11818,10 @@ export const make = Effect.gen(function* () {
               if (next) skip.add(next.itemId);
             } while (
               next !== null &&
-              hasVibePriorityAllocation(next) &&
+              vibeGoesFirst(vibeAllocationRank(next)) &&
               (next.status !== "queued" || isVibeContained(next) || mustWaitForSpace(next))
             );
-            if (next !== null && hasVibePriorityAllocation(next)) {
+            if (next !== null && vibeGoesFirst(vibeAllocationRank(next))) {
               const queued = next;
               offer({
                 item: queued,
@@ -11664,90 +11837,92 @@ export const make = Effect.gen(function* () {
             }
             return best as Lead | null;
           });
-        // First, runnable board-holding blockers (failed-deploy recoveries and merge-priority
-        // items) take a free slot or preempt the lowest-ranked safely pausable active item before
-        // priority-allocated or ordinary work can claim global slots.
-        const isRunnableQueuedBlocker = (
-          blocker: VibeItemRecord,
-          gate: {
-            readonly blockerId: VibeItemId | null;
-            readonly blockerQueued: boolean;
-            readonly blockerIsCapacityHold: boolean;
-          },
-          nowText: string,
-        ) =>
-          gate.blockerId === blocker.itemId &&
-          gate.blockerQueued &&
-          !gate.blockerIsCapacityHold &&
-          blocker.status === "queued" &&
-          vibeItemHoldsBoard(blocker) &&
-          !isNonRunnableDeployHold(blocker) &&
-          !vibeItemHoldStopped(blocker) &&
-          !isVibeContained(blocker) &&
-          (blocker.startedAt !== null ||
-            blocker.workerThreadId !== null ||
-            (!isVibeItemSchedulePaused(blocker) &&
-              (blocker.nextRunAt == null || blocker.nextRunAt <= nowText)));
-        for (const board of candidates) {
-          const { projectId } = board;
-          if (usageLimitedBoards.has(projectId)) continue;
-          const gate = yield* boards.activationGate(projectId);
-          if (gate.pendingInterrupts || gate.blockerId === null) continue;
-          const blockerAwaitsResource = gate.blockerStatus === "waiting-resource";
-          if (blockerAwaitsResource) {
-            const grantedWaiters = yield* store.listGrantedResourceWaiters(projectId);
-            if (!grantedWaiters.some(({ itemId }) => itemId === gate.blockerId)) continue;
-            const lead = yield* grantedLead(gate.blockerId);
-            if (
-              lead === null ||
-              lead.start === null ||
-              !vibeItemHoldsBoard(lead.item) ||
-              lead.item.deployRecovery?.capacityHold === true ||
-              lead.item.deployRecovery?.targetBranch === null
-            )
-              continue;
-            const hasRoom =
-              occupiedOn(projectId) < capacityOf(board) &&
-              slotsTaken() < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL;
-            if (hasRoom) {
-              yield* lead.start(null);
-            } else if (!memoryHeld() && liveProjects.get(projectId) === true) {
-              const swapOut = yield* swapFor(lead.item, board);
-              if (swapOut !== null) yield* lead.start(swapOut);
+        /**
+         * Starts a blocker, in the place of the best item to pause when it needs one. Without
+         * such an item it waits, except for a device it was granted: like for any other waiter,
+         * low memory alone does not keep it from using that.
+         */
+        const startBlocker = (board: VibeStoredBoard, lead: Lead) =>
+          Effect.gen(function* () {
+            const { item, start } = lead;
+            if (start === null) {
+              awaited.set(item.itemId, item);
+              return yield* reportWait(item, { kind: "own-chat" });
             }
+            const hasRoom = boardHasRoom(board, item) && hostHasRoom(item);
+            const needsPlace = needsMemoryPlace(item.itemId);
+            const swapOut = hasRoom && !needsPlace ? null : yield* swapFor(item, board);
+            if (swapOut === null && (!hasRoom || (needsPlace && item.status === "queued"))) {
+              return yield* reportWait(item, {
+                kind: hasRoom ? "memory" : "slot",
+                ...slotObstacle(item, board),
+              });
+            }
+            yield* start(swapOut);
+          });
+        const isStartable = (blocker: VibeItemRecord) =>
+          Effect.gen(function* () {
+            return (
+              !isVibeContained(blocker) &&
+              (blocker.startedAt !== null ||
+                blocker.workerThreadId !== null ||
+                (!isVibeItemSchedulePaused(blocker) &&
+                  (blocker.nextRunAt == null || blocker.nextRunAt <= (yield* nowIso)))) &&
+              !(yield* Ref.get(inFlightItems)).has(blocker.itemId) &&
+              Option.isNone(yield* store.getMergeWait(blocker.itemId)) &&
+              !mustWaitForSpace(blocker)
+            );
+          });
+        // First, every board's blocker, the longest-standing hold first. They rank level, so none
+        // pauses another. Only the owner, its own chats and its own account keep one from going.
+        const blockers: Array<{ readonly board: VibeStoredBoard; readonly item: VibeItemRecord }> =
+          [];
+        for (const board of candidates) {
+          const { blockerId } = yield* boards.activationGate(board.projectId);
+          const item =
+            blockerId === null ? null : Option.getOrNull(yield* store.getItem(blockerId));
+          if (item && vibeAllocationRank(item).blocker !== null) blockers.push({ board, item });
+        }
+        const heldSince = (item: VibeItemRecord) => vibeHoldStaleToken(item) ?? item.createdAt;
+        blockers.sort((a, b) => heldSince(a.item).localeCompare(heldSince(b.item)));
+        for (const itemId of memoryPlaces) {
+          const blocker = blockers.find(({ item }) => item.itemId === itemId)?.item;
+          if (!memoryShort || blocker === undefined || blocker.status === "reviewing")
+            memoryPlaces.delete(itemId);
+        }
+        if (blockers.some(({ item }) => item.status === "waiting-resource")) {
+          yield* freeDevices({ blockersOnly: true });
+        }
+        for (const { board, item: blocker } of blockers) {
+          if (blocker.status !== "queued" && blocker.status !== "waiting-resource") continue;
+          if (!(yield* canClaim(blocker))) {
+            const paused = yield* boards.usagePauseKeepingBlocker(blocker);
+            yield* reportWait(
+              blocker,
+              paused === null ? { kind: "own-chat" } : { kind: "usage-limit", title: paused.title },
+            );
             continue;
           }
-          if (memoryHeld() || !gate.blockerQueued || gate.blockerIsCapacityHold) continue;
-          const blocker = Option.getOrNull(yield* store.getItem(gate.blockerId));
-          if (blocker === null) continue;
-          if (!isRunnableQueuedBlocker(blocker, gate, yield* nowIso)) continue;
-          const spaceRetry = spaceRetries.get(blocker.itemId);
-          const canPreemptOnBoard =
-            board.autoDequeue !== false ||
-            (spaceRetry?.manual === true &&
-              spaceRetry.projectId === projectId &&
-              !waitingForSpace.has(blocker.itemId)) ||
-            blocker.preemptedAt != null;
-          if ((yield* Ref.get(inFlightItems)).has(blocker.itemId)) continue;
-          if (Option.isSome(yield* store.getMergeWait(blocker.itemId))) continue;
-          if (mustWaitForSpace(blocker)) continue;
-          const hasRoom =
-            occupiedOn(projectId) < capacityOf(board) &&
-            slotsTaken() < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL;
-          if (hasRoom) {
-            yield* startQueued(blocker, null, null);
-          } else if (canPreemptOnBoard && liveProjects.get(projectId) === true) {
-            const swapOut = yield* swapFor(blocker, board);
-            if (swapOut !== null) {
-              yield* startQueued(blocker, swapOut, null);
-            }
+          let current = blocker;
+          if (current.status === "queued") {
+            if (!(yield* isStartable(current))) continue;
+            yield* startBlocker(board, {
+              item: current,
+              start: (swapOut) => startQueued(blocker, swapOut, null),
+            });
+            current = Option.getOrElse(yield* store.getItem(blocker.itemId), () => blocker);
+            // It waits for a device now, which is freed for it like for any other waiter.
+            if (current.status === "waiting-resource") yield* freeDevices({ blockersOnly: true });
           }
+          if (current.status !== "waiting-resource") continue;
+          const lead = yield* grantedLead(blocker.itemId);
+          if (lead !== null) yield* startBlocker(board, lead);
         }
 
         const allocatedBoards = candidates.filter(
           (board) => waitingProjects === null || waitingProjects.get(board.projectId) === true,
         );
-        if (allocatedBoards.length > 0 && !memoryHeld()) yield* freeDevices;
+        if (allocatedBoards.length > 0 && !memoryHeld()) yield* freeDevices();
         while (allocatedBoards.length > 0 && !memoryHeld()) {
           let best: { readonly board: VibeStoredBoard; readonly lead: Lead } | null = null;
           for (const board of allocatedBoards) {
@@ -11773,7 +11948,7 @@ export const make = Effect.gen(function* () {
           if (!started.some(({ item }) => item.itemId === lead.item.itemId)) {
             // It waits for a device now, which can go to it like to any other waiter. One that
             // was free enough after all comes back as granted.
-            yield* freeDevices;
+            yield* freeDevices();
             tried.delete(lead.item.itemId);
           }
         }
@@ -11792,20 +11967,10 @@ export const make = Effect.gen(function* () {
               continue;
             const manualBoard = board.autoDequeue === false;
             const gate = yield* boards.activationGate(projectId);
-            // A blocker waiting on a host resource still holds the board, but its
-            // own granted lease must be able to resume it.
-            const blockerAwaitsResource = gate.blockerStatus === "waiting-resource";
-            if (
-              gate.pendingInterrupts ||
-              (gate.blockerId !== null &&
-                (!gate.blockerQueued || gate.blockerIsCapacityHold) &&
-                !blockerAwaitsResource)
-            ) {
-              continue;
-            }
-            // Nothing is kept from an item that holds its board.
+            // The board's blocker had its turn above, and nothing else starts beside it.
+            if (gate.pendingInterrupts || gate.blockerId !== null) continue;
             const hasRoom = (item: VibeItemRecord | null) =>
-              gate.blockerId !== null || (boardHasRoom(board, item) && hostHasRoom(item));
+              boardHasRoom(board, item) && hostHasRoom(item);
             const claimLead = (leads: Iterable<Effect.Effect<Lead | null, ClaimError>>) =>
               Effect.gen(function* () {
                 let windingDown = 0;
@@ -11824,21 +11989,17 @@ export const make = Effect.gen(function* () {
               });
             // Items whose host resource lease was granted take the next free slot ahead of queued items.
             const granted = yield* claimLead(
-              (yield* store.listGrantedResourceWaiters(projectId))
-                .filter(({ itemId }) =>
-                  gate.blockerId === null
-                    ? true
-                    : blockerAwaitsResource && itemId === gate.blockerId,
-                )
-                .map(({ itemId }) => grantedLead(itemId)),
+              (yield* store.listGrantedResourceWaiters(projectId)).map(({ itemId }) =>
+                grantedLead(itemId),
+              ),
             );
-            if (granted.claimed) progressed = true;
-            if (granted.claimed || blockerAwaitsResource) continue;
+            if (granted.claimed) {
+              progressed = true;
+              continue;
+            }
             // Items whose merge dependency landed (or was cleared/removed) take the next free slot ahead of queued items.
             const merged = yield* claimLead(
-              gate.blockerId === null
-                ? (yield* store.listReadyMergeWaiters(projectId)).map(mergeLead)
-                : [],
+              (yield* store.listReadyMergeWaiters(projectId)).map(mergeLead),
             );
             if (merged.claimed) {
               progressed = true;
@@ -11852,13 +12013,10 @@ export const make = Effect.gen(function* () {
             )
               continue;
             if (memoryHeld()) continue;
-            // On a manual board only runnable merge-priority holds and items the owner already
-            // started (space-wait retries or holders paused for priority preemption) may start
-            // or resume by themselves.
+            // On a manual board only items the owner already started (space-wait retries or
+            // holders paused for priority preemption) may resume by themselves.
             let nextId: VibeItemId | null;
-            if (gate.blockerId !== null) {
-              nextId = gate.blockerQueued && !gate.blockerIsCapacityHold ? gate.blockerId : null;
-            } else if (manualBoard) {
+            if (manualBoard) {
               const spaceRetryId =
                 [...spaceRetries].find(
                   ([itemId, retry]) =>
@@ -11880,7 +12038,7 @@ export const make = Effect.gen(function* () {
               next === null ||
               next.status !== "queued" ||
               isVibeContained(next) ||
-              isNonRunnableDeployHold(next) ||
+              vibeRecoveryCannotRun(next) ||
               vibeItemHoldStopped(next)
             )
               continue;
@@ -11889,12 +12047,8 @@ export const make = Effect.gen(function* () {
             if ((yield* Ref.get(inFlightItems)).has(nextId)) continue;
             if (!hasRoom(next)) continue;
             if (mustWaitForSpace(next)) {
-              // A hold keeps holding the board. Otherwise look for work that needs no room.
-              if (
-                nextId !== gate.blockerId &&
-                !next.mergePriority &&
-                !waitingForSpace.has(nextId)
-              ) {
+              // Look for work that needs no room.
+              if (!waitingForSpace.has(nextId)) {
                 waitingForSpace.add(nextId);
                 progressed = true;
               }
@@ -11904,9 +12058,17 @@ export const make = Effect.gen(function* () {
             progressed = true;
           }
         }
-        return { started, displaced, deviceNotes, resourceWaitChangedProjects, reviewerResumes };
+        return {
+          started,
+          displaced,
+          deviceNotes,
+          resourceWaitChangedProjects,
+          reviewerResumes,
+          blockerWaits,
+        };
       }),
     );
+    yield* boards.syncBlockerWaits(claimed.blockerWaits);
     const notifiedProjects = new Set<ProjectId>();
     for (const { item, noteText } of claimed.started) {
       notifiedProjects.add(item.projectId);
@@ -12489,16 +12651,17 @@ export const make = Effect.gen(function* () {
         }
       }
       const gate = yield* boards.activationGate(board.projectId);
-      if (gate.pendingInterrupts) continue;
+      const settled = items.filter((item) => !vibeWaitsForStoppingChats(gate, item.itemId));
+      if (settled.length === 0) continue;
       if (board.status === "running" && board.autoDequeue !== false) {
-        for (const item of items) {
+        for (const item of settled) {
           if (!reconciledActiveIds.has(item.itemId) && vibeCanResume(gate, item)) {
             yield* retryBuilderStartup(item).pipe(Effect.ignoreCause({ log: true }));
             yield* retryInterruptedBuilder(item).pipe(Effect.ignoreCause({ log: true }));
           }
         }
       }
-      const waiting = items.filter(
+      const waiting = settled.filter(
         (item) =>
           !reconciledActiveIds.has(item.itemId) &&
           canReconcileNeedsYou(item) &&
@@ -13876,7 +14039,7 @@ export const make = Effect.gen(function* () {
         if (yield* deployStopPending(release.projectId)) return;
         const needsResources = Boolean(execution.deployRequiredResources?.length);
         if (needsResources) {
-          const admission = yield* checkDeployAdmission(store, release.releaseId).pipe(
+          const admission = yield* checkDeployAdmission(store, release.releaseId, boards).pipe(
             Effect.mapError(storeFailure("checking deploy resources")),
           );
           if (admission === "waiting") return;
@@ -14041,7 +14204,7 @@ export const make = Effect.gen(function* () {
             // same board lock used by ticket claims and live revisions.
             if (
               needsResources &&
-              (yield* checkDeployAdmission(store, latest.releaseId).pipe(
+              (yield* checkDeployAdmission(store, latest.releaseId, boards).pipe(
                 Effect.mapError(storeFailure("rechecking deploy resources")),
               )) !== "ready"
             )

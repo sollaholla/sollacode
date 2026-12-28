@@ -1798,6 +1798,7 @@ it.effect(
               blockerIsCapacityHold: false,
               blockerActive: true,
               pendingInterrupts: false,
+              blockerInterrupts: false,
             }),
           startItem: () => Effect.fail(new VibeInvalidRequestError({ detail: blockerMessage })),
           acceptItem: () =>
