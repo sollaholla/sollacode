@@ -58,6 +58,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { HttpServer } from "effect/unstable/http";
 
 import {
+  ProviderAdapterProcessError,
   ProviderAdapterRequestError,
   ProviderAdapterSessionNotFoundError,
   ProviderSessionDirectoryPersistenceError,
@@ -65,6 +66,12 @@ import {
   ProviderValidationError,
   type ProviderAdapterError,
 } from "../Errors.ts";
+import {
+  CLAUDE_CODE_NOT_INSTALLED_MESSAGE,
+  CODEX_CLI_NOT_INSTALLED_MESSAGE,
+  MISSING_FOLDER_MESSAGES,
+  formatProviderFailureDetail,
+} from "../providerFailureMessage.ts";
 import type {
   ProviderAdapterSendTurnOptions,
   ProviderAdapterShape,
@@ -3871,6 +3878,109 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
         );
       }),
   );
+});
+
+const missingFolder = makeProviderServiceLayer();
+missingFolder.layer("ProviderServiceLive missing working folder", (it) => {
+  // A command started in a missing folder fails with the same ENOENT as a missing command.
+  for (const [name, fake, instanceId, detail, notInstalled] of [
+    [
+      "Claude",
+      missingFolder.claude,
+      claudeAgentInstanceId,
+      CLAUDE_CODE_NOT_INSTALLED_MESSAGE,
+      CLAUDE_CODE_NOT_INSTALLED_MESSAGE,
+    ],
+    [
+      "Codex",
+      missingFolder.codex,
+      codexInstanceId,
+      "Failed to start the Codex app server.",
+      CODEX_CLI_NOT_INSTALLED_MESSAGE,
+    ],
+  ] as const) {
+    const cannotSpawn = (input: { readonly threadId: ThreadId }) =>
+      Effect.fail(
+        new ProviderAdapterProcessError({
+          provider: name,
+          threadId: input.threadId,
+          detail,
+          cause: Object.assign(new Error(`spawn ${name.toLowerCase()} ENOENT`), { code: "ENOENT" }),
+        }),
+      );
+    const failureText = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.exit,
+        Effect.map((exit) =>
+          Exit.isFailure(exit) ? formatProviderFailureDetail(exit.cause) : "started",
+        ),
+      );
+    const makeFolder = Effect.acquireRelease(
+      Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "missing-folder-"))),
+      (folder) => Effect.sync(() => NodeFS.rmSync(folder, { recursive: true, force: true })),
+    );
+
+    it.effect(`tells a missing working folder from a missing ${name} CLI`, () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const folder = yield* makeFolder;
+        const startIn = (threadId: ThreadId, cwd: string) => {
+          fake.startSession.mockImplementationOnce(cannotSpawn);
+          return failureText(
+            provider.startSession(threadId, {
+              threadId,
+              providerInstanceId: instanceId,
+              runtimeMode: "full-access",
+              cwd,
+            }),
+          );
+        };
+        const itemId = `missing-folder-${name}`;
+        const review = asThreadId(`vibe-review:${itemId}:1`);
+        const reviewFolder = NodePath.join(folder, "vibe-review-1a2b3c4d");
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+          VALUES(${itemId},'running',1,'A+',5,'2026-12-28','2026-12-28')`;
+        yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worktree_path,active_review_id,review_round_limit,created_at,updated_at)
+          VALUES(${itemId},${itemId},'Example','','reviewing',0,${folder},${itemId},5,'2026-12-28','2026-12-28')`;
+        yield* sql`INSERT INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+          VALUES(${itemId},${itemId},1,${review},'running','A+','[]','vibe:review','2026-12-28')`;
+        const chat = asThreadId(`missing-folder-${name}`);
+        assert.equal(yield* startIn(review, reviewFolder), MISSING_FOLDER_MESSAGES.review);
+        assert.equal(
+          yield* startIn(chat, NodePath.join(folder, "gone")),
+          MISSING_FOLDER_MESSAGES.chat,
+        );
+        assert.equal(yield* startIn(chat, folder), notInstalled);
+        NodeFS.mkdirSync(reviewFolder);
+        assert.equal(yield* startIn(review, reviewFolder), notInstalled);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect(`says the folder is missing when a ${name} chat reconnects without it`, () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const folder = yield* makeFolder;
+        const threadId = asThreadId(`reconnect-missing-folder-${name}`);
+        yield* provider.startSession(threadId, {
+          threadId,
+          providerInstanceId: instanceId,
+          runtimeMode: "full-access",
+          cwd: folder,
+        });
+        yield* fake.stopAll();
+        const reconnect = () => {
+          // The saved session is tried first, then a fresh one.
+          fake.startSession.mockImplementationOnce(cannotSpawn);
+          fake.startSession.mockImplementationOnce(cannotSpawn);
+          return failureText(provider.sendTurn({ threadId, input: "continue", attachments: [] }));
+        };
+        assert.equal(yield* reconnect(), notInstalled);
+        NodeFS.rmSync(folder, { recursive: true, force: true });
+        assert.equal(yield* reconnect(), MISSING_FOLDER_MESSAGES.chat);
+      }).pipe(Effect.scoped),
+    );
+  }
 });
 
 routing.layer("ProviderServiceLive routing", (it) => {

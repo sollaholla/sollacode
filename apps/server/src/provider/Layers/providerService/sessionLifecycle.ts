@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - One stat on the failure path; the service has no FileSystem.
 /**
  * Session recovery, routing, startup, stop, listing, and shutdown lifecycle
  * operations for `ProviderService`.
@@ -5,6 +6,7 @@
  * @module providerService/sessionLifecycle
  */
 import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
 
 import {
   ProviderSessionStartInput,
@@ -28,7 +30,8 @@ import {
   providerSessionsTotal,
   withMetrics,
 } from "../../../observability/Metrics.ts";
-import { ProviderAdapterRequestError } from "../../Errors.ts";
+import { ProviderAdapterProcessError, ProviderAdapterRequestError } from "../../Errors.ts";
+import { missingFolderMessage } from "../../providerFailureMessage.ts";
 import type * as ProviderSessionDirectory from "../../Services/ProviderSessionDirectory.ts";
 import {
   addSollaIntroducedProvider,
@@ -53,6 +56,44 @@ import {
   type ProviderServiceMethod,
 } from "./bindingHelpers.ts";
 import type { ProviderServiceRuntime } from "./serviceRuntime.ts";
+
+/** Only a definite "not there" counts: a folder that cannot be read may still exist. */
+const isFolderMissing = (folder: string) =>
+  Effect.promise(() =>
+    NodeFSP.stat(folder).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === "ENOENT",
+    ),
+  );
+
+/**
+ * Names the missing folder when a provider could not start because its working
+ * folder is gone. Spawning there fails with the same ENOENT as a missing command,
+ * so adapters report that their CLI isn't installed.
+ */
+const explainMissingFolder =
+  (input: {
+    readonly provider: string;
+    readonly threadId: ThreadId;
+    readonly cwd: string | undefined;
+  }) =>
+  <A, E, R>(start: Effect.Effect<A, E, R>) =>
+    Effect.catch(start, (error): Effect.Effect<never, E | ProviderAdapterProcessError> => {
+      const { provider, threadId, cwd } = input;
+      if (!cwd || isLocalProviderResumeTimeout(error)) return Effect.fail(error);
+      return Effect.flatMap(isFolderMissing(cwd), (missing) =>
+        Effect.fail(
+          missing
+            ? new ProviderAdapterProcessError({
+                provider,
+                threadId,
+                detail: missingFolderMessage(threadId, cwd),
+                cause: error,
+              })
+            : error,
+        ),
+      );
+    });
 
 export interface RecoverSessionForThreadInput {
   readonly binding: ProviderSessionDirectory.ProviderRuntimeBinding;
@@ -153,22 +194,30 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         return yield* validateDeployAdmission(input.binding.threadId, persistedCwd).pipe(
           Effect.andThen(runtime.startProcesses(input.binding.threadId, persistedCwd, adapter)),
           Effect.andThen(() =>
-            adapter.startSession({
-              threadId: input.binding.threadId,
-              provider: input.binding.provider,
-              providerInstanceId: bindingInstanceId,
-              ...(persistedCwd ? { cwd: persistedCwd } : {}),
-              ...(effectiveScratchDir ? { scratchDir: effectiveScratchDir } : {}),
-              ...(effectiveModelSelection ? { modelSelection: effectiveModelSelection } : {}),
-              ...(input.autoCompactionThresholdPercentage !== undefined
-                ? { autoCompactionThresholdPercentage: input.autoCompactionThresholdPercentage }
-                : {}),
-              ...(input.tokenOptimizerEnabled !== undefined
-                ? { tokenOptimizerEnabled: input.tokenOptimizerEnabled }
-                : {}),
-              ...(resumeCursor !== undefined && resumeCursor !== null ? { resumeCursor } : {}),
-              runtimeMode: input.binding.runtimeMode ?? "full-access",
-            }),
+            adapter
+              .startSession({
+                threadId: input.binding.threadId,
+                provider: input.binding.provider,
+                providerInstanceId: bindingInstanceId,
+                ...(persistedCwd ? { cwd: persistedCwd } : {}),
+                ...(effectiveScratchDir ? { scratchDir: effectiveScratchDir } : {}),
+                ...(effectiveModelSelection ? { modelSelection: effectiveModelSelection } : {}),
+                ...(input.autoCompactionThresholdPercentage !== undefined
+                  ? { autoCompactionThresholdPercentage: input.autoCompactionThresholdPercentage }
+                  : {}),
+                ...(input.tokenOptimizerEnabled !== undefined
+                  ? { tokenOptimizerEnabled: input.tokenOptimizerEnabled }
+                  : {}),
+                ...(resumeCursor !== undefined && resumeCursor !== null ? { resumeCursor } : {}),
+                runtimeMode: input.binding.runtimeMode ?? "full-access",
+              })
+              .pipe(
+                explainMissingFolder({
+                  provider: adapter.provider,
+                  threadId: input.binding.threadId,
+                  cwd: persistedCwd,
+                }),
+              ),
           ),
           Effect.ensuring(runtime.finishProcessLaunch(input.binding.threadId)),
           Effect.onError(() => clearMcpSession(input.binding.threadId)),
@@ -552,6 +601,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
                 })
               : Effect.void,
           ),
+          explainMissingFolder({ provider: adapter.provider, threadId, cwd: effectiveCwd }),
           Effect.onError(() => clearMcpSession(threadId)),
         );
 
