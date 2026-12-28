@@ -102,6 +102,7 @@ const encodeUnknownJsonString = Schema.encodeEffect(Schema.UnknownFromJsonString
 import { BACKGROUND_TASK_STALE_AFTER_MS } from "@t3tools/shared/backgroundTasks";
 import {
   VIBE_BOARD_HOLDING_STATUSES,
+  VIBE_ORDINARY_PLACE_IN_LINE,
   inferVibeHostResourcePresetId,
   isVibeReleaseDeployable,
   normalizeVibeHostResources,
@@ -853,9 +854,10 @@ const toHeldMessageRow = (row: HeldMessageDbRow): VibeHeldMessageRow => ({
 });
 
 /** SQL for `isVibeMergeHeld`: a merge hold whose condition is not met yet. */
-const MERGE_HELD =
-  "(merge_after_json IS NOT NULL AND (CASE WHEN json_valid(merge_after_json)" +
-  " THEN json_extract(merge_after_json, '$.metAt') END) IS NULL)";
+const mergeHeld = (table = "") =>
+  `(${table}merge_after_json IS NOT NULL AND (CASE WHEN json_valid(${table}merge_after_json)` +
+  ` THEN json_extract(${table}merge_after_json, '$.metAt') END) IS NULL)`;
+const MERGE_HELD = mergeHeld();
 
 /** SQL for `isVibeContained`: work another ticket brings along, so nothing may start it. */
 const CONTAINED =
@@ -989,18 +991,40 @@ const mapStoreError = (operation: string) => (cause: unknown) =>
 const priorityRank = (table = "") =>
   `CASE ${table}priority WHEN 'blocker' THEN 0 WHEN 'high' THEN 1 WHEN 'low' THEN 3 ELSE 2 END`;
 
-/**
- * 0 for a ticket with priority resource allocation (`hasVibePriorityAllocation`), else 1.
- * Queries that sort by it already leave out paused schedules and runs that are not due.
- */
-const allocationRank = (table = "") =>
-  `CASE WHEN ${table}priority_resource_allocation = 1` +
-  ` OR (CASE WHEN json_valid(${table}schedule_json) THEN json_extract(${table}schedule_json, '$.priority') END) = 1` +
-  " THEN 0 ELSE 1 END";
+/** `hasVibePriorityAllocation` in SQL. */
+const isAllocated = (table = "") =>
+  `(${table}priority_resource_allocation = 1` +
+  ` OR (CASE WHEN json_valid(${table}schedule_json) THEN json_extract(${table}schedule_json, '$.priority') END) IS 1)`;
 
-/** `vibeAllocationPriorityRank` in SQL. */
-const allocationPriorityRank = (table = "") =>
-  `CASE WHEN ${table}priority IS NULL AND ${allocationRank(table)} = 0 THEN 4 ELSE ${priorityRank(table)} END`;
+/** Whether the owner set `field` on the ticket's board hold, as a deploy recovery or a merge. */
+const holdFieldUnset = (field: string, table = "") =>
+  `(CASE WHEN json_valid(${table}deploy_recovery_json) THEN json_extract(${table}deploy_recovery_json, '$.${field}') END) IS NULL` +
+  ` AND (CASE WHEN json_valid(${table}merge_resolution_json) THEN json_extract(${table}merge_resolution_json, '$.${field}') END) IS NULL`;
+
+/** `vibeBoardBlockerKind` in SQL: true for a ticket that holds its board and can run. */
+const isBoardBlocker = (table = "") =>
+  `(${table}merge_priority = 1` +
+  ` AND NOT ${mergeHeld(table)}` +
+  ` AND ${table}status IN (${VIBE_BOARD_HOLDING_STATUSES.map((status) => `'${status}'`).join(", ")})` +
+  ` AND ${holdFieldUnset("holdVetoedAt", table)}` +
+  ` AND ${holdFieldUnset("holdStoppedAt", table)}` +
+  // A merge blocker has no recovery at all, so only an explicit null means "no Git target".
+  ` AND (CASE WHEN json_valid(${table}deploy_recovery_json) THEN` +
+  ` json_extract(${table}deploy_recovery_json, '$.capacityHold') IS 1` +
+  ` OR json_type(${table}deploy_recovery_json, '$.targetBranch') IS 'null' END) IS NOT 1)`;
+
+/**
+ * `vibePlaceInLine` in SQL, lowest first. Queries that sort by it already leave out paused
+ * schedules and runs that are not due.
+ */
+const placeInLine = (table = "") =>
+  `CASE WHEN ${isBoardBlocker(table)} THEN 0` +
+  ` WHEN ${isAllocated(table)} THEN 1 + CASE WHEN ${table}priority IS NULL THEN 4 ELSE ${priorityRank(table)} END` +
+  ` ELSE ${VIBE_ORDINARY_PLACE_IN_LINE} + ${priorityRank(table)} END`;
+
+/** The same, but with every ordinary ticket level, for a line that sorts those its own way. */
+const goesFirstInLine = (table = "") =>
+  `MIN(${placeInLine(table)}, ${VIBE_ORDINARY_PLACE_IN_LINE})`;
 
 const ITEM_COLUMNS = `
   repository_root AS "repositoryRoot",
@@ -1590,16 +1614,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     });
 
     // An owner-vetoed deploy-recovery or merge hold parks its item: visible, never picked up automatically.
-    const notHoldVetoed = sql.literal(
-      "(CASE WHEN json_valid(deploy_recovery_json) THEN json_extract(deploy_recovery_json, '$.holdVetoedAt') END) IS NULL" +
-        " AND (CASE WHEN json_valid(merge_resolution_json) THEN json_extract(merge_resolution_json, '$.holdVetoedAt') END) IS NULL",
-    );
+    const notHoldVetoed = sql.literal(holdFieldUnset("holdVetoedAt"));
 
     // An owner-stopped blocker stays parked in Queue (keeping its hold) until the owner starts/escalates it or releases the hold.
-    const notHoldStopped = sql.literal(
-      "(CASE WHEN json_valid(deploy_recovery_json) THEN json_extract(deploy_recovery_json, '$.holdStoppedAt') END) IS NULL" +
-        " AND (CASE WHEN json_valid(merge_resolution_json) THEN json_extract(merge_resolution_json, '$.holdStoppedAt') END) IS NULL",
-    );
+    const notHoldStopped = sql.literal(holdFieldUnset("holdStoppedAt"));
 
     const nextQueuedItemRow = SqlSchema.findOneOption({
       Request: Schema.Struct({ projectId: ProjectId, nowIso: Schema.String }),
@@ -3349,8 +3367,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.mapError(mapStoreError("VibeStore.listProjectItemsByStatus")),
         ),
       listProjectsWithWaitingItems: () =>
-        sql<{ readonly projectId: string; readonly allocationRank: number }>`
-        SELECT project_id AS "projectId", MIN(${sql.literal(allocationRank())}) AS "allocationRank"
+        sql<{ readonly projectId: string; readonly place: number }>`
+        SELECT project_id AS "projectId", MIN(${sql.literal(placeInLine())}) AS "place"
         FROM vibe_items
         WHERE status IN ('queued', 'waiting-resource', 'waiting-merge')
           AND NOT ${sql.literal(WAITING_FOR_SOMETHING)}
@@ -3359,7 +3377,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) =>
             rows.map((row) => ({
               projectId: ProjectId.make(row.projectId),
-              allocated: row.allocationRank === 0,
+              goesFirst: row.place < VIBE_ORDINARY_PLACE_IN_LINE,
             })),
           ),
           Effect.mapError(mapStoreError("VibeStore.listProjectsWithWaitingItems")),
@@ -3408,10 +3426,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                 OR (schedule_paused = 0 AND (next_run_at IS NULL OR next_run_at <= ${nowIso}))
               )
             ORDER BY
-              ${sql.literal(allocationRank())},
+              ${sql.literal(goesFirstInLine())},
               -- Work a restart cut short goes first, but only among ordinary tickets.
-              CASE ${sql.literal(allocationRank())} WHEN 0 THEN 0 ELSE restart_cut_at IS NULL END,
-              ${sql.literal(allocationPriorityRank())},
+              CASE WHEN ${sql.literal(placeInLine())} < ${VIBE_ORDINARY_PLACE_IN_LINE}
+                THEN 0 ELSE restart_cut_at IS NULL END,
+              ${sql.literal(placeInLine())},
               position,
               created_at,
               item_id
@@ -6182,9 +6201,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           AND l.state = 'granted'
           AND i.status = 'waiting-resource'
         ORDER BY
-          i.merge_priority DESC,
-          ${sql.literal(allocationRank("i."))},
-          ${sql.literal(allocationPriorityRank("i."))},
+          ${sql.literal(placeInLine("i."))},
           COALESCE(l.granted_at, l.requested_at) ASC,
           l.seq ASC
       `.pipe(
@@ -6394,9 +6411,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           AND w.state = 'ready'
           AND i.status = 'waiting-merge'
         ORDER BY
-          i.merge_priority DESC,
-          ${sql.literal(allocationRank("i."))},
-          CASE ${sql.literal(allocationRank("i."))} WHEN 0 THEN ${sql.literal(allocationPriorityRank("i."))} END,
+          ${sql.literal(goesFirstInLine("i."))},
           COALESCE(w."readyAt", w."requestedAt") ASC,
           w.seq ASC
       `.pipe(

@@ -754,11 +754,11 @@ export interface VibeStoreShape {
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
   /**
    * Projects with an item that a free slot could start or resume: queued, or
-   * waiting for a device resource or another item's merge. `allocated` when one of them has
-   * priority resource allocation.
+   * waiting for a device resource or another item's merge. `goesFirst` when one of them goes
+   * ahead of ordinary tickets (`vibeGoesFirst`).
    */
   readonly listProjectsWithWaitingItems: () => Effect.Effect<
-    ReadonlyArray<{ readonly projectId: ProjectId; readonly allocated: boolean }>,
+    ReadonlyArray<{ readonly projectId: ProjectId; readonly goesFirst: boolean }>,
     ProjectionRepositoryError
   >;
   /**

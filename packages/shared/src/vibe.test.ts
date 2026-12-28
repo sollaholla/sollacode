@@ -112,7 +112,11 @@ import {
   vibeItemTakesAgentSlot,
   vibeMergeParkedBehindHold,
   describeVibeBoardHold,
+  vibeBoardBlockerKind,
+  vibeCanActivate,
   vibeCanResume,
+  vibeGoesFirst,
+  vibeWaitsForStoppingChats,
   formatVibeHeldMergeWait,
   isVibeUsageLimitedAttention,
   vibeReleaseDeployScopeKey,
@@ -965,6 +969,19 @@ describe("vibe columns", () => {
     expect(
       vibeCanResume({ ...gate, blockerId: null, blockerIsDeployRecovery: false }, paused),
     ).toBe(true);
+  });
+
+  it("makes a blocker wait only for the stopping chats it needs itself", () => {
+    const blockerId = VibeItemId.make("blocker");
+    const other = VibeItemId.make("other");
+    const gate = { blockerId, pendingInterrupts: true, blockerInterrupts: false };
+    expect(vibeCanActivate(gate, blockerId)).toBe(true);
+    expect(vibeCanActivate({ ...gate, blockerInterrupts: true }, blockerId)).toBe(false);
+    // A server that doesn't say which chats they are: wait for all of them.
+    expect(vibeCanActivate({ blockerId, pendingInterrupts: true }, blockerId)).toBe(false);
+    expect(vibeCanActivate({ ...gate, pendingInterrupts: false }, other)).toBe(false);
+    expect(vibeCanActivate({ ...gate, blockerId: null }, other)).toBe(false);
+    expect(vibeWaitsForStoppingChats({ ...gate, blockerId: null })).toBe(true);
   });
 
   it("formats named priority-blocker refusals, queued-merge notices, and open release states", () => {
@@ -3182,8 +3199,41 @@ describe("merges held on purpose", () => {
 });
 
 describe("priority resource allocation order", () => {
-  const rank = (allocated: boolean, priority: VibeItem["priority"] = null) =>
-    vibeAllocationRank({ priorityResourceAllocation: allocated, priority });
+  type Ranked = Parameters<typeof vibeAllocationRank>[0];
+  const item = (patch: Partial<Ranked> = {}): Ranked => ({
+    status: "queued",
+    mergePriority: false,
+    mergeResolution: null,
+    ...patch,
+  });
+  const rank = (
+    allocated: boolean,
+    priority: VibeItem["priority"] = null,
+    patch: Partial<Ranked> = {},
+  ) => vibeAllocationRank(item({ priorityResourceAllocation: allocated, priority, ...patch }));
+  const at = "2026-12-28T12:00:00.000Z";
+  const recovery: NonNullable<VibeItem["deployRecovery"]> = {
+    releaseId: VibeReleaseId.make("release"),
+    targetBranch: "main",
+    deployThreadId: null,
+    failedAt: at,
+    manual: false,
+  };
+  const resolution: NonNullable<VibeItem["mergeResolution"]> = {
+    source: "release-kickback",
+    targetBranch: "main",
+    conflictFiles: [],
+    reviewedCommit: null,
+    detail: null,
+    since: at,
+  };
+  const heldMerge: NonNullable<VibeItem["mergeAfter"]> = {
+    condition: { kind: "time", at },
+    mergeWhenMet: false,
+    setAt: at,
+  };
+  const mergeBlocker = item({ mergePriority: true, mergeResolution: resolution });
+  const deployBlocker = item({ mergePriority: true, deployRecovery: recovery });
 
   it("puts allocated tickets first, then sorts by ticket priority", () => {
     const line = [
@@ -3208,7 +3258,66 @@ describe("priority resource allocation order", () => {
       [false, "low"],
     ]);
     const schedule = { kind: "interval" as const, everyMinutes: 60, priority: true };
-    expect(vibeAllocationRank({ schedule })).toEqual({ allocated: true, priority: null });
+    expect(vibeAllocationRank(item({ schedule }))).toEqual({
+      blocker: null,
+      allocated: true,
+      priority: null,
+    });
+  });
+
+  it("puts a board's blocker ahead of every other ticket, whatever its own priority", () => {
+    for (const blocker of [mergeBlocker, deployBlocker]) {
+      for (const status of VIBE_BOARD_HOLDING_STATUSES) {
+        const first = vibeAllocationRank({ ...blocker, status, priority: "low" });
+        expect(vibeGoesFirst(first)).toBe(true);
+        for (const other of [rank(true, "blocker"), rank(true), rank(false, "blocker")]) {
+          expect(compareVibeAllocationRank(first, other)).toBeLessThan(0);
+          expect(vibeAllocationOutranks(first, other)).toBe(true);
+          expect(vibeAllocationOutranks(other, first)).toBe(false);
+        }
+      }
+    }
+    expect(vibeBoardBlockerKind(mergeBlocker)).toBe("merge");
+    expect(vibeBoardBlockerKind(deployBlocker)).toBe("deploy");
+    // The ticket's own setting is left alone: the owner can still see that it is off.
+    expect(vibeAllocationRank(mergeBlocker).allocated).toBe(false);
+  });
+
+  it("ranks two blockers equal, so neither takes from the other", () => {
+    const merge = vibeAllocationRank({ ...mergeBlocker, priority: "low" });
+    const deploy = vibeAllocationRank({
+      ...deployBlocker,
+      priority: "blocker",
+      priorityResourceAllocation: true,
+    });
+    expect(compareVibeAllocationRank(merge, deploy)).toBe(0);
+    expect(vibeAllocationOutranks(merge, deploy)).toBe(false);
+    expect(vibeAllocationOutranks(deploy, merge)).toBe(false);
+  });
+
+  it("drops the top place as soon as the hold ends or has nothing to run", () => {
+    const ended: ReadonlyArray<Ranked> = [
+      { ...mergeBlocker, mergePriority: false },
+      { ...mergeBlocker, status: "merged" },
+      { ...mergeBlocker, status: "cancelled" },
+      { ...mergeBlocker, mergeResolution: { ...resolution, holdVetoedAt: at } },
+      { ...mergeBlocker, mergeResolution: { ...resolution, holdStoppedAt: at } },
+      { ...deployBlocker, deployRecovery: { ...recovery, holdVetoedAt: at } },
+      { ...deployBlocker, deployRecovery: { ...recovery, holdStoppedAt: at } },
+      { ...deployBlocker, deployRecovery: { ...recovery, capacityHold: true } },
+      { ...deployBlocker, deployRecovery: { ...recovery, targetBranch: null } },
+      { ...mergeBlocker, mergeAfter: heldMerge },
+    ];
+    for (const ticket of ended) {
+      expect(vibeAllocationRank(ticket).blocker).toBeNull();
+      expect(compareVibeAllocationRank(rank(true, "low"), vibeAllocationRank(ticket))).toBeLessThan(
+        0,
+      );
+    }
+    // The owner's own setting still counts once the hold is gone.
+    expect(
+      vibeGoesFirst(vibeAllocationRank({ ...ended[0]!, priorityResourceAllocation: true })),
+    ).toBe(true);
   });
 
   it("lets a ticket take over only from one it strictly outranks", () => {

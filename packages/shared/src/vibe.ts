@@ -1167,42 +1167,68 @@ export function vibeItemPriorityRank(priority: VibeItemPriority | null | undefin
 
 /** What decides a ticket's place in line for slots, device resources and merges. */
 export interface VibeAllocationRank {
+  /** Holds its board and can run (`vibeBoardBlockerKind`): ahead of every other ticket. */
+  readonly blocker: VibeBoardBlockerKind | null;
   /** Has priority resource allocation, by its own flag or a priority schedule. */
   readonly allocated: boolean;
   readonly priority: VibeItemPriority | null;
 }
 
+/** Read from the ticket as it is now and never stored, so a hold that ends takes its rank along. */
 export const vibeAllocationRank = (
-  item: Pick<VibeItem, "priorityResourceAllocation" | "schedule" | "priority">,
+  item: Pick<VibeItem, "priorityResourceAllocation" | "schedule" | "priority"> &
+    Parameters<typeof vibeBoardBlockerKind>[0],
 ): VibeAllocationRank => ({
+  blocker: vibeBoardBlockerKind(item),
   allocated: hasVibePriorityAllocation(item),
   priority: item.priority ?? null,
 });
+
+/** Whether a ticket goes ahead of ordinary ones, and may have work paused to make room for it. */
+export const vibeGoesFirst = (rank: VibeAllocationRank): boolean =>
+  rank.blocker !== null || rank.allocated;
 
 /**
  * `vibeItemPriorityRank`, except that among priority-allocated tickets one without a ticket
  * priority comes last (4) instead of counting as medium.
  */
-export const vibeAllocationPriorityRank = ({ allocated, priority }: VibeAllocationRank): number =>
+export const vibeAllocationPriorityRank = ({
+  allocated,
+  priority,
+}: Pick<VibeAllocationRank, "allocated" | "priority">): number =>
   allocated && priority === null ? 4 : vibeItemPriorityRank(priority);
 
-/** Sorts priority-allocated tickets ahead of ordinary ones, then by ticket priority. */
+/** The first place in line that does not go ahead of ordinary tickets. */
+export const VIBE_ORDINARY_PLACE_IN_LINE = 6;
+
+/**
+ * A ticket's place in line as one number, lowest first: 0 for a board's blocker, 1 to 5 for
+ * priority-allocated tickets and 6 to 9 for ordinary ones, each by ticket priority. Blockers of
+ * different boards are equal, whatever their own priority or allocation.
+ *
+ * `placeInLine` in `VibeStore` is the same in SQL.
+ */
+export const vibePlaceInLine = (rank: VibeAllocationRank): number =>
+  rank.blocker !== null
+    ? 0
+    : (rank.allocated ? 1 : VIBE_ORDINARY_PLACE_IN_LINE) + vibeAllocationPriorityRank(rank);
+
+/** Sorts tickets by `vibePlaceInLine`. */
 export const compareVibeAllocationRank = (
   left: VibeAllocationRank,
   right: VibeAllocationRank,
-): number =>
-  Number(right.allocated) - Number(left.allocated) ||
-  vibeAllocationPriorityRank(left) - vibeAllocationPriorityRank(right);
+): number => vibePlaceInLine(left) - vibePlaceInLine(right);
 
 /**
- * Whether `incoming` may take what `holder` already has: only a priority-allocated ticket may,
- * from an ordinary ticket or from a priority-allocated one of strictly lower ticket priority.
+ * Whether `incoming` may take what `holder` already has. Only a ticket that goes first may:
+ * a board's blocker from everything but another blocker, and a priority-allocated ticket from
+ * an ordinary one or from a priority-allocated one of strictly lower ticket priority.
  * Equal tickets never outrank each other, so they cannot take turns pausing one another.
  */
 export const vibeAllocationOutranks = (
   incoming: VibeAllocationRank,
   holder: VibeAllocationRank,
-): boolean => incoming.allocated && compareVibeAllocationRank(incoming, holder) < 0;
+): boolean => vibeGoesFirst(incoming) && compareVibeAllocationRank(incoming, holder) < 0;
 
 /** Formats a reservation amount and unit for tickets, badges, and queue rows. */
 export function formatVibeResourceAmount(amount: number, unit: VibeResourceUnit): string {
@@ -2055,6 +2081,33 @@ export function vibeItemHoldsBoard(
   );
 }
 
+/** What a board's blocker still has to finish: a merge, or the repair of a failed deploy. */
+export type VibeBoardBlockerKind = "merge" | "deploy";
+
+/** True for a deploy recovery with nothing to run: only the owner can end its hold. */
+export function vibeRecoveryCannotRun(item: Partial<Pick<VibeItem, "deployRecovery">>): boolean {
+  return item.deployRecovery?.capacityHold === true || item.deployRecovery?.targetBranch === null;
+}
+
+/**
+ * The kind of blocker a ticket is while it holds its board and may run, or `null`. Such a
+ * ticket goes ahead of every other one. This is narrower than `vibeItemHoldsBoard`: a blocker
+ * the owner stopped, or a recovery with nothing to run, keeps the board but not its place.
+ */
+export function vibeBoardBlockerKind(
+  item: Parameters<typeof vibeItemHoldsBoard>[0] & Parameters<typeof vibeItemHoldStopped>[0],
+): VibeBoardBlockerKind | null {
+  if (
+    !vibeItemHoldsBoard(item) ||
+    vibeRecoveryCannotRun(item) ||
+    vibeItemHoldVetoed(item) ||
+    vibeItemHoldStopped(item)
+  ) {
+    return null;
+  }
+  return item.deployRecovery ? "deploy" : "merge";
+}
+
 /**
  * Selects the item that owns the board's activation gate. Items arrive in queue
  * order. Running holders come first, then queued ones, then the rest; the SQL
@@ -2134,8 +2187,7 @@ export function describeVibeBoardHold(input: {
   const state = describeVibeBlockerState(input);
   // A paused board runs nothing, so nothing carries on beside the recovery.
   if (!blocker.deployRecovery || input.boardStatus === "paused") return state;
-  const cannotRun =
-    blocker.deployRecovery.capacityHold === true || blocker.deployRecovery.targetBranch === null;
+  const cannotRun = vibeRecoveryCannotRun(blocker);
   const usageLimited = input.items.some(
     (item) => item.status === "needs-you" && isVibeUsageLimitedAttention(item.attention),
   );
@@ -2372,7 +2424,7 @@ export function findVibeStuckWaits(input: {
         // It is passed over in the queue, so nothing else keeps it before its wait ends.
         if (isVibeItemWaiting(item)) return waitedTicket();
         if (holder) return next(holder);
-        if (item.deployRecovery?.capacityHold || item.deployRecovery?.targetBranch === null) {
+        if (vibeRecoveryCannotRun(item)) {
           return stoppedAt(item, "hold-decision");
         }
         if (vibeItemHoldVetoed(item)) return stoppedAt(item, "hold-vetoed");
@@ -2521,12 +2573,31 @@ export function formatVibeHeldMergeWait(blocker: {
     : `waiting for priority item "${blocker.title}" to finish first`;
 }
 
-/** Starting work is exclusive to the current blocker, after pending interrupts clear. */
-export function vibeCanActivate(
-  gate: { readonly blockerId: VibeItemId | null; readonly pendingInterrupts: boolean },
-  itemId?: VibeItemId,
-): boolean {
-  return !gate.pendingInterrupts && (gate.blockerId === null || gate.blockerId === itemId);
+/** What `VibeBoards.activationGate` says about who may start work on a board. */
+export interface VibeActivationGate {
+  readonly blockerId: VibeItemId | null;
+  /** A chat on the board was told to stop and has not stopped yet. */
+  readonly pendingInterrupts: boolean;
+  /** Such a chat is one the board's own blocker needs. Counts as all of them when left out. */
+  readonly blockerInterrupts?: boolean | undefined;
+}
+
+/**
+ * Whether chats that are still stopping keep `itemId` from starting. Everything waits for all
+ * of them, except the board's own blocker, which waits only for the ones it needs.
+ */
+export function vibeWaitsForStoppingChats(gate: VibeActivationGate, itemId?: VibeItemId): boolean {
+  return gate.blockerId !== null && gate.blockerId === itemId
+    ? (gate.blockerInterrupts ?? gate.pendingInterrupts)
+    : gate.pendingInterrupts;
+}
+
+/** Starting work is exclusive to the current blocker, after the chats it waits for stopped. */
+export function vibeCanActivate(gate: VibeActivationGate, itemId?: VibeItemId): boolean {
+  return (
+    !vibeWaitsForStoppingChats(gate, itemId) &&
+    (gate.blockerId === null || gate.blockerId === itemId)
+  );
 }
 
 /**
@@ -2536,7 +2607,7 @@ export function vibeCanActivate(
  * the recovery they wait for could never start. A priority merge still holds them.
  */
 export function vibeCanResume(
-  gate: Parameters<typeof vibeCanActivate>[0] & { readonly blockerIsDeployRecovery: boolean },
+  gate: VibeActivationGate & { readonly blockerIsDeployRecovery: boolean },
   item: Parameters<typeof vibeItemReservesAgentCapacity>[0] & Pick<VibeItem, "itemId">,
 ): boolean {
   return (

@@ -36,7 +36,7 @@ it.layer(
       const read = (itemId: VibeItemId) => Effect.map(store.getItem(itemId), Option.getOrThrow);
       const waiting = store.listProjectsWithWaitingItems();
       assert.notProperty(yield* read(a), "priorityResourceAllocation");
-      assert.deepStrictEqual(yield* waiting, [{ projectId, allocated: false }]);
+      assert.deepStrictEqual(yield* waiting, [{ projectId, goesFirst: false }]);
 
       // An ordinary blocker waits behind every allocated ticket, which sort by ticket priority.
       yield* store.saveItem({ ...(yield* read(a)), priority: "blocker" });
@@ -54,7 +54,7 @@ it.layer(
         nextRunAt: "2026-12-25T13:00:00.000Z",
       });
       assert.isTrue((yield* read(b)).priorityResourceAllocation);
-      assert.deepStrictEqual(yield* waiting, [{ projectId, allocated: true }]);
+      assert.deepStrictEqual(yield* waiting, [{ projectId, goesFirst: true }]);
 
       const order = (at: string) =>
         Effect.gen(function* () {
