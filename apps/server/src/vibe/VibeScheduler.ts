@@ -20,6 +20,7 @@ import {
   ThreadId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_DEPLOY_THREAD_ID_PREFIX,
+  VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
   VIBE_DEPLOY_THREAD_TITLE,
   VIBE_MAX_CONCURRENT_AGENTS_GLOBAL,
   VIBE_MAX_ITEMS_PER_BOARD,
@@ -49,6 +50,7 @@ import {
   type OrchestrationEvent,
   type OrchestrationThreadShell,
   type ProjectId,
+  type ServerProvider,
   type TurnId,
   type VibeAttentionKind,
   type VibeAttentionResumeStatus,
@@ -229,6 +231,8 @@ import { HostMemoryProbe, makeHostMemoryShort } from "./hostMemory.ts";
 import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import { RESTART_RESUME_LEAD, restartCutMessage } from "./restartCut.ts";
 import { isProcessShuttingDown, watchProcessShutdown } from "../provider/processShutdown.ts";
+import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
+import { availableAlternativeProviders } from "../provider/usageLimitStatus.ts";
 import {
   checkDeployAdmission,
   describeGrantedLeases,
@@ -299,6 +303,7 @@ import type {
   VibeReleaseRecord,
   VibeReviewRecord,
   VibeStoredBoard,
+  VibeStoredDeployPause,
   VibeThreadState,
 } from "../persistence/Services/VibeStore.ts";
 import {
@@ -396,6 +401,7 @@ import {
   vibeAdvisorStuckPrompt,
   vibeDeployAgentNudgePrompt,
   vibeDeployAgentPrompt,
+  vibeDeployAgentResumePrompt,
   quotedName,
   vibeRestartPendingPrompt,
   vibeReleaseAgentNudgePrompt,
@@ -873,6 +879,8 @@ export function shouldWakeVibeSchedulerForEvent(event: OrchestrationEvent): bool
     case "thread.archived":
     case "thread.deleted":
       return isVibeThreadId(event.payload.threadId);
+    case "thread.meta-updated":
+      return isVibeDeployThreadId(event.payload.threadId);
     case "thread.activity-appended":
       return (
         isVibeThreadId(event.payload.threadId) &&
@@ -930,6 +938,7 @@ export const make = Effect.gen(function* () {
   const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
   const hostPlatform = Option.getOrUndefined(hostPlatformOption);
   const providers = yield* Effect.serviceOption(ProviderService);
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry);
   const connectedComputers = yield* Effect.serviceOption(VibeConnectedComputers);
   const store = boards.store;
   const started = yield* Ref.make(false);
@@ -13503,7 +13512,7 @@ export const make = Effect.gen(function* () {
     });
   });
 
-  const buildDeployPrompt = (
+  const buildDeployPromptInput = (
     release: VibeReleaseRecord,
     execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
     context: VibeProjectContext,
@@ -13516,7 +13525,7 @@ export const make = Effect.gen(function* () {
     verificationStatus: CommitChecksReport | null = null,
   ) => {
     const landedItemTitles = landedReleaseMembers(release).map((member) => member.title);
-    return vibeDeployAgentPrompt({
+    return {
       ownerExclusions,
       verificationStatus,
       projectTitle: context.title,
@@ -13545,8 +13554,127 @@ export const make = Effect.gen(function* () {
       ),
       computers: release.deployDrain?.computers ?? [],
       drainOutcome: describeDrainOutcome(release.deployDrain),
-    });
+    };
   };
+
+  const buildDeployPrompt = (
+    release: VibeReleaseRecord,
+    execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
+    context: VibeProjectContext,
+    workspaceRoot: string,
+    ownerExclusions: ReadonlyArray<{
+      itemTitle: string;
+      steering: string;
+      waivers: string | null;
+    }> = [],
+    verificationStatus: CommitChecksReport | null = null,
+  ) =>
+    vibeDeployAgentPrompt(
+      buildDeployPromptInput(
+        release,
+        execution,
+        context,
+        workspaceRoot,
+        ownerExclusions,
+        verificationStatus,
+      ),
+    );
+
+  const buildDeployResumePrompt = (
+    release: VibeReleaseRecord,
+    execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
+    context: VibeProjectContext,
+    workspaceRoot: string,
+    resumedWithModel: string | null,
+    ownerExclusions: ReadonlyArray<{
+      itemTitle: string;
+      steering: string;
+      waivers: string | null;
+    }> = [],
+    verificationStatus: CommitChecksReport | null = null,
+  ) =>
+    vibeDeployAgentResumePrompt({
+      ...buildDeployPromptInput(
+        release,
+        execution,
+        context,
+        workspaceRoot,
+        ownerExclusions,
+        verificationStatus,
+      ),
+      resumedWithModel,
+    });
+
+  const pauseDeployOnUsageLimit = Effect.fn("VibeScheduler.pauseDeployOnUsageLimit")(function* (
+    observedRelease: VibeReleaseRecord,
+    deployThreadId: ThreadId,
+    rawDetail: string | null,
+    input: {
+      readonly turnId: TurnId | null;
+      readonly shell: OrchestrationThreadShell | null;
+      readonly board: VibeStoredBoard;
+      readonly context: VibeProjectContext;
+      readonly workspaceRoot: string;
+      readonly threadModelOverride?: ModelSelection | null;
+    },
+  ) {
+    const now = yield* nowIso;
+    const nowMs = Date.parse(now) || (yield* Clock.currentTimeMillis);
+    const currentBoardModel = yield* boards
+      .resolveDeployModel(input.board, input.context, input.workspaceRoot)
+      .pipe(Effect.orElseSucceed(() => observedRelease.deployExecution?.modelSelection ?? null));
+    const threadModel =
+      input.threadModelOverride ??
+      input.shell?.modelSelection ??
+      observedRelease.deployExecution?.modelSelection ??
+      null;
+    const excludedInstanceId =
+      input.threadModelOverride?.instanceId ??
+      input.shell?.session?.providerInstanceId ??
+      threadModel?.instanceId ??
+      currentBoardModel?.instanceId ??
+      "";
+    const alternatives =
+      Option.isSome(providerRegistry) && excludedInstanceId
+        ? availableAlternativeProviders(
+            yield* providerRegistry.value.getProviders.pipe(
+              Effect.orElseSucceed((): ReadonlyArray<ServerProvider> => []),
+            ),
+            excludedInstanceId,
+            nowMs,
+          )
+        : [];
+    const detailText = rawDetail?.trim() ? clip(rawDetail.trim(), 300) : null;
+    const messageParts = [
+      detailText
+        ? `Deploy Agent paused on a provider usage limit: ${detailText}`
+        : "Deploy Agent paused on a provider usage limit.",
+      "Switch the Deploy Agent model or account (or wait for usage to reset and click Resume) to continue where it left off.",
+      ...(alternatives.length > 0 ? [`Providers with headroom: ${alternatives.join(", ")}.`] : []),
+    ];
+    const pauseRecord: VibeStoredDeployPause = {
+      reason: "usage-limit",
+      message: clip(messageParts.join(" "), VIBE_DEPLOY_SUMMARY_MAX_LENGTH),
+      at: now,
+      turnId: input.turnId,
+      threadModelSelection: threadModel,
+      boardModelSelection: currentBoardModel,
+      resumeRequestedAt: null,
+    };
+    yield* patchRelease(observedRelease, (latest) =>
+      latest.deployStatus === "running" &&
+      latest.deployThreadId === deployThreadId &&
+      latest.deployPromptMessageId === observedRelease.deployPromptMessageId &&
+      latest.deployStartedAt === observedRelease.deployStartedAt
+        ? {
+            ...latest,
+            deployPaused: pauseRecord,
+            deployEstimatedCompletionAt: null,
+            deployEtaUpdatedAt: null,
+          }
+        : null,
+    );
+  });
 
   /**
    * Retires a superseded deploy. Call with the board lock held and a freshly read row. A
@@ -13863,6 +13991,7 @@ export const make = Effect.gen(function* () {
             const next: VibeReleaseRecord = {
               ...latest,
               deployStatus: "running",
+              deployPaused: null,
               deployNotBefore: null,
               deployDrain: drain,
               ...(pin
@@ -13938,11 +14067,22 @@ export const make = Effect.gen(function* () {
           stillCurrent: deployAttemptCurrent(saved),
         }).pipe(Effect.result);
         if (dispatched._tag === "Failure") {
-          yield* failDeploy(
-            saved,
-            "The Deploy Agent turn could not start.",
-            dispatched.failure.message,
-          );
+          if (isUsageLockedError(dispatched.failure.message)) {
+            const shell = Option.getOrNull(yield* getShell(deployThreadId));
+            yield* pauseDeployOnUsageLimit(saved, deployThreadId, dispatched.failure.message, {
+              turnId: null,
+              shell,
+              board,
+              context,
+              workspaceRoot,
+            });
+          } else {
+            yield* failDeploy(
+              saved,
+              "The Deploy Agent turn could not start.",
+              dispatched.failure.message,
+            );
+          }
         }
         return;
       }
@@ -13951,6 +14091,149 @@ export const make = Effect.gen(function* () {
       const deployThreadId = release.deployThreadId;
       if (release.deployPromptMessageId === null) {
         yield* failDeploy(release, "Deploy Agent prompt state was lost.");
+        return;
+      }
+
+      // Paused in place (e.g. provider usage limit): hold queue claim, never auto-failover,
+      // and resume the same deploy chat only when the owner switches models/accounts or
+      // explicitly asks to resume.
+      if (release.deployPaused != null) {
+        const paused = release.deployPaused;
+        const shellOpt = yield* getShell(deployThreadId);
+        if (Option.isNone(shellOpt)) {
+          const deployState = yield* getThreadState(deployThreadId);
+          yield* failDeploy(
+            release,
+            deployState === "archived"
+              ? "Deploy Agent chat was archived before completing."
+              : "Deploy Agent chat was deleted before completing.",
+            undefined,
+            { createSourceDefectHold: false },
+          );
+          return;
+        }
+        const shell = shellOpt.value;
+        // If the owner manually resumed the deploy chat and it is actively running,
+        // clear the pause sub-state and return to normal monitoring.
+        if (
+          !shell.hasPendingApprovals &&
+          !shell.hasPendingUserInput &&
+          (vibeThreadHasActiveTurn(shell) || shell.pendingWork != null)
+        ) {
+          settleSeen.delete(deployThreadId);
+          yield* patchRelease(release, (latest) =>
+            latest.deployStatus === "running" &&
+            latest.deployThreadId === deployThreadId &&
+            latest.deployPaused?.at === paused.at
+              ? { ...latest, deployPaused: null }
+              : null,
+          );
+          return;
+        }
+        if (board.status === "paused" || shell.hasPendingApprovals || shell.hasPendingUserInput) {
+          return;
+        }
+        const effectiveBoardModel = yield* boards
+          .resolveDeployModel(board, context, workspaceRoot)
+          .pipe(Effect.orElseSucceed(() => null));
+        const pausedThreadModel = paused.threadModelSelection ?? execution.modelSelection;
+        const pausedBoardModel = paused.boardModelSelection ?? execution.modelSelection;
+        const threadModelChanged = !sameModelSelection(shell.modelSelection, pausedThreadModel);
+        const boardModelChanged =
+          effectiveBoardModel !== null &&
+          !sameModelSelection(effectiveBoardModel, pausedBoardModel);
+        const explicitResumeRequested = paused.resumeRequestedAt != null;
+        if (!threadModelChanged && !boardModelChanged && !explicitResumeRequested) {
+          return;
+        }
+        const resumeModel = threadModelChanged
+          ? shell.modelSelection
+          : boardModelChanged
+            ? effectiveBoardModel
+            : (effectiveBoardModel ?? shell.modelSelection ?? execution.modelSelection);
+        if (!(yield* validateExecution(release))) return;
+        const resumeMsgId = MessageId.make(
+          `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-resume:${release.releaseId}:${randomSuffix()}`,
+        );
+        const resumeText = buildDeployResumePrompt(
+          release,
+          execution,
+          context,
+          workspaceRoot,
+          describeModelSelection(resumeModel),
+          yield* deployOwnerExclusions(release, execution),
+          yield* deployVerificationStatus(release, execution, workspaceRoot),
+        );
+        const pausedAttemptCurrent = store
+          .getRelease(release.releaseId)
+          .pipe(
+            Effect.map(
+              (latest) =>
+                Option.isSome(latest) &&
+                latest.value.deployStatus === "running" &&
+                latest.value.deployThreadId === deployThreadId &&
+                latest.value.deployPromptMessageId === release.deployPromptMessageId &&
+                latest.value.deployStartedAt === release.deployStartedAt &&
+                latest.value.deployPaused?.at === paused.at,
+            ),
+          );
+        const dispatched = yield* dispatchTurn({
+          commandId: `vibe-deploy-resume:${deployThreadId}:${randomSuffix()}`,
+          threadId: deployThreadId,
+          messageId: resumeMsgId,
+          text: resumeText,
+          modelSelection: resumeModel,
+          stillCurrent: pausedAttemptCurrent,
+        }).pipe(Effect.result);
+        if (dispatched._tag === "Success") {
+          if (!dispatched.success) return;
+          if (!sameModelSelection(shell.modelSelection, resumeModel)) {
+            yield* engine
+              .dispatch({
+                type: "thread.meta.update",
+                commandId: CommandId.make(
+                  `vibe-deploy-resume-meta:${deployThreadId}:${randomSuffix()}`,
+                ),
+                threadId: deployThreadId,
+                modelSelection: resumeModel,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+          }
+          settleSeen.delete(deployThreadId);
+          yield* patchRelease(release, (latest, now) =>
+            latest.deployStatus === "running" &&
+            latest.deployThreadId === deployThreadId &&
+            latest.deployPromptMessageId === release.deployPromptMessageId &&
+            latest.deployStartedAt === release.deployStartedAt &&
+            latest.deployPaused?.at === paused.at
+              ? {
+                  ...latest,
+                  deployPaused: null,
+                  deployPromptMessageId: resumeMsgId,
+                  deployPromptDispatchedAt: now,
+                  deployExecution: {
+                    ...(latest.deployExecution ?? execution),
+                    modelSelection: resumeModel,
+                  },
+                }
+              : null,
+          );
+        } else if (isUsageLockedError(dispatched.failure.message)) {
+          yield* pauseDeployOnUsageLimit(release, deployThreadId, dispatched.failure.message, {
+            turnId: paused.turnId ?? null,
+            shell,
+            board,
+            context,
+            workspaceRoot,
+            threadModelOverride: resumeModel,
+          });
+        } else {
+          yield* failDeploy(
+            release,
+            "The Deploy Agent resume turn could not start.",
+            dispatched.failure.message,
+          );
+        }
         return;
       }
 
@@ -14088,6 +14371,50 @@ export const make = Effect.gen(function* () {
         return;
       }
       if (observed.kind === "not-started") {
+        const cancelDetail = exhaustedReason(observed.reason) ?? observed.reason;
+        const shellForNotStarted = Option.getOrNull(yield* getShell(deployThreadId));
+        const promptDispatchedMs = Date.parse(
+          release.deployPromptDispatchedAt ?? release.deployStartedAt ?? "",
+        );
+        const notStartedSessionUpdatedMs = shellForNotStarted?.session?.updatedAt
+          ? Date.parse(shellForNotStarted.session.updatedAt)
+          : Number.NaN;
+        const notStartedSessionFresh =
+          !Number.isFinite(notStartedSessionUpdatedMs) ||
+          !Number.isFinite(promptDispatchedMs) ||
+          notStartedSessionUpdatedMs >= promptDispatchedMs;
+        const notStartedSwitchedProvider =
+          shellForNotStarted?.session?.providerInstanceId != null &&
+          shellForNotStarted.session.providerInstanceId !==
+            shellForNotStarted.modelSelection.instanceId;
+        const notStartedSessionUsageError =
+          shellForNotStarted &&
+          notStartedSessionFresh &&
+          !notStartedSwitchedProvider &&
+          isPausedFailedSession(shellForNotStarted) &&
+          isUsageLockedError(shellForNotStarted.session?.lastError)
+            ? (shellForNotStarted.session?.lastError ?? null)
+            : null;
+        if (observed.cancelled && isUsageLockedError(cancelDetail)) {
+          yield* pauseDeployOnUsageLimit(release, deployThreadId, cancelDetail, {
+            turnId: null,
+            shell: shellForNotStarted,
+            board,
+            context,
+            workspaceRoot,
+          });
+          return;
+        }
+        if (notStartedSessionUsageError !== null) {
+          yield* pauseDeployOnUsageLimit(release, deployThreadId, notStartedSessionUsageError, {
+            turnId: null,
+            shell: shellForNotStarted,
+            board,
+            context,
+            workspaceRoot,
+          });
+          return;
+        }
         if (observed.cancelled) {
           yield* reconcileInterruptedDeploy("Deploy Agent chat was stopped before starting.");
           return;
@@ -14134,6 +14461,14 @@ export const make = Effect.gen(function* () {
                 }
               : null,
           );
+        } else if (isUsageLockedError(sent.failure.message)) {
+          yield* pauseDeployOnUsageLimit(release, deployThreadId, sent.failure.message, {
+            turnId: null,
+            shell: Option.getOrNull(yield* getShell(deployThreadId)),
+            board,
+            context,
+            workspaceRoot,
+          });
         } else if (nextAttempts >= VIBE_MAX_PROMPT_RETRIES) {
           yield* failDeploy(
             release,
@@ -14158,21 +14493,65 @@ export const make = Effect.gen(function* () {
       }
       if (observed.kind !== "settled" || observed.settledForMs < VIBE_SETTLE_STABLE_MS) return;
 
-      const lastError = observed.shell.session?.lastError ?? null;
+      const latestTurn = observed.shell.latestTurn;
+      const promptTurnId = observed.prompt.turnId;
+      const latestTurnIsCurrent =
+        promptTurnId === null ||
+        latestTurn?.turnId === promptTurnId ||
+        (latestTurn != null && latestTurn.requestedAt > observed.prompt.requestedAt);
+      const session = observed.shell.session;
+      const sessionUpdatedMs = session?.updatedAt ? Date.parse(session.updatedAt) : Number.NaN;
+      const turnStartedMs = Date.parse(
+        latestTurn?.requestedAt ??
+          observed.prompt.requestedAt ??
+          release.deployPromptDispatchedAt ??
+          "",
+      );
+      const sessionErrorStaleByTime =
+        Number.isFinite(sessionUpdatedMs) &&
+        Number.isFinite(turnStartedMs) &&
+        sessionUpdatedMs < turnStartedMs;
+      const sessionSwitchedProvider =
+        session?.providerInstanceId != null &&
+        session.providerInstanceId !== observed.shell.modelSelection.instanceId;
+      const currentSessionFailed =
+        latestTurnIsCurrent &&
+        !sessionErrorStaleByTime &&
+        !sessionSwitchedProvider &&
+        isPausedFailedSession(observed.shell);
+      const lastError =
+        latestTurnIsCurrent &&
+        !sessionErrorStaleByTime &&
+        !sessionSwitchedProvider &&
+        (observed.state === "error" || currentSessionFailed)
+          ? (session?.lastError ?? null)
+          : null;
       if (isUsageLockedError(lastError)) {
-        yield* failDeploy(
-          release,
-          "The Deploy Agent reached a provider usage limit.",
-          lastError ?? undefined,
-        );
+        yield* pauseDeployOnUsageLimit(release, deployThreadId, lastError, {
+          turnId: latestTurn?.turnId ?? promptTurnId,
+          shell: observed.shell,
+          board,
+          context,
+          workspaceRoot,
+        });
         return;
       }
-      if (observed.state === "error" || isPausedFailedSession(observed.shell)) {
+      if (observed.state === "error" || currentSessionFailed) {
         const errorGraceMs =
           lastError === missingSharedReply
             ? VIBE_RESTART_RESUME_GRACE_MS
             : VIBE_TURN_ERROR_GRACE_MS;
         if (observed.settledForMs < errorGraceMs) return;
+        if (isUsageLockedError(lastError)) {
+          yield* pauseDeployOnUsageLimit(release, deployThreadId, lastError, {
+            turnId: latestTurn?.turnId ?? promptTurnId,
+            shell: observed.shell,
+            board,
+            context,
+            workspaceRoot,
+          });
+          return;
+        }
         const priorDeployRecoveries = parsePrefixedSharedRecoveryAttempt(
           release.deployPromptMessageId,
           VIBE_DEPLOY_SHARED_RECOVERY_PREFIX,

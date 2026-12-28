@@ -291,6 +291,18 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
           boards.acknowledgeDeployFailure(input),
           { "rpc.aggregate": "vibe-release" },
         ),
+      [WS_METHODS.vibeReleaseResumeDeploy]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeReleaseResumeDeploy,
+          thenWake(boards.resumePausedDeploy(input)),
+          { "rpc.aggregate": "vibe-release" },
+        ),
+      [WS_METHODS.vibeReleaseStopPausedDeploy]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeReleaseStopPausedDeploy,
+          thenWake(boards.stopPausedDeploy(input)),
+          { "rpc.aggregate": "vibe-release" },
+        ),
       [WS_METHODS.vibeReleaseHistorySubscribe]: (input) =>
         observeRpcStream(
           WS_METHODS.vibeReleaseHistorySubscribe,

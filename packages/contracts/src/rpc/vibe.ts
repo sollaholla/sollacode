@@ -57,6 +57,8 @@ import {
   VibeReleaseAcknowledgeDeployFailureInput,
   VibeReleaseDeployInput,
   VibeReleaseHistoryEntry,
+  VibeResumePausedDeployInput,
+  VibeStopPausedDeployInput,
   VibeReleasePreviewInput,
   VibeReleaseHistoryInput,
   VibeReleaseHistoryPage,
@@ -423,6 +425,20 @@ export const WsVibeReleaseAcknowledgeDeployFailureRpc = Rpc.make(
     error: VibeRpcError,
   },
 );
+
+/** Explicitly requests resuming a paused Deploy Agent in its existing chat. */
+export const WsVibeReleaseResumeDeployRpc = Rpc.make(WS_METHODS.vibeReleaseResumeDeploy, {
+  payload: VibeResumePausedDeployInput,
+  success: VibeReleaseHistoryEntry,
+  error: VibeRpcError,
+});
+
+/** Deliberately abandons or marks failed a paused Deploy Agent run. */
+export const WsVibeReleaseStopPausedDeployRpc = Rpc.make(WS_METHODS.vibeReleaseStopPausedDeploy, {
+  payload: VibeStopPausedDeployInput,
+  success: VibeReleaseHistoryEntry,
+  error: VibeRpcError,
+});
 
 /** Revokes a held or waiting host resource lease and promotes the next FIFO waiter. */
 export const WsVibeResourceLeaseRevokeRpc = Rpc.make(WS_METHODS.vibeResourceLeaseRevoke, {

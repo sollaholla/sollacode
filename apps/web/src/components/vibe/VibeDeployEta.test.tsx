@@ -195,6 +195,16 @@ describe("VibeDeployEtaProgress component with controlled clock", () => {
     }
 
     // Terminal state clears ETA completely on both surfaces.
+    const paused = makeEntry({
+      deployStatus: "running",
+      deployPaused: {
+        reason: "usage-limit",
+        message: "Deploy Agent paused on a provider usage limit.",
+        at: IsoDateTime.make("2026-12-19T12:12:00.000Z"),
+      },
+      deployEstimatedCompletionAt: IsoDateTime.make("2026-12-19T12:41:00.000Z"),
+    });
+    expect(computeDeployEtaProgress(paused, Date.parse("2026-12-19T12:15:00.000Z"))).toBeNull();
     const succeeded = makeEntry({
       deployStatus: "succeeded",
       deployEstimatedCompletionAt: null,

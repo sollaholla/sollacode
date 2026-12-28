@@ -1223,6 +1223,33 @@ export function vibeDeployAgentPrompt(input: {
 }
 
 /**
+ * Resume prompt sent into the same Deploy Agent chat after a provider usage-limit pause
+ * once the owner switches models/accounts or requests a resume. Restates the full deploy
+ * job while instructing the agent to verify already-completed work and continue in place.
+ */
+export function vibeDeployAgentResumePrompt(
+  input: Parameters<typeof vibeDeployAgentPrompt>[0] & {
+    readonly resumedWithModel?: string | null;
+  },
+): string {
+  const { resumedWithModel, ...deployInput } = input;
+  const resumedModelLine = resumedWithModel?.trim()
+    ? `Resuming this Deploy Agent chat on ${resumedWithModel.trim()} after a temporary provider usage-limit pause.`
+    : "Resuming this Deploy Agent chat after a temporary provider usage-limit pause.";
+  return [
+    resumedModelLine,
+    "",
+    "Resume instructions (continue where you left off — do NOT start over):",
+    "- Review the prior conversation in this chat and verify what has already completed for this exact deploy (pushed commits or tags, CI runs, finished static analysis/test/simulator/verification gates, already-built or already-installed artifacts).",
+    "- Do not redo finished gates or steps that already passed for this exact pinned commit/target unless a failure or changed state requires re-running them.",
+    "- Continue from the remaining steps, verify the final deployment outcome, call `vibe_submit_deploy_result` once, and end with AGENT_STOP on its own line.",
+    "",
+    "Restated deploy job for reference:",
+    vibeDeployAgentPrompt(deployInput),
+  ].join("\n");
+}
+
+/**
  * Tells a Vibe chat that a deploy is waiting on its running jobs, or is
  * starting now because the pre-install drain wait ran out (`until` is null).
  */

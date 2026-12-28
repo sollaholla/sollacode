@@ -548,3 +548,90 @@ it.effect(
       assert.deepStrictEqual(cancelled, [`usage:${threadId}:2026-12-19T10:02:00.000Z`]);
     }).pipe(Effect.provide(SqlitePersistenceMemory), Effect.scoped),
 );
+
+it.effect(
+  "publishes a Vibe paused-deploy usage-limit push and cancels it when the deploy resumes",
+  () =>
+    Effect.gen(function* () {
+      const published: PushAttention[] = [];
+      const cancelled: string[] = [];
+      const environmentId = EnvironmentId.make("host");
+      const pausedAt = "2026-12-28T15:00:00.000Z";
+      const overviewDone = yield* Deferred.make<void>();
+
+      const overviewStream = Stream.make(
+        {
+          overview: {
+            boards: [
+              {
+                projectId: "proj-1",
+                pausedDeploys: [
+                  {
+                    releaseId: "rel-paused-1",
+                    releaseVersion: "v0.1.99",
+                    deployThreadId: "vibe-deploy:proj-1",
+                    reason: "usage-limit",
+                    message: "Deploy Agent paused on a provider usage limit.",
+                    at: pausedAt,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          overview: {
+            boards: [
+              {
+                projectId: "proj-1",
+                pausedDeploys: [],
+              },
+            ],
+          },
+        },
+      ).pipe(Stream.ensuring(Deferred.succeed(overviewDone, undefined).pipe(Effect.asVoid)));
+
+      const { VibeBoards } = yield* Effect.promise(() => import("../vibe/VibeBoards.ts"));
+
+      yield* Layer.build(
+        WebPushReactorLive.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(WebPush)({
+                publish: (value) =>
+                  Effect.sync(() => {
+                    published.push(value);
+                  }),
+                cancel: (key) =>
+                  Effect.sync(() => {
+                    cancelled.push(key);
+                  }),
+              }),
+              Layer.mock(VmAgentWorkspace)({
+                subscribeAttention: () => Effect.succeed(() => {}),
+                subscribeBlockers: () => Effect.succeed(() => {}),
+              }),
+              Layer.mock(OrchestrationEngineService)({
+                streamDomainEvents: Stream.empty,
+              }),
+              Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.succeed(environmentId) }),
+              Layer.mock(ProjectionSnapshotQuery)({}),
+              Layer.mock(VibeBoards)({
+                store: undefined as never,
+                git: undefined as never,
+                overviewStream: overviewStream as never,
+              }),
+            ),
+          ),
+        ),
+      );
+
+      yield* Deferred.await(overviewDone);
+      assert.strictEqual(published.length, 1);
+      assert.strictEqual(published[0]?.key, `vibe-deploy-paused:rel-paused-1:${pausedAt}`);
+      assert.strictEqual(published[0]?.tag, "vibe-deploy-paused:rel-paused-1");
+      assert.strictEqual(published[0]?.title, "Deploy paused on usage limit");
+      assert.include(published[0]?.body ?? "", "Merge v0.1.99");
+      assert.deepStrictEqual(cancelled, [`vibe-deploy-paused:rel-paused-1:${pausedAt}`]);
+    }).pipe(Effect.provide(SqlitePersistenceMemory), Effect.scoped),
+);

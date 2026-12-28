@@ -2,6 +2,7 @@ import type { VibeBoardStatus, VibeItem, VibeItemCounts, VibeItemId } from "@t3t
 import { vibeColumnForStatus, vibeItemTakesAgentSlot } from "@t3tools/shared/vibe";
 
 export type VibeBoardDisplayStatusKind =
+  | "deploy-paused"
   | "deploying"
   | "held"
   | "running"
@@ -10,6 +11,7 @@ export type VibeBoardDisplayStatusKind =
   | "paused";
 
 export type VibeBoardDisplayStatusLabel =
+  | "Deploy paused"
   | "Deploying"
   | "Board held"
   | "Running"
@@ -30,6 +32,8 @@ export interface VibeBoardDisplayStatus {
   readonly waitingMerge?: number;
   /** Queued or running release deployments. */
   readonly activeDeployCount: number;
+  /** Active deployments paused in place (e.g. on a provider usage limit). */
+  readonly pausedDeployCount?: number | undefined;
   /** Board is paused for new queue claims while in-flight agents are still finishing. */
   readonly isDraining: boolean;
   /** True when a deploy recovery hold or unacknowledged failed deploy is holding the board. */
@@ -100,6 +104,7 @@ export function resolveVibeBoardDisplayStatus(input: {
   readonly activeAgents: number;
   readonly counts?: Partial<ReturnType<typeof countVibeWorkingItems>> | undefined;
   readonly activeDeployCount?: number | undefined;
+  readonly pausedDeployCount?: number | undefined;
   readonly isHeld?: boolean | undefined;
   readonly deployMode?: "manual" | "auto" | undefined;
   readonly failedDeployCount?: number | undefined;
@@ -107,6 +112,7 @@ export function resolveVibeBoardDisplayStatus(input: {
 }): VibeBoardDisplayStatus {
   const activeAgents = sanitizeNonNegativeInt(input.activeAgents);
   const activeDeployCount = sanitizeNonNegativeInt(input.activeDeployCount ?? 0);
+  const pausedDeployCount = sanitizeNonNegativeInt(input.pausedDeployCount ?? 0);
   const failedDeployCount = sanitizeNonNegativeInt(input.failedDeployCount ?? 0);
   const uncertifiedCount = sanitizeNonNegativeInt(input.uncertifiedCount ?? 0);
   const isHeld = input.isHeld === true || failedDeployCount > 0;
@@ -119,7 +125,8 @@ export function resolveVibeBoardDisplayStatus(input: {
     ...(waitingResource ? { waitingResource } : {}),
     ...(waitingMerge ? { waitingMerge } : {}),
     activeAgents,
-    activeDeployCount,
+    activeDeployCount: Math.max(activeDeployCount, pausedDeployCount),
+    ...(pausedDeployCount > 0 ? { pausedDeployCount } : {}),
     isSchedulerEnabled,
     isDraining,
     ...(isHeld ? { isHeld: true } : {}),
@@ -127,6 +134,10 @@ export function resolveVibeBoardDisplayStatus(input: {
     ...(failedDeployCount > 0 ? { failedDeployCount } : {}),
     ...(uncertifiedCount > 0 ? { uncertifiedCount } : {}),
   };
+
+  if (pausedDeployCount > 0) {
+    return { ...activity, kind: "deploy-paused", label: "Deploy paused" };
+  }
 
   if (activeDeployCount > 0) {
     return { ...activity, kind: "deploying", label: "Deploying" };
@@ -161,6 +172,13 @@ export function resolveVibeBoardDisplayStatus(input: {
 /** Accessible description explaining what the board's display status means. */
 export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus): string {
   switch (status.kind) {
+    case "deploy-paused": {
+      const paused = status.pausedDeployCount ?? 1;
+      const queuedBehind = Math.max(0, status.activeDeployCount - paused);
+      const deployment = paused === 1 ? "deployment" : "deployments";
+      const base = `Deploy paused on usage limit — ${paused} ${deployment} waiting for a model or account with headroom`;
+      return queuedBehind > 0 ? `${base} (${queuedBehind} queued behind)` : base;
+    }
     case "deploying": {
       const deployment = status.activeDeployCount === 1 ? "deployment" : "deployments";
       const activity = `Deploying — ${status.activeDeployCount} ${deployment} queued or running`;
@@ -233,6 +251,7 @@ export function vibeOverviewPriorityRank(entry: VibeOverviewRankInput): number {
   const isSchedulerEnabled = entry.displayStatus?.isSchedulerEnabled ?? false;
 
   if (
+    entry.displayStatus?.kind === "deploy-paused" ||
     entry.displayStatus?.kind === "deploying" ||
     entry.displayStatus?.kind === "held" ||
     entry.displayStatus?.kind === "waiting" ||

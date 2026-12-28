@@ -1656,6 +1656,17 @@ export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
 
 export const VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH = 500;
 
+/** Why an active Deploy Agent run is paused in place instead of failing. */
+export const VibeDeployPauseReason = Schema.Literals(["usage-limit"]);
+export type VibeDeployPauseReason = typeof VibeDeployPauseReason.Type;
+
+export const VibeDeployPause = Schema.Struct({
+  reason: VibeDeployPauseReason,
+  message: Schema.String,
+  at: IsoDateTime,
+});
+export type VibeDeployPause = typeof VibeDeployPause.Type;
+
 /** Why a shipped release deliberately carries no version label. */
 export const VibeReleaseVersionSkip = Schema.Literal("no-build-changes");
 export type VibeReleaseVersionSkip = typeof VibeReleaseVersionSkip.Type;
@@ -1702,6 +1713,8 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   deployStatus: Schema.NullOr(VibeReleaseDeployStatus).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Present while an active (`running`) Deploy Agent is paused in place (e.g. usage limit). */
+  deployPaused: Schema.optionalKey(Schema.NullOr(VibeDeployPause)),
   /** Active or last Deploy Agent thread for this release. */
   deployThreadId: Schema.NullOr(ThreadId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** Summary reported by the Deploy Agent upon completion or failure. */
@@ -1939,6 +1952,16 @@ export const VibeBoardDeployFailure = Schema.Struct({
 });
 export type VibeBoardDeployFailure = typeof VibeBoardDeployFailure.Type;
 
+export const VibeBoardPausedDeploy = Schema.Struct({
+  releaseId: VibeReleaseId,
+  releaseVersion: Schema.NullOr(Schema.String),
+  deployThreadId: Schema.NullOr(ThreadId),
+  reason: VibeDeployPauseReason,
+  message: Schema.String,
+  at: IsoDateTime,
+});
+export type VibeBoardPausedDeploy = typeof VibeBoardPausedDeploy.Type;
+
 /** Stable links for lifecycle chats that can serve more than one item. */
 export const VibeItemChatLink = Schema.Struct({
   itemId: VibeItemId,
@@ -1986,6 +2009,8 @@ export const VibeBoardSummary = Schema.Struct({
   ),
   /** Releases whose latest Deploy Agent run failed. */
   deployFailures: Schema.optionalKey(Schema.Array(VibeBoardDeployFailure)),
+  /** Active Deploy Agent runs paused in place (for example on a provider usage limit). */
+  pausedDeploys: Schema.optionalKey(Schema.Array(VibeBoardPausedDeploy)),
   /** Active or most recent board-level steering run and its steering chat thread. */
   steering: Schema.optionalKey(Schema.NullOr(VibeBoardSteeringState)),
   updatedAt: IsoDateTime,
@@ -3027,6 +3052,27 @@ export const VibeReleaseAcknowledgeDeployFailureInput = Schema.Struct({
 });
 export type VibeReleaseAcknowledgeDeployFailureInput =
   typeof VibeReleaseAcknowledgeDeployFailureInput.Type;
+
+export const VibeResumePausedDeployInput = Schema.Struct({
+  projectId: Schema.optionalKey(ProjectId),
+  releaseId: VibeReleaseId,
+  expectedPausedAt: Schema.optionalKey(IsoDateTime),
+});
+export type VibeResumePausedDeployInput = typeof VibeResumePausedDeployInput.Type;
+
+export const VibeStopPausedDeployMode = Schema.Literals(["abandon", "fail"]);
+export type VibeStopPausedDeployMode = typeof VibeStopPausedDeployMode.Type;
+
+export const VibeStopPausedDeployInput = Schema.Struct({
+  projectId: Schema.optionalKey(ProjectId),
+  releaseId: VibeReleaseId,
+  expectedPausedAt: Schema.optionalKey(IsoDateTime),
+  mode: Schema.optionalKey(VibeStopPausedDeployMode),
+  note: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH))),
+  ),
+});
+export type VibeStopPausedDeployInput = typeof VibeStopPausedDeployInput.Type;
 
 // ---------------------------------------------------------------------------
 // Errors

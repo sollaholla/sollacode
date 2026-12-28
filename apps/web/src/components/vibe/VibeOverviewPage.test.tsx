@@ -3980,4 +3980,56 @@ describe("VibeOverviewPage", () => {
       }
     },
   );
+
+  it("shows Deploy paused badge and warning banner instead of Deploying when a board has a paused deploy", async () => {
+    fixture.projects = [
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-paused-deploy" as ProjectId,
+        title: "Acme Paused Deploy",
+        workspaceRoot: "/Users/me/acme-paused-deploy",
+      },
+    ];
+    fixture.boards = [
+      makeBoardSummary("proj-paused-deploy", {
+        status: "running",
+        activeDeployCount: 2,
+        pausedDeploys: [
+          {
+            releaseId: "rel-paused-1" as VibeReleaseId,
+            releaseVersion: "v0.1.99",
+            deployThreadId: "vibe-deploy:proj-paused-deploy" as never,
+            reason: "usage-limit",
+            message: "Deploy Agent paused on a provider usage limit.",
+            at: "2026-12-28T15:00:00.000Z" as never,
+          },
+        ],
+      }),
+    ];
+    fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        );
+      });
+      const card = container.querySelector('[data-slot="vibe-project-card"]') as HTMLElement;
+      expect(card).not.toBeNull();
+      const badge = card.querySelector('[data-testid="vibe-board-status-badge"]');
+      expect(badge?.getAttribute("data-status-kind")).toBe("deploy-paused");
+      expect(badge?.textContent).toContain("Deploy paused");
+      expect(card.textContent).toContain("Deploy paused on usage limit");
+      expect(card.textContent).not.toContain("deployment in progress");
+      expect(card.textContent).not.toContain("deployments in progress");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 });
