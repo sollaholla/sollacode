@@ -1755,8 +1755,8 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
             assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
             assert.strictEqual((yield* getItem(goesFirst.itemId)).status, "queued");
 
-            // Fill the single slot, then queue a merge-resolution hold. It waits while busy
-            // and auto-dequeues as soon as the slot frees up.
+            // Fill the single slot, then queue a merge-resolution hold. Nobody frees the slot:
+            // the hold pauses the ticket in it and starts, on Manual too.
             const occupant = yield* boards.createItem({
               projectId,
               title: "Occupant",
@@ -1784,16 +1784,10 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
               },
             });
             yield* scheduler.drain;
-            assert.strictEqual((yield* getItem(mergeBlocker.itemId)).status, "queued");
-
-            // Free the slot -> merge-resolution blocker starts automatically on Manual.
-            yield* store.saveItem({
-              ...(yield* getItem(occupant.itemId)),
-              status: "done",
-              completedAt: now,
-            });
-            yield* scheduler.drain;
             assert.strictEqual((yield* getItem(mergeBlocker.itemId)).status, "working");
+            const paused = yield* getItem(occupant.itemId);
+            assert.strictEqual(paused.status, "queued");
+            assert.ok(paused.preemptedAt);
             assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
             assert.strictEqual((yield* getItem(goesFirst.itemId)).status, "queued");
             assert.isFalse((yield* boards.snapshot(projectId)).board.autoDequeue);
@@ -1807,6 +1801,8 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
               mergeResolution: null,
               completedAt: now,
             });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(occupant.itemId)).status, "working");
             const failed = yield* launchTestDeploy("v1.0.0");
             yield* boards.submitDeployResult({
               threadId: failed.threadId,
@@ -1828,7 +1824,7 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
     );
 
     it.effect(
-      "does not auto-dequeue vetoed, cancelled, merge-held, non-runnable, paused, usage-limited, or interrupt-held holds on Manual boards",
+      "does not auto-dequeue vetoed, cancelled, merge-held, non-runnable, paused, or same-account usage-limited holds, or holds whose own chat is stopping, on Manual boards",
       () =>
         deployRecoveryFixture((world) =>
           Effect.gen(function* () {
@@ -1959,7 +1955,8 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
               mergePriority: false,
             });
 
-            // 6. Runnable hold stays queued while board is paused, usage-limited, or has pending interrupts.
+            // 6. Runnable hold stays queued while the board is paused, the account it needs is out
+            // of usage, or its own chat is still stopping.
             const runnable = yield* boards.createItem({
               projectId,
               title: "Runnable merge hold",
@@ -1983,7 +1980,7 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
             yield* scheduler.drain;
             assert.strictEqual((yield* getItem(runnable.itemId)).status, "queued");
 
-            // 6b. Usage-limited board.
+            // 6b. A ticket paused on a usage limit, on an account that cannot be told.
             const limited = yield* boards.createItem({
               projectId,
               title: "Usage paused",
@@ -2008,8 +2005,12 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
               completedAt: now,
             });
 
-            // 6c. Pending interrupts.
-            const interruptThread = ThreadId.make("vibe-worker:pending-interrupt");
+            // 6c. The hold's own chat is still stopping.
+            const interruptThread = ThreadId.make(`vibe-worker:${runnable.itemId}`);
+            yield* store.saveItem({
+              ...(yield* getItem(runnable.itemId)),
+              workerThreadId: interruptThread,
+            });
             const interruptCommandId = CommandId.make("vibe-pause:pending-manual-hold");
             world.deferInterrupts.add(interruptThread);
             yield* store.savePendingInterrupt({
@@ -2042,7 +2043,7 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
     );
 
     it.effect(
-      "evaluates memory-hold and disk-space checks for runnable queued merge-priority holds on Manual boards",
+      "a full disk holds a runnable queued merge-priority hold on a Manual board, and low memory does not",
       () =>
         deployRecoveryFixture((world) => {
           const previousMinFree = process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
@@ -2065,6 +2066,7 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
             });
             yield* boards.startItem(running.itemId);
             yield* scheduler.drain;
+            yield* scheduler.drain; // first prompt
             assert.strictEqual((yield* getItem(running.itemId)).status, "working");
 
             const blocker = yield* boards.createItem({
@@ -2089,17 +2091,9 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
               },
             });
 
-            // 1. Low memory holds the runnable blocker with a memory badge, leaving ordinary untouched.
+            // 1. A full disk holds the runnable blocker with a disk-space badge, on a computer
+            // that is also short of memory, leaving ordinary untouched. Nothing is paused for it.
             world.hostMemory = { freePercent: 5, lowPercent: 25 };
-            yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
-            yield* scheduler.drain;
-            assert.strictEqual((yield* getItem(blocker.itemId)).status, "queued");
-            assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
-            assert.include((yield* spaceWaitOf(blocker.itemId))?.message ?? "", "low on memory");
-            assert.isUndefined(yield* spaceWaitOf(ordinary.itemId));
-
-            // 2. Low disk holds the runnable blocker with a disk-space badge, leaving ordinary untouched.
-            world.hostMemory = { freePercent: 60, lowPercent: 25 };
             yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
             process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = String(Number.MAX_SAFE_INTEGER);
             yield* scheduler.drain;
@@ -2110,8 +2104,9 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
               "starts it automatically",
             );
             assert.isUndefined(yield* spaceWaitOf(ordinary.itemId));
+            assert.isUndefined((yield* getItem(running.itemId)).preemptedAt);
 
-            // 3. Once disk headroom returns, the blocker auto-dequeues while ordinary stays queued.
+            // 2. Once disk headroom returns, the blocker starts, although memory is still short.
             process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "1";
             yield* scheduler.drain;
             assert.strictEqual((yield* getItem(blocker.itemId)).status, "working");

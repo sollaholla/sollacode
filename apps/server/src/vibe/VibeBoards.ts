@@ -224,6 +224,7 @@ import {
   revokeHostResourceLeaseTx,
   type LeaseReaders,
   type ReadLeaseTurn,
+  pendingResourceWaitThreadId,
   type ReleaseResourceLeaseResult,
   type RequestResourceLeaseResult,
   type ResourceLeaseStatusResult,
@@ -371,6 +372,7 @@ import {
   vibeItemHoldVetoed,
   vibeItemHoldsAgentSlot,
   vibeItemHoldsBoard,
+  vibeItemIdForThread,
   countVibeRunningItems,
   formatVibeRecoveryHoldScope,
   vibeCanActivate,
@@ -973,6 +975,13 @@ export interface VibeBoardsShape {
    * capacity check counts slots from this list.
    */
   readonly slotHolders: () => Effect.Effect<ReadonlyArray<VibeItemRecord>, VibeError>;
+  /**
+   * Per project, the items outside `holders` whose chat was told to stop and has not stopped:
+   * each still uses an agent slot. Only the board's blocker may start beside them.
+   */
+  readonly stoppingSlots: (
+    holders: ReadonlyArray<Pick<VibeItemRecord, "itemId">>,
+  ) => Effect.Effect<ReadonlyMap<ProjectId, ReadonlySet<VibeItemId>>, ProjectionRepositoryError>;
   /** Called under withLock before reserving a new model-switch prompt. */
   readonly canStartBuilderRecovery: (item: VibeItemRecord) => Effect.Effect<boolean, VibeError>;
   readonly activationGate: (projectId: ProjectId) => Effect.Effect<
@@ -5202,6 +5211,20 @@ export const make = Effect.gen(function* () {
   });
   const slotHolders: VibeBoardsShape["slotHolders"] = () =>
     listSlotHolders.pipe(Effect.mapError(storeFailure("reading agent capacity")));
+  const stoppingSlots: VibeBoardsShape["stoppingSlots"] = (holders) =>
+    Effect.map(store.listPendingInterrupts(), (interrupts) => {
+      const holding = new Set(holders.map(({ itemId }) => itemId));
+      const stopping = new Map<ProjectId, Set<VibeItemId>>();
+      for (const { projectId, threadId } of interrupts) {
+        // One item can have several chats to stop. Release and Deploy Agents use no slot.
+        const itemId = vibeItemIdForThread(threadId);
+        if (itemId === null || holding.has(itemId)) continue;
+        const items = stopping.get(projectId);
+        if (items) items.add(itemId);
+        else stopping.set(projectId, new Set([itemId]));
+      }
+      return stopping;
+    });
 
   const requireActivation = Effect.fn("vibe.requireActivation")(function* (
     projectId: ProjectId,
@@ -10524,10 +10547,18 @@ export const make = Effect.gen(function* () {
     const held = (yield* store.listItemResourceLeases(itemId)).filter(
       (lease) => lease.state === "held" && (threadId === undefined || lease.threadId === threadId),
     );
+    // A device reserved before the Builder chat existed is still filed under the placeholder.
+    const placeholder = pendingResourceWaitThreadId(itemId);
+    const worker = held.some((lease) => lease.threadId === placeholder)
+      ? (Option.getOrNull(yield* store.getItem(itemId))?.workerThreadId ?? null)
+      : null;
     for (const lease of held) {
       if (lease.processToken !== null) continue;
       const session = Option.getOrNull(
-        yield* store.findActiveProcessSession(lease.threadId, itemId),
+        yield* store.findActiveProcessSession(
+          lease.threadId === placeholder && worker !== null ? worker : lease.threadId,
+          itemId,
+        ),
       );
       if (session === null) continue;
       yield* store.updateResourceLease({
@@ -13662,7 +13693,8 @@ export const make = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const capacity = usesWorktrees ? Math.max(1, board.maxConcurrentAgents) : 1;
-      const reserved = (yield* slotHolders()).filter(
+      const holders = yield* slotHolders();
+      const reserved = holders.filter(
         (entry) =>
           entry.itemId !== item.itemId &&
           (options?.excludeItemId === undefined || entry.itemId !== options.excludeItemId),
@@ -13682,7 +13714,11 @@ export const make = Effect.gen(function* () {
           }),
         });
       }
-      const activeOnBoard = boardItems.length;
+      const stopping = (yield* stoppingSlots(holders).pipe(
+        Effect.mapError(storeFailure("reading agent capacity")),
+      )).get(item.projectId);
+      const activeOnBoard =
+        boardItems.length + [...(stopping ?? [])].filter((itemId) => itemId !== item.itemId).length;
       if (activeOnBoard >= capacity) {
         return yield* new VibeInvalidRequestError({
           detail: usesWorktrees
@@ -22824,6 +22860,7 @@ export const make = Effect.gen(function* () {
         Effect.mapError(storeFailure("reading usage-limit pauses")),
       ),
     slotHolders,
+    stoppingSlots,
     reconcilePendingInterrupts,
     pauseBuilderForDisk,
     requeueStopped,

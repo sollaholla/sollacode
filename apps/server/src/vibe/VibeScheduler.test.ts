@@ -3664,6 +3664,14 @@ describe("VibeScheduler in a git project", () => {
       );
       const ordinary = items.slice(0, 2);
       assert.strictEqual(priorityRunMergesFirst(ordinary), ordinary);
+      // A board's blocker is next, but a merge the Release Agent already checks finishes first.
+      const blocker = merge("blocker", { mergePriority: true });
+      assert.deepStrictEqual(
+        priorityRunMergesFirst([...items, blocker])
+          .slice(0, 3)
+          .map(({ itemId }) => String(itemId)),
+        ["releasing", "blocker", "high"],
+      );
     });
   });
 
@@ -3785,11 +3793,21 @@ describe("VibeScheduler in a git project", () => {
         yield* scheduler.drain;
         assert.deepStrictEqual(yield* waitingTitles, ["B", "Urgent"]);
 
-        // While an item holds the board, nothing else can start in the free slots.
+        // While a hold that cannot run keeps the board, nothing can start in the free slots.
         const holder = yield* getItem(c.itemId);
-        yield* boards.store.saveItem({ ...holder, mergePriority: true });
+        yield* boards.store.saveItem({
+          ...holder,
+          mergePriority: true,
+          deployRecovery: {
+            releaseId: VibeReleaseId.make("rel-no-target"),
+            targetBranch: null,
+            deployThreadId: null,
+            failedAt: holder.createdAt,
+            manual: true,
+          },
+        });
         yield* scheduler.drain;
-        assert.deepStrictEqual(yield* waitingTitles, ["C"]);
+        assert.deepStrictEqual(yield* waitingTitles, []);
         yield* boards.store.saveItem(holder);
 
         yield* setAgentCount(2);

@@ -153,7 +153,6 @@ import {
   vibeAllocationRank,
   vibeGoesFirst,
   vibeHoldStaleToken,
-  vibeItemIdForThread,
   vibePlaceInLine,
   vibeRecoveryCannotRun,
   vibeWaitsForStoppingChats,
@@ -11131,22 +11130,8 @@ export const make = Effect.gen(function* () {
         const capacityOf = (board: VibeStoredBoard) =>
           liveProjects.get(board.projectId) ? Math.max(1, board.maxConcurrentAgents) : 1;
         const occupiedOn = (projectId: ProjectId) => reservedByProject.get(projectId) ?? 0;
-        /**
-         * Slots of a board that chats which were told to stop still use. Only the board's
-         * blocker may start beside them, so nothing else has to count them.
-         */
-        const activeIds = new Set<string>(active.map(({ itemId }) => itemId));
-        const stoppingByProject = new Map<string, Set<string>>();
-        for (const { projectId, threadId } of yield* store.listPendingInterrupts()) {
-          // One ticket can have several chats to stop, and the release and deploy chats of a
-          // board use none of its slots.
-          const itemId = vibeItemIdForThread(threadId);
-          if (itemId === null || activeIds.has(itemId)) continue;
-          const stopping = stoppingByProject.get(projectId);
-          if (stopping) stopping.add(itemId);
-          else stoppingByProject.set(projectId, new Set([itemId]));
-        }
-        const stoppingOn = (projectId: ProjectId) => stoppingByProject.get(projectId)?.size ?? 0;
+        const stoppingSlots = yield* boards.stoppingSlots(active);
+        const stoppingOn = (projectId: ProjectId) => stoppingSlots.get(projectId)?.size ?? 0;
         /**
          * Tickets that go first and need a slot within seconds: their last turn is winding
          * down, or the job that holds their device is stopping. A free slot is kept for each,

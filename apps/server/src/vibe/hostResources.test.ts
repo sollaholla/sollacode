@@ -14,6 +14,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   VibeHostResourceName,
+  VibeReleaseId,
   type ModelSelection,
   type OrchestrationCommand,
   type OrchestrationProjectShell,
@@ -4284,6 +4285,356 @@ describe("Turning device resources on and off", () => {
       }),
   );
 
+  const HELD_SINCE = "2026-12-14T12:00:00.000Z";
+  /** Has a ticket hold its board, as a merge that needs work or a failed deploy does. */
+  const block = (
+    device: Device,
+    item: { readonly itemId: VibeItemId },
+    kind: "merge" | "deploy" = "merge",
+  ) =>
+    Effect.gen(function* () {
+      yield* device.store.saveItem({
+        ...(yield* device.row(item)),
+        mergePriority: true,
+        ...(kind === "merge"
+          ? {
+              mergeResolution: {
+                source: "release-kickback" as const,
+                targetBranch: "main",
+                conflictFiles: [],
+                reviewedCommit: null,
+                detail: "Fix the check.",
+                since: HELD_SINCE,
+              },
+            }
+          : {
+              deployRecovery: {
+                releaseId: VibeReleaseId.make("release-acme-1"),
+                targetBranch: "main",
+                deployThreadId: null,
+                failedAt: HELD_SINCE,
+                manual: false,
+              },
+            }),
+      });
+    });
+  /** A ticket whose merge has a Release Agent, which nothing may pause. */
+  const releasing = (device: Device, item: { readonly itemId: VibeItemId }) =>
+    Effect.gen(function* () {
+      yield* device.store.saveItem({
+        ...(yield* device.row(item)),
+        releaseThreadId: ThreadId.make("vibe-release:kept"),
+      });
+    });
+  const line = (device: Device) =>
+    device.boards
+      .snapshot(projectB)
+      .pipe(
+        Effect.map((snap) =>
+          snap.hostResources![0]!.queue.map((entry) => [entry.itemTitle, entry.blocker ?? null]),
+        ),
+      );
+  const blockerWaitOn = (device: Device, projectId: ProjectId) =>
+    device.boards.snapshot(projectId).pipe(Effect.map((snap) => snap.blockerWait?.cause));
+
+  for (const kind of ["merge", "deploy"] as const) {
+    onDevice(
+      `puts a ${kind} blocker first in the device line, ahead of a Goes first Blocker that asked earlier, until the owner stops it`,
+      ["CPU"],
+      (device, world) =>
+        Effect.gen(function* () {
+          const { boards, drain, status } = device;
+          const fixed = yield* device.add(projectB, "Merging", needs(["CPU", 60]));
+          const fix = yield* device.add(projectB, "Fix");
+          yield* drain;
+          yield* releasing(device, fixed);
+          const goesFirst = yield* device.add(projectA, "Goes first", needs(["CPU", 60]));
+          yield* allocate(device, goesFirst, "blocker");
+          yield* device.add(projectA, "Ordinary", needs(["CPU", 60]));
+          yield* drain;
+          assert.equal(yield* status(goesFirst), "waiting-resource");
+
+          yield* block(device, fix, kind);
+          const thread = yield* device.thread(fix);
+          const lease = (action: "request" | "status") =>
+            callResourceLease(
+              thread,
+              action === "request" ? { action, resource: "CPU", amount: 50 } : { action },
+            ).pipe(Effect.map(({ result }) => result));
+          assert.equal((yield* lease("request")).status, "waiting");
+          finishWorkerTurn(world, thread);
+          yield* drain;
+
+          assert.deepEqual(yield* line(device), [
+            ["Fix", kind],
+            ["Goes first", null],
+            ["Ordinary", null],
+          ]);
+          const card = (yield* boards.snapshot(projectB)).items.find(
+            ({ itemId }) => itemId === fix.itemId,
+          )?.resourceWait;
+          assert.equal(card?.position, 1);
+          assert.equal(card?.blocker, kind);
+          assert.equal((yield* lease("status")).resources?.[0]?.myPosition, 1);
+          // Its own flag stays off: the place comes from the hold alone.
+          assert.isUndefined((yield* device.row(fix)).priorityResourceAllocation);
+
+          // Moved back to Queue it leaves the line at once, and does not come back by itself.
+          yield* boards.moveItem({ itemId: fix.itemId, beforeItemId: null });
+          const without = [
+            ["Goes first", null],
+            ["Ordinary", null],
+          ];
+          assert.deepEqual(yield* line(device), without);
+          yield* drain;
+          assert.equal(yield* status(fix), "queued");
+          assert.deepEqual(yield* line(device), without);
+        }),
+    );
+  }
+
+  onDevice(
+    "pauses ordinary holders first, then Goes first ones of any priority, for a blocker",
+    ["CPU"],
+    (device, world) =>
+      Effect.gen(function* () {
+        const { store, drain, status } = device;
+        const urgent = yield* device.add(projectA, "Urgent", needs(["CPU", 40]));
+        yield* allocate(device, urgent, "blocker");
+        const ordinary = yield* device.add(projectB, "Ordinary", needs(["CPU", 45]));
+        yield* drain;
+
+        const fix = yield* device.add(projectB, "Fix", needs(["CPU", 35]));
+        yield* block(device, fix);
+        yield* drain;
+        assert.equal(yield* status(fix), "working");
+        assert.notEqual(yield* status(ordinary), "working");
+        assert.equal(yield* status(urgent), "working");
+        assert.equal(interrupts(world), 1);
+        assert.isTrue(
+          (yield* notesOf(device, ordinary)).some((text) =>
+            text.includes('merge-priority blocker "Fix" needed "CPU"'),
+          ),
+        );
+        assert.isTrue(
+          (yield* notesOf(device, fix)).some(
+            (text) => text.startsWith("Merge blocker: paused") && text.includes('"Ordinary"'),
+          ),
+        );
+
+        // The next one needs more than ordinary work holds, so the Goes first ticket steps aside.
+        yield* store.saveItem({ ...(yield* device.row(fix)), status: "done" });
+        yield* drain;
+        const deployFix = yield* device.add(projectB, "Deploy fix", needs(["CPU", 90]));
+        yield* block(device, deployFix, "deploy");
+        yield* drain;
+        yield* drain;
+        assert.equal(yield* status(deployFix), "working");
+        assert.notEqual(yield* status(urgent), "working");
+
+        // Both go on by themselves once it is done.
+        yield* store.saveItem({ ...(yield* device.row(deployFix)), status: "done" });
+        yield* drain;
+        yield* drain;
+        assert.equal(yield* status(urgent), "working");
+        assert.equal(yield* status(ordinary), "working");
+      }),
+  );
+
+  onDevice(
+    "pauses nobody for a blocker it could not free enough for, and says what is in the way",
+    ["CPU"],
+    (device, world) =>
+      Effect.gen(function* () {
+        const { drain, status } = device;
+        const fixed = yield* device.add(projectA, "Landing", needs(["CPU", 50]));
+        const pausable = yield* device.add(projectB, "Could pause", needs(["CPU", 30]));
+        yield* drain;
+        yield* releasing(device, fixed);
+        const fix = yield* device.add(projectB, "Fix", needs(["CPU", 60]));
+        yield* block(device, fix);
+        yield* drain;
+        assert.equal(yield* status(fix), "waiting-resource");
+        assert.equal(yield* status(pausable), "working");
+        assert.equal(interrupts(world), 0);
+        assert.deepEqual(yield* blockerWaitOn(device, projectB), {
+          kind: "resource",
+          resources: ["CPU"],
+          pausing: 0,
+          inTheWay: { kind: "busy", title: "Landing" },
+        });
+      }),
+  );
+
+  onDevice(
+    "says what a blocker waits for while the paused ticket's job stops",
+    ["CPU"],
+    (device, world, dirs) =>
+      Effect.gen(function* () {
+        const { store, drain, status } = device;
+        const holder = yield* device.add(projectA, "Render", needs(["CPU", 60]));
+        yield* drain;
+        const thread = yield* device.thread(holder);
+        yield* store.processes!.start(thread, dirs.rootA);
+        yield* store.processes!.finishLaunch(thread);
+        ownedCommand({ command: "render", args: [], shell: false }, { SOLLA_THREAD_ID: thread });
+        const token = currentSession(thread)!;
+        world.liveProcesses.set(token, [
+          { pid: 7301, group: 7301, session: 7301, started: "500", executable: "render" },
+        ]);
+        world.stubbornTokens.add(token);
+
+        const fix = yield* device.add(projectB, "Fix", needs(["CPU", 60]));
+        yield* block(device, fix);
+        yield* drain;
+        yield* drain;
+        assert.notEqual(yield* status(holder), "working");
+        assert.equal(yield* status(fix), "waiting-resource");
+        assert.equal(interrupts(world), 1);
+        assert.deepEqual(yield* blockerWaitOn(device, projectB), {
+          kind: "resource",
+          resources: ["CPU"],
+          pausing: 1,
+        });
+
+        world.stubbornTokens.delete(token);
+        world.liveProcesses.delete(token);
+        yield* store.processes!.sweep;
+        yield* drain;
+        assert.equal(yield* status(fix), "working");
+        assert.isUndefined(yield* blockerWaitOn(device, projectB));
+      }),
+  );
+
+  for (const [reason, stall] of [
+    ["a hold of its own that cannot run", "hold"],
+    ["a ticket paused on a usage limit", "usage"],
+  ] as const) {
+    onDevice(
+      `takes a device from ordinary work on another board that has ${reason}`,
+      ["CPU"],
+      (device) =>
+        Effect.gen(function* () {
+          const { store, drain, status } = device;
+          const holder = yield* device.add(projectA, "Render", needs(["CPU", 60]));
+          yield* drain;
+          const stalled = yield* device.add(projectA, "Stalls the board");
+          if (stall === "hold") {
+            yield* block(device, stalled, "deploy");
+            const row = yield* device.row(stalled);
+            yield* store.saveItem({
+              ...row,
+              deployRecovery: { ...row.deployRecovery!, targetBranch: null },
+            });
+          } else {
+            yield* store.saveItem({
+              ...(yield* device.row(stalled)),
+              status: "needs-you",
+              attention: {
+                kind: "usage-limit",
+                message: "Builder paused on a usage limit.",
+                at: HELD_SINCE,
+              },
+            });
+          }
+          // A Goes first ticket still leaves such a board alone.
+          const goesFirst = yield* device.add(projectB, "Goes first", needs(["CPU", 60]));
+          yield* allocate(device, goesFirst, "blocker");
+          yield* drain;
+          assert.equal(yield* status(holder), "working");
+
+          const fix = yield* device.add(projectB, "Fix", needs(["CPU", 60]));
+          yield* block(device, fix);
+          yield* drain;
+          assert.equal(yield* status(fix), "working");
+          assert.ok((yield* device.row(holder)).preemptedAt);
+        }),
+    );
+  }
+
+  onDevice(
+    "never has two blockers take a device from each other: the one that asked first keeps it",
+    ["CPU"],
+    (device, world) =>
+      Effect.gen(function* () {
+        const { store, drain, status } = device;
+        const first = yield* device.add(projectA, "First fix", needs(["CPU", 60]));
+        yield* block(device, first);
+        yield* drain;
+        const second = yield* device.add(projectB, "Second fix", needs(["CPU", 60]));
+        yield* block(device, second, "deploy");
+        yield* drain;
+        yield* drain;
+        assert.equal(yield* status(first), "working");
+        assert.equal(yield* status(second), "waiting-resource");
+        assert.equal(interrupts(world), 0);
+        assert.deepEqual(yield* blockerWaitOn(device, projectB), {
+          kind: "resource",
+          resources: ["CPU"],
+          pausing: 0,
+          inTheWay: { kind: "blocker", title: "First fix" },
+        });
+        yield* store.saveItem({ ...(yield* device.row(first)), status: "done" });
+        yield* drain;
+        assert.equal(yield* status(second), "working");
+      }),
+  );
+
+  onDevice(
+    "lets a running deploy finish, then goes ahead of a deploy that still waits for the device",
+    ["CPU"],
+    (device, world, dirs) =>
+      Effect.gen(function* () {
+        const { boards, store, drain, status } = device;
+        const deploy = (projectId: ProjectId, workspaceRoot: string) =>
+          Effect.gen(function* () {
+            yield* boards.updateBoard({
+              projectId,
+              deployPrompt: "Install the release",
+              deployRequiredResources: needs(["CPU", 60]),
+            });
+            const { releaseId } = yield* boards.deployRelease({
+              projectId,
+              workspaceRoot: NodeFS.realpathSync(workspaceRoot),
+            });
+            yield* drain;
+            return releaseId;
+          });
+        const running = yield* deploy(projectA, dirs.rootA);
+        const waiting = yield* deploy(projectB, dirs.rootB);
+        const reservations = store
+          .listDeployReservations()
+          .pipe(Effect.map((rows) => new Map(rows.map((row) => [row.releaseId, row.state]))));
+        assert.equal((yield* reservations).get(running), "held");
+        assert.equal((yield* reservations).get(waiting), "waiting");
+
+        const fix = yield* device.add(projectA, "Fix", needs(["CPU", 60]));
+        yield* block(device, fix);
+        yield* drain;
+        assert.equal(yield* status(fix), "waiting-resource");
+        assert.equal((yield* reservations).get(running), "held");
+        assert.equal((yield* line(device))[0]?.[0], "Fix");
+        assert.equal((yield* blockerWaitOn(device, projectA))?.kind, "resource");
+
+        const release = Option.getOrThrow(yield* store.getRelease(running));
+        yield* boards.submitDeployResult({
+          threadId: release.deployThreadId!,
+          status: "succeeded",
+          summary: "Installed.",
+        });
+        finishWorkerTurn(world, release.deployThreadId!);
+        yield* drain;
+        yield* drain;
+        assert.equal(yield* status(fix), "working");
+        assert.deepEqual(yield* device.leases(fix), ["CPU 60 held"]);
+        assert.equal((yield* reservations).get(waiting), "waiting");
+
+        yield* store.saveItem({ ...(yield* device.row(fix)), status: "done" });
+        yield* drain;
+        assert.equal((yield* reservations).get(waiting), "held");
+      }),
+  );
+
   it.effect(
     "lets a waiting Goes first ticket on a folder-mode board preempt a worktree board holder while never pausing a folder-mode holder",
     () =>
@@ -5232,6 +5583,148 @@ describe("Vibe Reviewer host resource leases", () => {
           assert.strictEqual(urgentLeases.length, 1);
           assert.strictEqual(urgentLeases[0]?.state, "held");
           assert.strictEqual(urgentLeases[0]?.threadId, reviewerThreadId);
+        }),
+      ),
+  );
+
+  it.effect(
+    "pauses only the ordinary review on the blocker's own board when that frees enough CPU",
+    () =>
+      withWorld((world) =>
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const cpu = VibeHostResourceName.make("CPU");
+          const needsCpu = (amount: number) => [
+            { resource: cpu, amount: NonNegativeInt.make(amount), unit: "percent" as const },
+          ];
+          yield* boards.updateBoard({
+            projectId: projectA,
+            maxConcurrentAgents: NonNegativeInt.make(4),
+            hostResources: [{ name: cpu, mode: "percentage", capacity: NonNegativeInt.make(90) }],
+          });
+          const statusOf = (item: { readonly itemId: VibeItemId }) =>
+            store.getItem(item.itemId).pipe(Effect.map((row) => Option.getOrThrow(row).status));
+          const reviewed = yield* boards.createItem({
+            projectId: projectA,
+            title: "Ordinary work in review",
+            description: "Small.",
+            requiredResources: needsCpu(45),
+          });
+          yield* drainTimes(scheduler, 4);
+          yield* handInAndStartReview(world, boards, scheduler, store, reviewed.itemId);
+          assert.strictEqual(yield* statusOf(reviewed), "reviewing");
+          const goesFirst = yield* boards.createItem({
+            projectId: projectA,
+            title: "Goes first work",
+            description: "Small.",
+            priorityResourceAllocation: true,
+            requiredResources: needsCpu(40),
+          });
+          yield* drainTimes(scheduler, 4);
+          assert.strictEqual(yield* statusOf(goesFirst), "working");
+
+          const fix = yield* boards.createItem({
+            projectId: projectA,
+            title: "Merge fix",
+            description: "Small.",
+            requiredResources: needsCpu(35),
+          });
+          yield* store.saveItem({
+            ...Option.getOrThrow(yield* store.getItem(fix.itemId)),
+            mergePriority: true,
+          });
+          // Nobody hands in, releases or presses anything.
+          yield* drainTimes(scheduler, 4);
+          assert.strictEqual(yield* statusOf(fix), "working");
+          assert.strictEqual(yield* statusOf(goesFirst), "working");
+          const paused = Option.getOrThrow(yield* store.getItem(reviewed.itemId));
+          assert.strictEqual(paused.status, "queued");
+          assert.ok(paused.preemptedAt);
+        }),
+      ),
+  );
+
+  it.effect(
+    "gives a blocker's Reviewer the device of a Goes first ticket on another, Manual board",
+    () =>
+      withWorld((world) =>
+        Effect.gen(function* () {
+          yield* runMigrations();
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const gpu = VibeHostResourceName.make("GPU");
+          yield* boards.updateBoard({
+            projectId: projectA,
+            maxConcurrentAgents: NonNegativeInt.make(2),
+            hostResources: [{ name: gpu, mode: "percentage", capacity: NonNegativeInt.make(90) }],
+          });
+          yield* boards.updateBoard({ projectId: projectB, autoDequeue: false });
+          const statusOf = (item: { readonly itemId: VibeItemId }) =>
+            store.getItem(item.itemId).pipe(Effect.map((row) => Option.getOrThrow(row).status));
+          const goesFirst = yield* boards.createItem({
+            projectId: projectB,
+            title: "Goes first render",
+            description: "Small.",
+            priority: "blocker",
+            priorityResourceAllocation: true,
+            requiredResources: [
+              { resource: gpu, amount: NonNegativeInt.make(50), unit: "percent" },
+            ],
+          });
+          yield* boards.startItem(goesFirst.itemId);
+          const fix = yield* boards.createItem({
+            projectId: projectA,
+            title: "Merge fix",
+            description: "Small.",
+          });
+          yield* store.saveItem({
+            ...Option.getOrThrow(yield* store.getItem(fix.itemId)),
+            mergePriority: true,
+          });
+          yield* drainTimes(scheduler, 4);
+          const holderThread = Option.getOrThrow(
+            yield* store.getItem(goesFirst.itemId),
+          ).workerThreadId!;
+          const held = yield* callResourceLease(holderThread, {
+            action: "request",
+            resource: "GPU",
+            amount: 50,
+          });
+          assert.strictEqual(held.result.status, "granted");
+
+          const { review } = yield* handInAndStartReview(
+            world,
+            boards,
+            scheduler,
+            store,
+            fix.itemId,
+          );
+          const reviewerThreadId = review!.reviewerThreadId;
+          const asked = yield* callResourceLease(reviewerThreadId, {
+            action: "request",
+            resource: "GPU",
+            amount: 50,
+          });
+          assert.strictEqual(asked.result.status, "waiting");
+          settleTurnCompleted(world, reviewerThreadId, "2026-12-28T12:00:05.000Z");
+          yield* drainTimes(scheduler, 4);
+          assert.strictEqual(yield* statusOf(fix), "reviewing");
+          const [lease] = yield* store.listItemResourceLeases(fix.itemId);
+          assert.strictEqual(lease?.state, "held");
+          assert.strictEqual(lease?.threadId, reviewerThreadId);
+          assert.notStrictEqual(yield* statusOf(goesFirst), "working");
+
+          // The paused ticket goes on by itself, on its Manual board too.
+          yield* store.saveItem({
+            ...Option.getOrThrow(yield* store.getItem(fix.itemId)),
+            status: "done",
+          });
+          yield* drainTimes(scheduler, 4);
+          assert.strictEqual(yield* statusOf(goesFirst), "working");
         }),
       ),
   );

@@ -1161,6 +1161,72 @@ describe("Vibe project lookups in a scheduler pass", () => {
     ),
   );
 
+  it.effect("gives the one slot that can be freed to the blocker whose hold is older", () =>
+    withProjects(["busy", "rival"], (world, [busy, rival]) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId: busy!.id, maxConcurrentAgents: 32 });
+        const seed = yield* boards.createItem({
+          projectId: busy!.id,
+          title: "Seed",
+          description: "",
+        });
+        yield* scheduler.drain; // claim + chat
+        yield* scheduler.drain; // first prompt
+        const template = yield* getItem(seed.itemId);
+        yield* store.saveItem({ ...template, status: "done" });
+        yield* fillEverySlot(template, busy!.id);
+        const chat = world.shells.get(template.workerThreadId!)!;
+        for (const holder of yield* store.listProjectItemsByStatus(busy!.id, ["working"])) {
+          world.shells.set(holder.workerThreadId!, { ...chat, id: holder.workerThreadId! });
+          // Its release already has these, so only one of them may be paused.
+          if (holder.itemId !== "holder-0")
+            yield* store.saveItem({
+              ...holder,
+              releaseThreadId: ThreadId.make(`vibe-release:${holder.itemId}`),
+            });
+        }
+        const queueBlocker = (project: ProjectId, title: string, since: string) =>
+          Effect.gen(function* () {
+            const { itemId } = yield* boards.createItem({
+              projectId: project,
+              title,
+              description: "",
+            });
+            yield* store.saveItem({
+              ...(yield* getItem(itemId)),
+              mergePriority: true,
+              mergeResolution: {
+                source: "release-kickback",
+                targetBranch: "main",
+                conflictFiles: [],
+                reviewedCommit: null,
+                detail: "Fix the check.",
+                since,
+              },
+            });
+            return itemId;
+          });
+        const newer = yield* queueBlocker(projectId, "Newer", "2026-06-01T11:00:00.000Z");
+        const older = yield* queueBlocker(rival!.id, "Older", "2026-06-01T10:00:00.000Z");
+        const status = (itemId: VibeItemId) => Effect.map(getItem(itemId), (item) => item.status);
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        assert.strictEqual(yield* status(older), "working");
+        assert.strictEqual(yield* status(newer), "queued");
+        assert.strictEqual(yield* status(VibeItemId.make("holder-0")), "queued");
+        // It says why, and pauses neither the other blocker nor a release.
+        assert.strictEqual((yield* boards.snapshot(projectId)).blockerWait?.cause.kind, "slot");
+        assert.lengthOf(
+          world.commands.filter((command) => command.type === "thread.turn.interrupt"),
+          1,
+        );
+      }),
+    ),
+  );
+
   it.effect(
     "a runnable board blocker preempts across boards when global slots are full, beats priority-allocated tickets, and spares held or folder boards",
     () =>

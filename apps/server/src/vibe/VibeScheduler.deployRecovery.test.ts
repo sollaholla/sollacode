@@ -2257,6 +2257,8 @@ describe("VibeScheduler deploy failure recovery", () => {
           const working = yield* startItem(world);
           assert.ok(working.workerThreadId);
           world.failInterrupts.add(working.workerThreadId);
+          // The recovery needs the one slot that the stopping Builder still uses.
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1 });
           yield* boards.submitDeployResult({
             threadId: deploy.threadId,
             status: "failed",
@@ -5539,7 +5541,7 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
   );
 
   it.effect(
-    "never preempts running work on paused, usage-limited, memory-held, vetoed, or non-runnable holds",
+    "never preempts running work on paused, same-account usage-limited, vetoed, or non-runnable holds",
     () =>
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
@@ -5562,7 +5564,7 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
           );
           assert.ok(recovery?.deployRecovery);
 
-          // 1. Usage-limited board: no preemption.
+          // 1. A ticket paused on a usage limit, on an account that cannot be told: no preemption.
           const usagePaused = yield* boards.createItem({
             projectId,
             title: "Usage paused",
@@ -5582,16 +5584,7 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
           assert.strictEqual((yield* getItem(running.itemId)).status, "working");
           yield* store.deleteItem(usagePaused.itemId);
 
-          // 2. Memory-shortage hold: no preemption.
-          world.hostMemory = { freePercent: 5, lowPercent: 25 };
-          yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
-          yield* scheduler.drain;
-          assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
-          assert.strictEqual((yield* getItem(running.itemId)).status, "working");
-          world.hostMemory = { freePercent: 60, lowPercent: 25 };
-          yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
-
-          // 3. Non-runnable capacityHold (even if queued with mergePriority): no preemption.
+          // 2. Non-runnable capacityHold (even if queued with mergePriority): no preemption.
           const baseRecovery = yield* getItem(recovery.itemId);
           yield* store.saveItem({
             ...baseRecovery,
@@ -5601,7 +5594,7 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
           assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
           assert.strictEqual((yield* getItem(running.itemId)).status, "working");
 
-          // 4. Non-runnable targetBranch === null (even if queued with mergePriority): no preemption.
+          // 3. Non-runnable targetBranch === null (even if queued with mergePriority): no preemption.
           yield* store.saveItem({
             ...baseRecovery,
             deployRecovery: { ...baseRecovery.deployRecovery!, targetBranch: null },
@@ -5610,7 +5603,7 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
           assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
           assert.strictEqual((yield* getItem(running.itemId)).status, "working");
 
-          // 5. Vetoed hold: no preemption.
+          // 4. Vetoed hold: no preemption.
           yield* store.saveItem(baseRecovery);
           yield* boards.decideHold(
             {
@@ -5624,7 +5617,7 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
           assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
           assert.strictEqual((yield* getItem(running.itemId)).status, "working");
 
-          // 6. Paused board: no preemption (board pause returns active items to queue, and
+          // 5. Paused board: no preemption (board pause returns active items to queue, and
           // reinstating while paused starts nothing).
           yield* boards.decideHold(
             {
@@ -5644,7 +5637,7 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
             world.commands.filter((command) => command.type === "thread.turn.interrupt"),
           );
 
-          // 7. Once running again and runnable, preemption succeeds immediately.
+          // 6. Once running again and runnable, preemption succeeds immediately.
           yield* store.saveBoard({ ...(yield* boards.ensureBoard(projectId)), status: "running" });
           yield* scheduler.drain;
           assert.strictEqual((yield* getItem(recovery.itemId)).status, "working");
