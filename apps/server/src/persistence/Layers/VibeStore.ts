@@ -386,6 +386,8 @@ const ReleaseDbRow = Schema.Struct({
   deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   deployPromptAttempts: NonNegativeInt,
   deployNudgedAt: Schema.NullOr(IsoDateTime),
+  deployCrashResumes: NonNegativeInt,
+  deployCrashResumedAt: Schema.NullOr(IsoDateTime),
   deployStopIntent: Schema.NullOr(VibeDeployStopIntent),
   deployStopRecordedAt: Schema.NullOr(IsoDateTime),
   deployReconcileToken: NullableString,
@@ -458,6 +460,8 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   deployPromptDispatchedAt: row.deployPromptDispatchedAt,
   deployPromptAttempts: row.deployPromptAttempts,
   deployNudgedAt: row.deployNudgedAt,
+  deployCrashResumes: row.deployCrashResumes,
+  deployCrashResumedAt: row.deployCrashResumedAt,
   ...(row.deployStopIntent !== null ? { deployStopIntent: row.deployStopIntent } : {}),
   ...(row.deployStopRecordedAt !== null ? { deployStopRecordedAt: row.deployStopRecordedAt } : {}),
   ...(row.deployReconcileToken !== null ? { deployReconcileToken: row.deployReconcileToken } : {}),
@@ -1223,6 +1227,8 @@ const RELEASE_COLUMNS = `
   deploy_prompt_dispatched_at AS "deployPromptDispatchedAt",
   deploy_prompt_attempts AS "deployPromptAttempts",
   deploy_nudged_at AS "deployNudgedAt",
+  deploy_crash_resumes AS "deployCrashResumes",
+  deploy_crash_resumed_at AS "deployCrashResumedAt",
   deploy_stop_intent AS "deployStopIntent",
   deploy_stop_recorded_at AS "deployStopRecordedAt",
   deploy_reconcile_token AS "deployReconcileToken",
@@ -5108,6 +5114,23 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => rows.length > 0),
           Effect.mapError(mapStoreError("VibeStore.hasHumanReplyAfter")),
         ),
+      hasCompletedTurnSince: ({ threadId, since }) =>
+        sql<{ readonly found: number }>`
+          SELECT 1 AS found
+          FROM projection_turns AS turn
+          WHERE turn.thread_id = ${threadId}
+            AND turn.state = 'completed'
+            AND turn.turn_id IS NOT NULL
+            AND COALESCE(turn.completed_at, turn.requested_at) >= ${since}
+            AND NOT EXISTS (
+              SELECT 1 FROM projection_thread_activities AS failure
+              WHERE failure.turn_id = turn.turn_id AND failure.kind = 'runtime.error'
+            )
+          LIMIT 1
+        `.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.mapError(mapStoreError("VibeStore.hasCompletedTurnSince")),
+        ),
       latestAssistantMessage: (input) =>
         latestAssistantRow(input).pipe(
           Effect.mapError(mapStoreError("VibeStore.latestAssistantMessage")),
@@ -5403,7 +5426,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         deploy_estimated_completion_at = NULL, deploy_eta_updated_at = NULL,
         deploy_completed_at = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_completed_at END,
         deploy_prompt_message_id = NULL, deploy_prompt_dispatched_at = NULL,
-        deploy_prompt_attempts = 0, deploy_nudged_at = NULL
+        deploy_prompt_attempts = 0, deploy_nudged_at = NULL,
+        deploy_crash_resumes = 0, deploy_crash_resumed_at = NULL
       WHERE release_id = ${releaseId} AND status = 'shipped' AND deploy_status = 'queued'
       RETURNING release_id AS "releaseId"
     `.pipe(
@@ -5524,6 +5548,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           deploy_abandoned_at, deploy_abandon_note,
           deploy_prompt_message_id,
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at,
+          deploy_crash_resumes, deploy_crash_resumed_at,
           deploy_stop_intent, deploy_stop_recorded_at, deploy_reconcile_token, deploy_reconciled_at
         ) VALUES (
           ${release.deployNotBefore ?? null}, ${release.deployedCommit ?? null},
@@ -5550,6 +5575,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ${release.deployAbandonedAt ?? null}, ${release.deployAbandonNote ?? null},
           ${release.deployPromptMessageId ?? null}, ${release.deployPromptDispatchedAt ?? null},
           ${release.deployPromptAttempts ?? 0}, ${release.deployNudgedAt ?? null},
+          ${release.deployCrashResumes ?? 0}, ${release.deployCrashResumedAt ?? null},
           ${release.deployStopIntent ?? null}, ${release.deployStopRecordedAt ?? null},
           ${release.deployReconcileToken ?? null}, ${release.deployReconciledAt ?? null}
         )
@@ -5615,6 +5641,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           deploy_prompt_dispatched_at = ${release.deployPromptDispatchedAt ?? null},
           deploy_prompt_attempts = ${release.deployPromptAttempts ?? 0},
           deploy_nudged_at = ${release.deployNudgedAt ?? null},
+          deploy_crash_resumes = ${release.deployCrashResumes ?? 0},
+          deploy_crash_resumed_at = ${release.deployCrashResumedAt ?? null},
           deploy_stop_intent = CASE
             WHEN ${release.deployStatus ?? null} = 'queued' AND deploy_status IS NOT 'queued' THEN NULL
             WHEN ${release.deployStopIntent ?? null} IS NOT NULL THEN ${release.deployStopIntent ?? null}

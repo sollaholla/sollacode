@@ -408,6 +408,10 @@ export const VibeReleaseRecord = Schema.Struct({
   deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   deployPromptAttempts: NonNegativeInt,
   deployNudgedAt: Schema.NullOr(IsoDateTime),
+  /** How often this attempt's chat was resumed after one of its turns crashed. */
+  deployCrashResumes: Schema.optionalKey(NonNegativeInt),
+  /** When the last of those resumes was claimed. */
+  deployCrashResumedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   deployStopIntent: Schema.optionalKey(Schema.NullOr(VibeDeployStopIntent)),
   deployStopRecordedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   deployReconcileToken: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -1434,6 +1438,14 @@ export interface VibeStoreShape {
   ) => Effect.Effect<ReadonlyArray<OpenUserInputRequest>, ProjectionRepositoryError>;
   /** Whether a direct human reply (not an automated Vibe/agent-loop prompt) arrived strictly after `since`. */
   readonly hasHumanReplyAfter: (input: {
+    readonly threadId: ThreadId;
+    readonly since: string;
+  }) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /**
+   * Whether any turn in the chat ended normally at or after `since`. A turn with a recorded
+   * runtime error does not count: one that crashed before any output can be saved as completed.
+   */
+  readonly hasCompletedTurnSince: (input: {
     readonly threadId: ThreadId;
     readonly since: string;
   }) => Effect.Effect<boolean, ProjectionRepositoryError>;

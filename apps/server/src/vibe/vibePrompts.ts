@@ -1270,25 +1270,32 @@ export function vibeDeployAgentPrompt(input: {
 }
 
 /**
- * Resume prompt sent into the same Deploy Agent chat after a provider usage-limit pause
- * once the owner switches models/accounts or requests a resume. Restates the full deploy
- * job while instructing the agent to verify already-completed work and continue in place.
+ * Resume prompt sent into the same Deploy Agent chat, either after a provider usage-limit
+ * pause once the owner switches models/accounts or requests a resume, or by Vibe itself after
+ * a turn crashed. Restates the full deploy job while instructing the agent to verify
+ * already-completed work and continue in place.
  */
 export function vibeDeployAgentResumePrompt(
   input: Parameters<typeof vibeDeployAgentPrompt>[0] & {
+    readonly cause: "usage-limit" | "crash";
     readonly resumedWithModel?: string | null;
   },
 ): string {
-  const { resumedWithModel, ...deployInput } = input;
-  const resumedModelLine = resumedWithModel?.trim()
-    ? `Resuming this Deploy Agent chat on ${resumedWithModel.trim()} after a temporary provider usage-limit pause.`
-    : "Resuming this Deploy Agent chat after a temporary provider usage-limit pause.";
+  const { cause, resumedWithModel, ...deployInput } = input;
+  const onModel = resumedWithModel?.trim() ? ` on ${resumedWithModel.trim()}` : "";
   return [
-    resumedModelLine,
+    cause === "crash"
+      ? `Resuming this Deploy Agent chat${onModel}: its last turn ended with a provider error before a deploy result was submitted. The error says nothing about the deploy itself, and the turn may have stopped before, during or after a step.`
+      : `Resuming this Deploy Agent chat${onModel} after a temporary provider usage-limit pause.`,
     "",
     "Resume instructions (continue where you left off — do NOT start over):",
     "- Review the prior conversation in this chat and verify what has already completed for this exact deploy (pushed commits or tags, CI runs, finished static analysis/test/simulator/verification gates, already-built or already-installed artifacts).",
     "- Do not redo finished gates or steps that already passed for this exact pinned commit/target unless a failure or changed state requires re-running them.",
+    ...(cause === "crash"
+      ? [
+          "- Never repeat a push, tag, install, upload or publish that already finished. Check the live state first (remote refs, CI runs, installed and published versions) and run only what is missing.",
+        ]
+      : []),
     "- Continue from the remaining steps, verify the final deployment outcome, call `vibe_submit_deploy_result` once, and end with AGENT_STOP on its own line.",
     "",
     "Restated deploy job for reference:",

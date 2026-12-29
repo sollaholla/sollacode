@@ -529,7 +529,7 @@ On phones, project actions, Git, Pause or Resume, and **New** sit beside the pro
 
 ## Failed deployments
 
-When a code or rollout deploy fails (`build`, `tests`, `artifact`, `rollout`, `verification`, or `other`), Vibe adds a recovery item that holds the board and starts it right away:
+Only a failure the Deploy Agent reports can hold the board. When it reports that a code or rollout deploy failed (`build`, `tests`, `artifact`, `rollout`, `verification`, or `other`), Vibe adds a recovery item that holds the board and starts it right away. A turn that crashes is [resumed instead](#when-a-deploy-agent-turn-crashes).
 
 - **When slots are full, Vibe pauses one running item to start the recovery immediately.** On a running worktree board, with **Manual dequeue** on or off, Vibe pauses the lowest-priority, newest safely pausable running item (ordinary items before **Goes first** ones, **In progress** before **In review**) and returns it to the front of **Queue** so it resumes automatically once capacity opens (even on **Manual dequeue** boards). Other running items carry on: an item that hands in is still reviewed, one that passes waits in **Merging** without taking an agent slot, and a Merge Agent that is already checking a merge finishes too, keeping its slot until the check ends. Protected items—merges, release audits, other board holds, items already touched by release, and folder-mode work—are never paused.
 - **New starts and merges wait** until the recovery finishes or you [decide on the hold](#decide-on-a-recovery-hold). Only the recovery can land on the target branch. The one exception is a landing Git had already begun when the deploy failed, which still finishes.
@@ -556,6 +556,17 @@ If the new deploy cannot start, for example because the board is paused or has n
 The brief states the structured failure reason and identifies the latest failed attempt handled by that item. Select **Open Merge History** to jump directly to the matching merge's full error details and **Retry Deploy**, or select **Open Deploy chat** when a deploy chat exists. If **Retry Deploy** succeeds while that merge's hold is active, Vibe automatically clears that merge's hold (without clearing holds for any other unresolved merges). If you retry the deploy after a recovery item finishes and it fails, Vibe reopens that item for another repair. If the automatic deploy of the merged fix fails, the item reopens in **Needs you** instead, so the same repair is not repeated without you. A deployment that includes unrelated changes gets its own recovery item.
 
 A merge containing only recovery work escalates to **Needs you** after a failed deploy. Inspect the latest result and choose **Retry recovery** if you want another repair pass, or run **Retry Deploy** from **Merge History** to clear the hold automatically on success. If you handle the failure separately, release the hold with **Cancel blocker** or **Abandon deploy & delete** (see [Stop or abandon a failed deploy](#stop-or-abandon-a-failed-deploy)). A plain **Delete** of an item that holds a failed deploy is refused, vetoed or not, and the refusal names the merge and the way out. Otherwise the hold clears once a later deploy of that merge succeeds or the recovery item finishes. At the 500-item limit, Vibe uses one shared manual hold for additional failures; select **View unresolved merges** to inspect every held merge (including older failures beyond the 20 most recent merges). Once every held merge succeeds on retry, the shared hold clears automatically, or you can cancel or abandon the hold after handling any remaining failures separately.
+
+### When a Deploy Agent turn crashes
+
+A Deploy Agent turn can end with a provider error, or be lost, before it reports a result. That says nothing about the deploy, so Vibe picks it up again before calling it failed:
+
+- **Vibe resumes the same chat.** About two minutes after the error, it sends one message to the same Deploy chat, on the model that chat uses. The message restates the job and tells the agent to check what is already pushed, built, installed or published, and to do only what is missing. This also covers a turn that another chat or you started there.
+- **Nothing else changes meanwhile.** The deploy keeps showing **Deploying…**. No recovery item is added, no running item is paused, and queued deploys keep waiting in line.
+- **Each error gets one resume, up to three per deploy.** Another error is resumed only if a turn finished normally in between. A restart of Solla doesn't reset the count. **Retry Deploy** does.
+- **If the resume doesn't help, the deploy fails without holding the board.** It shows **Deploy failed** with the red alert and **Retry Deploy**, and your other items carry on. The same goes for a deploy that Vibe itself ends, for example because its chat could not start or finished without reporting a result.
+
+Vibe doesn't resume a chat that you stopped, a deploy that was superseded or cancelled, or one whose approved settings or directory no longer match. It doesn't resume while the board is paused. It never switches the model or provider for you, and a usage limit still [pauses the deploy](#deploy-paused-on-a-usage-limit) instead.
 
 ### Stop or abandon a failed deploy
 
