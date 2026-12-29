@@ -184,7 +184,11 @@ const recordEvent = (
     | "thread.turn-start-requested"
     | "thread.turn-interrupt-requested"
     | "thread.session-stop-requested",
-  messageId?: MessageId,
+  options: {
+    readonly messageId?: MessageId;
+    readonly turnId?: string;
+    readonly actor?: "client" | "server";
+  } = {},
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -193,7 +197,12 @@ const recordEvent = (
         (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
          command_id, actor_kind, payload_json, metadata_json)
       VALUES (${`event-${version}`}, 'thread', ${threadId}, ${version}, ${type}, ${yield* nowIso},
-        ${`command-${version}`}, 'client', ${yield* encodeUnknownJson({ threadId, messageId })}, '{}')
+        ${`command-${version}`}, ${options.actor ?? "client"},
+        ${yield* encodeUnknownJson({
+          threadId,
+          messageId: options.messageId,
+          turnId: options.turnId,
+        })}, '{}')
     `;
   });
 
@@ -449,7 +458,9 @@ describe("VibeScheduler Deploy Agent crash resume", () => {
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
           const deploy = yield* launchTestDeploy("v1.0.0");
-          yield* recordEvent(deploy.threadId, 1, "thread.turn-start-requested", deploy.messageId);
+          yield* recordEvent(deploy.threadId, 1, "thread.turn-start-requested", {
+            messageId: deploy.messageId,
+          });
           yield* crashTurn(world, deploy);
           // The stop arrives while Vibe is still waiting out the grace period.
           yield* drainSettled;
@@ -457,6 +468,45 @@ describe("VibeScheduler Deploy Agent crash resume", () => {
           yield* afterGrace(VIBE_TURN_ERROR_GRACE_MS);
           yield* assertFailedWithoutHold(deploy, "explicitly cancelled");
           assert.lengthOf(deployTurns(world, deploy), 1);
+        }),
+      ),
+    );
+  }
+
+  // Solla ends the asking turn itself to show a sign-in, question or approval card, and clears a
+  // stale session itself when another chat's message arrives. Both also mark the deploy cancelled.
+  for (const own of ["thread.turn-interrupt-requested", "thread.session-stop-requested"] as const) {
+    it.effect(`resumes a crash after Solla itself ended an earlier turn (${own})`, () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const store = yield* VibeStore;
+          const deploy = yield* launchTestDeploy("v1.0.0");
+          yield* recordEvent(deploy.threadId, 1, "thread.turn-start-requested", {
+            messageId: deploy.messageId,
+          });
+          yield* TestClock.adjust("1 second");
+          yield* settleTurn(world, {
+            threadId: deploy.threadId,
+            messageId: deploy.messageId,
+            state: "interrupted",
+            lastError: null,
+          });
+          yield* recordEvent(deploy.threadId, 2, own, {
+            turnId: `turn-${deploy.messageId}`,
+            actor: "server",
+          });
+          yield* store.recordDeployStopIntent({
+            threadId: deploy.threadId,
+            intent: "cancelled",
+            recordedAt: IsoDateTime.make(yield* nowIso),
+          });
+
+          const messageId = MessageId.make("message-after-the-card");
+          yield* TestClock.adjust("1 second");
+          yield* recordEvent(deploy.threadId, 3, "thread.turn-start-requested", { messageId });
+          yield* crashTurn(world, deploy, { messageId });
+          yield* afterGrace(VIBE_TURN_ERROR_GRACE_MS);
+          yield* assertResumed(world, deploy, 1, 2);
         }),
       ),
     );

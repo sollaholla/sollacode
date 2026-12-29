@@ -5,6 +5,7 @@ import {
   parseThreadSegmentFromAttachmentId,
   toSafeThreadAttachmentSegment,
 } from "../../attachmentStore.ts";
+import { personStoppedTurn } from "../../orchestration/turnInterrupts.ts";
 import { missingSharedReply } from "../../provider/Errors.ts";
 import { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import { processHost as defaultProcessHost } from "../../vibe/processHost.ts";
@@ -5113,6 +5114,18 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         `.pipe(
           Effect.map((rows) => rows.length > 0),
           Effect.mapError(mapStoreError("VibeStore.hasHumanReplyAfter")),
+        ),
+      personStoppedTurn: ({ threadId, turnId }) =>
+        sql<{ readonly found: number }>`
+          SELECT 1 AS found
+          FROM projection_turns AS turn
+          WHERE turn.thread_id = ${threadId}
+            AND turn.turn_id = ${turnId}
+            AND ${personStoppedTurn(sql, "turn")}
+          LIMIT 1
+        `.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.mapError(mapStoreError("VibeStore.personStoppedTurn")),
         ),
       hasCompletedTurnSince: ({ threadId, since }) =>
         sql<{ readonly found: number }>`

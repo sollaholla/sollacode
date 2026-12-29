@@ -14911,14 +14911,22 @@ export const make = Effect.gen(function* () {
             ? VIBE_RESTART_RESUME_GRACE_MS
             : VIBE_TURN_ERROR_GRACE_MS;
         if (observed.settledForMs < errorGraceMs) return;
+        // `cancelled` is not used here: Solla also records it when it interrupts a turn itself, for
+        // example to show a sign-in card, and it then stays for the rest of the attempt.
         // A failed read fails this pass, so an unknown stop is checked again and never resumed.
-        const stopRequested = store
-          .deployInterruption({
+        const stopRequested = Effect.gen(function* () {
+          const intent = yield* store.deployInterruption({
             releaseId: release.releaseId,
             threadId: deployThreadId,
             messageId: release.deployPromptMessageId,
-          })
-          .pipe(Effect.map((intent) => intent === "cancelled" || intent === "superseded"));
+          });
+          if (intent === "superseded") return true;
+          const turnId = latestTurn?.turnId ?? promptTurnId;
+          return (
+            turnId !== null &&
+            (yield* store.personStoppedTurn({ threadId: deployThreadId, turnId }))
+          );
+        });
         if (yield* stopRequested) {
           yield* reconcileInterruptedDeploy(
             "Deploy Agent chat was stopped before submitting a result.",
@@ -15015,9 +15023,7 @@ export const make = Effect.gen(function* () {
           `${VIBE_DEPLOY_CRASH_RESUME_PREFIX}${release.releaseId}:${randomSuffix()}`,
         );
         const claimed = yield* patchRelease(release, (latest, now) =>
-          sameDeployAttempt(latest, release) &&
-          latest.deployStopIntent !== "cancelled" &&
-          latest.deployStopIntent !== "superseded"
+          sameDeployAttempt(latest, release) && latest.deployStopIntent !== "superseded"
             ? {
                 ...latest,
                 deployPromptMessageId: resumeMsgId,
@@ -15036,7 +15042,9 @@ export const make = Effect.gen(function* () {
           messageId: resumeMsgId,
           text: resumeText,
           modelSelection: chat.modelSelection,
-          stillCurrent: deployAttemptCurrent(claimed),
+          stillCurrent: Effect.gen(function* () {
+            return (yield* deployAttemptCurrent(claimed)) && !(yield* stopRequested);
+          }),
         }).pipe(Effect.result);
         if (sent._tag === "Success") return;
         if (isUsageLockedError(sent.failure.message)) {

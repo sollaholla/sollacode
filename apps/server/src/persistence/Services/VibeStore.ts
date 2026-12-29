@@ -1442,6 +1442,14 @@ export interface VibeStoreShape {
     readonly since: string;
   }) => Effect.Effect<boolean, ProjectionRepositoryError>;
   /**
+   * Whether a person stopped this turn, or the chat after it. Interrupts of an earlier turn and
+   * session stops the server sent itself do not count.
+   */
+  readonly personStoppedTurn: (input: {
+    readonly threadId: ThreadId;
+    readonly turnId: TurnId;
+  }) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  /**
    * Whether any turn in the chat ended normally at or after `since`. A turn with a recorded
    * runtime error does not count: one that crashed before any output can be saved as completed.
    */
