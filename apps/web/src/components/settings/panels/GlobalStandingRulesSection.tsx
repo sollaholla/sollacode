@@ -24,6 +24,7 @@ import { usePrimaryEnvironment } from "../../../state/environments";
 import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { confirmInApp } from "../../ui/appConfirm";
 import { Button } from "../../ui/button";
 import { Textarea } from "../../ui/textarea";
 import { SettingsRow, SettingsSection } from "../settingsLayout";
@@ -219,6 +220,14 @@ export function GlobalStandingRulesSection() {
 
   async function handleImport(source: NativeGlobalRulesSource) {
     if (busyRef.current || environmentId === null || noAccess) return;
+    // Nothing can undo an import. Saved rules count even when the editor has been emptied.
+    if (savedRules.length > 0 || trimmedCurrent.length > 0) {
+      const confirmed = await confirmInApp(
+        `Replace the current rules with ${NATIVE_GLOBAL_RULES_SOURCE_META[source].label}? Anything saved or typed here will be lost.`,
+        { confirmLabel: "Replace" },
+      );
+      if (!confirmed || busyRef.current) return;
+    }
     busyRef.current = true;
     setBusyAction(source);
     setError(null);
