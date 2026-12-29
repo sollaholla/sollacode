@@ -286,6 +286,23 @@ describe("VibeScheduler Deploy Agent crash resume", () => {
     ),
   );
 
+  it.effect("does not wait forever on a session that still reads as running after the error", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const deploy = yield* launchTestDeploy("v1.0.0");
+        yield* crashTurn(world, deploy);
+        const shell = world.shells.get(deploy.threadId);
+        assert.ok(shell?.session);
+        world.shells.set(deploy.threadId, {
+          ...shell,
+          session: { ...shell.session, status: "running" },
+        });
+        yield* afterGrace(VIBE_TURN_ERROR_GRACE_MS);
+        yield* assertResumed(world, deploy, 1, 2);
+      }),
+    ),
+  );
+
   it.effect("fails without a hold when the resume crashes too, and Retry Deploy starts over", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {

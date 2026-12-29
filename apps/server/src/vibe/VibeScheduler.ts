@@ -14714,12 +14714,13 @@ export const make = Effect.gen(function* () {
         },
       );
 
-      const observed = yield* observeChat({
+      const observeDeployChat = observeChat({
         threadId: deployThreadId,
         messageId: release.deployPromptMessageId,
         dispatchedAt: release.deployPromptDispatchedAt,
         ignoreTrackedProcesses: true,
       });
+      const observed = yield* observeDeployChat;
       if (observed.kind === "missing-thread") {
         const deployState = yield* getThreadState(deployThreadId);
         yield* failDeploy(
@@ -15001,17 +15002,14 @@ export const make = Effect.gen(function* () {
         );
         // Preparing the prompt can take seconds. If the chat moved on or was stopped meanwhile,
         // the next pass judges it afresh.
-        const chat = Option.getOrNull(yield* getShell(deployThreadId));
+        const rechecked = yield* observeDeployChat;
         if (
-          chat === null ||
-          chat.latestTurn?.turnId !== latestTurn?.turnId ||
-          vibeThreadHasActiveTurn(chat) ||
-          chat.pendingWork != null ||
-          chat.hasPendingApprovals ||
-          chat.hasPendingUserInput ||
+          rechecked.kind !== "settled" ||
+          rechecked.shell.latestTurn?.turnId !== latestTurn?.turnId ||
           (yield* stopRequested)
         )
           return;
+        const chat = rechecked.shell;
         // Counted before it is sent, so a restart in between can never resume the same error twice.
         const resumeMsgId = MessageId.make(
           `${VIBE_DEPLOY_CRASH_RESUME_PREFIX}${release.releaseId}:${randomSuffix()}`,
