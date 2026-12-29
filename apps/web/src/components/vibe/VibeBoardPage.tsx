@@ -5796,7 +5796,8 @@ export function VibeBoardPage({
       ? describeVibeBoardHold({
           blocker,
           boardStatus: board?.status,
-          autoDequeue,
+          blockerWait: snapshot?.blockerWait,
+          blockerInterrupts: snapshot?.blockerInterrupts,
           items: snapshot?.items ?? [],
         })
       : "Other board work is paused until the blocker is resolved.");
@@ -5858,9 +5859,10 @@ export function VibeBoardPage({
         items: snapshot?.items ?? [],
         boardStatus: board?.status,
         autoDequeue,
+        blockerWait: snapshot?.blockerWait,
         nowMs: scheduleClockMs,
       }),
-    [autoDequeue, board?.status, scheduleClockMs, snapshot?.items],
+    [autoDequeue, board?.status, scheduleClockMs, snapshot?.blockerWait, snapshot?.items],
   );
   const stuckWaits = useSameEntriesWhileEqual<VibeItemId, VibeStuckCardWait>(
     new Map(

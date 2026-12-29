@@ -1908,12 +1908,14 @@ export const VibeBlockerWaitCause = orFutureKind(
       kind: Schema.Literal("memory"),
       inTheWay: Schema.optionalKey(VibeBlockerObstacle),
     }),
+    /** Its merge step waits for another one. `detail` says for which, without a full stop. */
+    Schema.Struct({ kind: Schema.Literal("merge"), detail: Schema.String }),
     /** Its next chat needs the account that the ticket `title` ran out of usage on. */
     Schema.Struct({ kind: Schema.Literal("usage-limit"), title: Schema.String }),
     /** A chat it needs itself is still stopping, or its last turn is still ending. */
     Schema.Struct({ kind: Schema.Literal("own-chat") }),
   ]),
-  ["resource", "slot", "memory", "usage-limit", "own-chat"],
+  ["resource", "slot", "memory", "merge", "usage-limit", "own-chat"],
 );
 export type VibeBlockerWaitCause = typeof VibeBlockerWaitCause.Type;
 

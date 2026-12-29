@@ -8671,7 +8671,7 @@ export const make = Effect.gen(function* () {
       for (const [projectId, wait] of waits) blockerWaits.set(projectId, wait);
       return Effect.forEach(updated, changed, { discard: true });
     });
-  /** The wait still counts while its ticket holds the board and has not started. */
+  /** The wait still counts while its ticket holds the board and has not started, or not merged. */
   const blockerWaitField = (
     projectId: ProjectId,
     items: ReadonlyArray<VibeItemRecord>,
@@ -8679,7 +8679,10 @@ export const make = Effect.gen(function* () {
     const wait = blockerWaits.get(projectId);
     if (wait === undefined) return {};
     const item = items.find(({ itemId }) => itemId === wait.itemId);
-    const waiting = item?.status === "queued" || item?.status === "waiting-resource";
+    const waiting =
+      item?.status === "queued" ||
+      item?.status === "waiting-resource" ||
+      item?.status === "merging";
     return waiting && vibeAllocationRank(item).blocker !== null ? { blockerWait: wait } : {};
   };
   /** Waits for memory or a missing folder name no size, and freeing space ends neither. */

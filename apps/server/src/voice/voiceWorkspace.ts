@@ -290,11 +290,12 @@ export const makeVoiceWorkspace = Effect.gen(function* () {
     ticket: string | undefined,
   ) {
     const project = yield* findBoardProject(speaksFor, projectName);
-    const { board, items } = yield* boards.snapshot(project.projectId);
+    const { board, items, blockerWait } = yield* boards.snapshot(project.projectId);
     const stuckWaits = findVibeStuckWaits({
       items,
       boardStatus: board.status,
       autoDequeue: board.autoDequeue !== false,
+      blockerWait,
       nowMs: yield* Clock.currentTimeMillis,
     });
     const row = (item: VibeItem) => ticketRow(item, stuckWaits.get(item.itemId));

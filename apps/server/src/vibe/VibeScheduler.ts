@@ -11879,6 +11879,18 @@ export const make = Effect.gen(function* () {
           yield* freeDevices({ blockersOnly: true });
         }
         for (const { board, item: blocker } of blockers) {
+          if (blocker.status === "merging") {
+            const wait = mergeWaits.get(blocker.itemId);
+            if (wait) {
+              yield* reportWait(
+                blocker,
+                wait.reason === "pending-interrupts"
+                  ? { kind: "own-chat" }
+                  : { kind: "merge", detail: wait.detail },
+              );
+            }
+            continue;
+          }
           if (blocker.status !== "queued" && blocker.status !== "waiting-resource") continue;
           if (!(yield* canClaim(blocker))) {
             const paused = yield* boards.usagePauseKeepingBlocker(blocker);

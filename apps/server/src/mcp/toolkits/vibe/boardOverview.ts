@@ -352,6 +352,7 @@ export function vibeBoardOverviewReply(input: {
     items: snapshot.items,
     boardStatus: snapshot.board.status,
     autoDequeue: snapshot.board.autoDequeue !== false,
+    blockerWait: snapshot.blockerWait,
     nowMs,
   });
   const candidates = ordered
