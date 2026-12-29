@@ -209,6 +209,7 @@ export function ReleaseHistoryRow({
   onDeployRelease,
   onCancelAutoDeploy,
   onAcknowledgeDeployFailure,
+  onMarkDeployed,
   onResumePausedDeploy,
   onStopPausedDeploy,
   onOpenThread,
@@ -235,6 +236,10 @@ export function ReleaseHistoryRow({
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
   readonly onAcknowledgeDeployFailure?:
     | ((entry: VibeReleaseHistoryEntry) => Promise<void>)
+    | undefined;
+  /** Asks the owner to confirm that this failed deploy's release is live. */
+  readonly onMarkDeployed?:
+    | ((entry: VibeReleaseHistoryEntry, trigger: HTMLElement) => void)
     | undefined;
   readonly onResumePausedDeploy?: ((entry: VibeReleaseHistoryEntry) => Promise<void>) | undefined;
   readonly onStopPausedDeploy?:
@@ -314,6 +319,7 @@ export function ReleaseHistoryRow({
   const unacknowledgedFailure =
     !supersededByDeploy && !blockedByNewerDeploy && hasUnacknowledgedDeployFailure(entry);
   const canAcknowledgeFailure = unacknowledgedFailure && onAcknowledgeDeployFailure !== undefined;
+  const canMarkDeployed = entry.canMarkDeployed === true && onMarkDeployed !== undefined;
   const isDeployInFlight = deployingReleaseId === entry.releaseId;
   const isPausedDeploy = entry.deployStatus === "running" && entry.deployPaused != null;
   const isSettlingQueuedDeploy = entry.deployStatus === "queued" && Boolean(entry.deployNotBefore);
@@ -332,7 +338,7 @@ export function ReleaseHistoryRow({
     blockedByNewerDeploy,
     uncertifiedCarrierLabel,
   );
-  const bindAcknowledgeButton = useCallback((button: HTMLButtonElement | null) => {
+  const bindRemovedOnSuccess = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
     return () => {
       if (document.activeElement === button) statusRef.current?.focus({ preventScroll: true });
@@ -649,6 +655,7 @@ export function ReleaseHistoryRow({
       ) : null}
 
       {canAcknowledgeFailure ||
+      canMarkDeployed ||
       canResumePausedDeploy ||
       canStopPausedDeploy ||
       canTriggerDeploy ||
@@ -734,12 +741,25 @@ export function ReleaseHistoryRow({
               type="button"
               size="xs"
               variant="outline"
-              ref={bindAcknowledgeButton}
+              ref={bindRemovedOnSuccess}
               aria-label={`Clear deploy alert for ${releaseLabel}`}
               aria-disabled={pending}
               onClick={() => void clearDeployAlert()}
             >
               {pending ? "Clearing alert…" : "Clear deploy alert"}
+            </Button>
+          ) : null}
+          {canMarkDeployed ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              ref={bindRemovedOnSuccess}
+              disabled={busy || pending || isOptimisticallyQueued}
+              aria-label={`Mark as deployed: ${releaseLabel}`}
+              onClick={(event) => onMarkDeployed(entry, event.currentTarget)}
+            >
+              Mark as deployed
             </Button>
           ) : null}
           {showActiveDeployStatusButton ? (
@@ -786,6 +806,7 @@ type DeployDetailsEntry = Pick<
   | "deployDrain"
   | "deployAbandonedAt"
   | "deployAbandonNote"
+  | "deployCorrection"
 > & {
   readonly deployPaused?: VibeReleaseHistoryEntry["deployPaused"] | undefined;
   readonly deployApprovalRequired?: boolean | undefined;
@@ -804,10 +825,15 @@ function DeployDetails({
 }) {
   if (hideApprovalDetails) return null;
   const started = entry.deployStartedAt ? formatShortTimestamp(entry.deployStartedAt) : null;
-  const completed = entry.deployCompletedAt ? formatShortTimestamp(entry.deployCompletedAt) : null;
+  // A corrected deploy ended when it was marked failed. The record that it is live came later.
+  const correction = entry.deployStatus === "succeeded" ? (entry.deployCorrection ?? null) : null;
+  const completedAt = correction ? correction.failedAt : entry.deployCompletedAt;
+  const completed = completedAt ? formatShortTimestamp(completedAt) : null;
   const completedLabel =
     entry.deployStatus === "succeeded"
-      ? "Completed"
+      ? correction
+        ? "Marked failed"
+        : "Completed"
       : entry.deployStatus === "failed"
         ? "Failed"
         : entry.deployApprovalRequired === true
@@ -890,14 +916,17 @@ function DeployDetails({
           />
         </div>
       ) : null}
+      {correction ? <DeployCorrectionDetails correction={correction} /> : null}
       {entry.deployDrain ? (
         <DeployDrainDetails drain={entry.deployDrain} onOpenThread={onOpenThread} />
       ) : null}
-      {entry.deploySummary && entry.deploySummary.trim() !== entry.deployError?.trim() ? (
+      {entry.deploySummary &&
+      entry.deploySummary.trim() !== (correction?.error ?? entry.deployError)?.trim() ? (
         <div
           className={cn(
             "rounded-lg border px-2.5 py-2 text-caption leading-snug wrap-anywhere text-foreground/90",
-            entry.deployStatus === "succeeded"
+            // The owner's word adds no summary, so the one shown is still the failed deploy's.
+            entry.deployStatus === "succeeded" && correction?.recordedBy !== "owner"
               ? "border-emerald-500/25 bg-emerald-500/8"
               : "border-border/70 bg-muted/35",
           )}
@@ -910,6 +939,37 @@ function DeployDetails({
           />
         </div>
       ) : null}
+    </>
+  );
+}
+
+/** The failure a deploy was first marked with, then who recorded that it was live after all. */
+function DeployCorrectionDetails({
+  correction,
+}: {
+  readonly correction: NonNullable<VibeReleaseHistoryEntry["deployCorrection"]>;
+}) {
+  return (
+    <>
+      {correction.error ? (
+        <div className="rounded-lg border border-border/70 bg-muted/35 px-2.5 py-2 text-caption leading-snug text-muted-foreground wrap-anywhere">
+          <p className="mb-0.5 font-medium">Original failure</p>
+          <VibeCollapsibleText
+            text={correction.error}
+            expandLabel="Show full error"
+            maxExpandedHeightClassName="max-h-60"
+          />
+        </div>
+      ) : null}
+      <p
+        data-slot="deploy-correction"
+        className="text-caption leading-snug text-muted-foreground wrap-anywhere"
+      >
+        Recorded as deployed{" "}
+        <time dateTime={correction.recordedAt}>{formatShortTimestamp(correction.recordedAt)}</time>{" "}
+        by {correction.recordedBy === "owner" ? "the owner" : "the Deploy Agent"}
+        {correction.note ? `: ${redactSensitiveTextInline(correction.note)}` : "."}
+      </p>
     </>
   );
 }

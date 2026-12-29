@@ -4833,6 +4833,34 @@ describe("VibeScheduler redeploy after a landed recovery", () => {
     ),
   );
 
+  it.effect("finishes a waiting recovery when its failed deploy is recorded as deployed", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const repair = yield* auditingRepair(world);
+        yield* boards.updateBoard({ projectId, deployPrompt: null });
+        yield* approveRelease(repair.releaseThreadId);
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(repair.itemId)).status, "needs-you");
+
+        const failed = yield* releaseOf(repair.releaseId);
+        yield* boards.markReleaseDeployed({
+          projectId,
+          releaseId: repair.releaseId,
+          deployCompletedAt: failed.deployCompletedAt,
+          deployThreadId: failed.deployThreadId,
+        });
+        const done = yield* getItem(repair.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.isNull(done.attention);
+        assert.ok(done.mergedCommit);
+        yield* scheduler.drain;
+        assert.lengthOf(deployTurns(world), repair.turnsBefore);
+      }),
+    ),
+  );
+
   it.effect("asks for the owner when the board was paused before a stopped landing", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {

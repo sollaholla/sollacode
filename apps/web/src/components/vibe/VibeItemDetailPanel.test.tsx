@@ -58,6 +58,7 @@ const fixture = vi.hoisted(() => ({
   rejectReleaseItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   cancelMerge: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   decideHold: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  markReleaseDeployed: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   steerItem: vi.fn(
     async (_args?: unknown) =>
       ({
@@ -153,6 +154,7 @@ vi.mock("../../state/vibe", () => ({
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
     revokeResourceLease: { _tag: "revokeResourceLease" },
     decideHold: { _tag: "decideHold" },
+    markReleaseDeployed: { _tag: "markReleaseDeployed" },
   },
 }));
 
@@ -175,6 +177,7 @@ vi.mock("../../state/use-atom-command", () => ({
         rejectReleaseItem: fixture.rejectReleaseItem,
         cancelMerge: fixture.cancelMerge,
         decideHold: fixture.decideHold,
+        markReleaseDeployed: fixture.markReleaseDeployed,
         startItem: fixture.startItem,
         clearMergeWait: fixture.clearMergeWait,
         continueAnyway: fixture.continueAnyway,
@@ -5356,6 +5359,79 @@ describe("VibeItemDetailPanel ways out of a stuck merge or deploy hold", () => {
         environmentId: ENV_ID,
         input: { itemId: ITEM_ID, abandonDeploy: true },
       });
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("records the failed deploy a recovery item repairs as deployed", async () => {
+    fixture.markReleaseDeployed.mockClear();
+    const releaseId = "rel-acme-0118" as never;
+    const deployRecovery = {
+      releaseId,
+      targetBranch: "main",
+      deployThreadId: "vibe-deploy:acme" as ThreadId,
+      failedAt: "2026-12-10T09:00:00.000Z",
+      reason: "The Deploy Agent stopped before it reported a result.",
+      manual: false,
+    };
+    const release = {
+      releaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v1.0.18" as never,
+      status: "shipped" as const,
+      autoApproved: false,
+      itemIds: [],
+      itemTitles: [],
+      landedCommits: [],
+      createdAt: "2026-12-10T08:00:00.000Z",
+      shippedAt: "2026-12-10T08:00:00.000Z",
+      deployStatus: "failed" as const,
+      deployThreadId: "vibe-deploy:acme" as ThreadId,
+      deploySummary: null,
+      deployError: "Exit code 1",
+      deployStartedAt: "2026-12-10T08:30:00.000Z",
+      deployCompletedAt: "2026-12-10T09:00:00.000Z",
+      deployFailureAcknowledgedAt: null,
+      deployedCommit: "d".repeat(40) as never,
+      canMarkDeployed: true,
+    };
+    const item = makeItem({ status: "working", mergePriority: true, deployRecovery });
+    const panel = await renderPanel({
+      item,
+      recentReleases: [release],
+      onOpenDeployHistory: () => {},
+    });
+    try {
+      const section = panel.container.querySelector<HTMLElement>('[aria-label="Deploy recovery"]')!;
+      expect(buttonLabels(section)).toEqual(
+        expect.arrayContaining(["Open Merge History", "Mark as deployed"]),
+      );
+      await click(section, "Mark as deployed");
+      const dialog = document.body.querySelector<HTMLElement>(
+        "[data-testid='vibe-mark-deployed-dialog']",
+      )!;
+      expect(dialog.textContent).toContain("Mark v1.0.18 as deployed?");
+      expect(dialog.textContent).toContain("d".repeat(40));
+      await click(dialog, "Mark as deployed");
+      expect(fixture.markReleaseDeployed).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          releaseId,
+          deployCompletedAt: release.deployCompletedAt,
+          deployThreadId: release.deployThreadId,
+        },
+      });
+
+      // Merge History keeps the choice for a shared hold, and a finished item needs none.
+      await panel.rerender({
+        item: { ...item, deployRecovery: { ...deployRecovery, capacityHold: true } },
+      });
+      expect(buttonLabels(panel.container)).not.toContain("Mark as deployed");
+      await panel.rerender({ item: { ...item, status: "done" } });
+      expect(buttonLabels(panel.container)).not.toContain("Mark as deployed");
     } finally {
       await panel.unmount();
     }

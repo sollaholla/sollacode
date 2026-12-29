@@ -1958,6 +1958,59 @@ vibeDeployRouting.layer((it) => {
       assert.isNull(Option.getOrThrow(yield* store.getRelease(second.releaseId)).deployExecution);
     }),
   );
+
+  it.effect("refuses every turn for a deploy that is not running and names the ways out", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const store = yield* VibeStore;
+      const adapter = vibeDeployRouting.codex;
+      adapter.startSession.mockClear();
+      const now = "2026-06-01T12:00:00.000Z";
+      const refusal = Effect.fn("test.refusal")(function* (
+        deployStatus: "failed" | "queued" | "succeeded" | null,
+      ) {
+        const id = `gate-${deployStatus ?? "none"}`;
+        const threadId = asThreadId(`vibe-deploy:${id}:example`);
+        yield* store.insertRelease({
+          ...makeInitialReleaseRecord({
+            releaseId: VibeReleaseId.make(id),
+            projectId: ProjectId.make("deploy-project"),
+            workspaceRoot: "/Users/me/acme",
+            baseBranch: null,
+            releaseVersion: null,
+            status: "shipped",
+            autoApproved: false,
+            itemIds: [],
+            itemTitles: [],
+            landedCommits: [],
+            createdAt: now,
+            shippedAt: now,
+          }),
+          deployStatus,
+          deployThreadId: threadId,
+        });
+        const error = yield* Effect.flip(
+          provider.startSession(threadId, {
+            threadId,
+            providerInstanceId: codexInstanceId,
+            cwd: "/Users/me/acme",
+            runtimeMode: "full-access",
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+          }),
+        );
+        return error.message;
+      });
+      const failed = yield* refusal("failed");
+      assert.include(failed, "If the release is live, use Mark as deployed in Merge → Deploy.");
+      assert.include(failed, "If it isn't, use Retry Deploy.");
+      for (const status of ["queued", "succeeded", null] as const) {
+        const message = yield* refusal(status);
+        assert.include(message, "requires approval before starting another provider turn");
+        assert.notInclude(message, "Mark as deployed");
+      }
+      assert.lengthOf(adapter.startSession.mock.calls, 0);
+    }),
+  );
 });
 
 it.effect("ProviderServiceLive catches stopAll failures during shutdown", () =>

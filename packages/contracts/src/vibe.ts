@@ -1678,6 +1678,25 @@ export const VibeDeployPause = Schema.Struct({
 });
 export type VibeDeployPause = typeof VibeDeployPause.Type;
 
+/** Who recorded that a deploy first marked failed had in fact succeeded. */
+export const VibeDeployCorrectionSource = Schema.Literals(["owner", "deploy-agent"]);
+export type VibeDeployCorrectionSource = typeof VibeDeployCorrectionSource.Type;
+
+/**
+ * Kept on a deploy that was marked failed and later recorded as deployed, so history
+ * shows both.
+ */
+export const VibeDeployCorrection = Schema.Struct({
+  /** When the attempt was marked failed (`null` when that failure had no recorded time). */
+  failedAt: Schema.NullOr(IsoDateTime),
+  /** The error it was marked failed with. */
+  error: Schema.NullOr(Schema.String),
+  recordedAt: IsoDateTime,
+  recordedBy: VibeDeployCorrectionSource,
+  note: Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH))),
+});
+export type VibeDeployCorrection = typeof VibeDeployCorrection.Type;
+
 /** Why a shipped release deliberately carries no version label. */
 export const VibeReleaseVersionSkip = Schema.Literal("no-build-changes");
 export type VibeReleaseVersionSkip = typeof VibeReleaseVersionSkip.Type;
@@ -1767,6 +1786,13 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   deployAbandonNote: Schema.optionalKey(
     Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH))),
   ),
+  /** Set on a succeeded deploy that was first marked failed. */
+  deployCorrection: Schema.optionalKey(Schema.NullOr(VibeDeployCorrection)),
+  /**
+   * True when the server would record this failed deploy as deployed if the owner says it is
+   * live. Absent on servers that cannot.
+   */
+  canMarkDeployed: Schema.optionalKey(Schema.Boolean),
   /** True when a strictly newer release in the same workspace and branch has already deployed successfully. */
   supersededByDeploy: Schema.optionalKey(Schema.Boolean),
   /** True when a strictly newer release in the same workspace and branch is currently queued or running a deploy. */
@@ -1806,6 +1832,7 @@ export const VibeDeployAttempt = Schema.Struct({
   deployFailureAcknowledgedAt: VibeReleaseHistoryEntry.fields.deployFailureAcknowledgedAt,
   deployAbandonedAt: VibeReleaseHistoryEntry.fields.deployAbandonedAt,
   deployAbandonNote: VibeReleaseHistoryEntry.fields.deployAbandonNote,
+  deployCorrection: VibeReleaseHistoryEntry.fields.deployCorrection,
 });
 export type VibeDeployAttempt = typeof VibeDeployAttempt.Type;
 
@@ -3130,6 +3157,15 @@ export const VibeReleaseAcknowledgeDeployFailureInput = Schema.Struct({
 });
 export type VibeReleaseAcknowledgeDeployFailureInput =
   typeof VibeReleaseAcknowledgeDeployFailureInput.Type;
+
+/** Records a deploy that was marked failed as deployed, because its release is live. */
+export const VibeReleaseMarkDeployedInput = Schema.Struct({
+  ...VibeReleaseAcknowledgeDeployFailureInput.fields,
+  note: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH))),
+  ),
+});
+export type VibeReleaseMarkDeployedInput = typeof VibeReleaseMarkDeployedInput.Type;
 
 export const VibeResumePausedDeployInput = Schema.Struct({
   projectId: Schema.optionalKey(ProjectId),

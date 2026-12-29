@@ -318,6 +318,7 @@ import {
   listPriorityPauseOrder,
   CLEARED_RELEASE_AUDIT_FIELDS,
   clearCancelledVibeDeploy,
+  vibeDeployAttempt,
   releaseLabel,
   hasBuilderDelivery,
   isLatestReleaseCheck,
@@ -408,6 +409,7 @@ import {
   ownerSteeringFromNotes,
   vibeAdvisorStartPrompt,
   vibeAdvisorStuckPrompt,
+  deployAttemptRule,
   vibeDeployAgentNudgePrompt,
   vibeDeployAgentPrompt,
   vibeDeployAgentResumePrompt,
@@ -668,9 +670,10 @@ const parsePrefixedSharedRecoveryAttempt = (
 };
 const VIBE_REVIEW_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-shared-recovery:`;
 const VIBE_DEPLOY_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-shared-recovery:`;
-const VIBE_DEPLOY_SHARED_RECOVERY =
+const vibeDeploySharedRecovery = (attempt: string) =>
   sharedReplyMissingLead +
-  " Continue the deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.";
+  " Continue the deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.\n" +
+  deployAttemptRule(attempt);
 const VIBE_RELEASE_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release-shared-recovery:`;
 const VIBE_RELEASE_SHARED_RECOVERY =
   sharedReplyMissingLead +
@@ -13892,6 +13895,7 @@ export const make = Effect.gen(function* () {
       projectTitle: context.title,
       workspaceRoot,
       releaseId: release.releaseId,
+      attempt: vibeDeployAttempt(release),
       releaseVersion: release.deployedCommit
         ? displayDeployRef(release.releaseVersion?.slice(0, 160) ?? null)
         : (release.releaseVersion ?? null),
@@ -14675,7 +14679,7 @@ export const make = Effect.gen(function* () {
               commandId: `vibe-deploy-reattach:${deployThreadId}:${randomSuffix()}`,
               threadId: deployThreadId,
               messageId: reattachMsgId,
-              text: "A verified surviving deploy worker for this deploy and commit is still running after a host interruption. Reattach to that existing worker without launching a duplicate deployment, wait for its final status, then call `vibe_submit_deploy_result` and end with AGENT_STOP.",
+              text: `A verified surviving deploy worker for this deploy and commit is still running after a host interruption. Reattach to that existing worker without launching a duplicate deployment, wait for its final status, then call \`vibe_submit_deploy_result\` and end with AGENT_STOP.\n${deployAttemptRule(vibeDeployAttempt(release))}`,
               modelSelection: deployModel,
               stillCurrent: deployAttemptCurrent(release),
             }).pipe(Effect.result);
@@ -14919,7 +14923,7 @@ export const make = Effect.gen(function* () {
             commandId: `vibe-deploy-shared-recovery:${deployThreadId}:attempt-${nextAttempt}:${randomSuffix()}`,
             threadId: deployThreadId,
             messageId: recoveryMsgId,
-            text: VIBE_DEPLOY_SHARED_RECOVERY,
+            text: vibeDeploySharedRecovery(vibeDeployAttempt(release)),
             modelSelection: deployModel,
             stillCurrent: deployAttemptCurrent(release),
           }).pipe(Effect.result);
@@ -14981,7 +14985,7 @@ export const make = Effect.gen(function* () {
           commandId: `vibe-deploy-nudge:${deployThreadId}:${randomSuffix()}`,
           threadId: deployThreadId,
           messageId: nudgeId,
-          text: vibeDeployAgentNudgePrompt(),
+          text: vibeDeployAgentNudgePrompt(vibeDeployAttempt(release)),
           modelSelection: deployModel,
           stillCurrent: deployAttemptCurrent(release),
         }).pipe(Effect.result);

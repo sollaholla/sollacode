@@ -624,6 +624,7 @@ vi.mock("../../state/vibe", () => ({
     shipRelease: { _tag: "shipRelease" },
     deployRelease: { _tag: "deployRelease" },
     acknowledgeDeployFailure: { _tag: "acknowledgeDeployFailure" },
+    markReleaseDeployed: { _tag: "markReleaseDeployed" },
     resumePausedDeploy: { _tag: "resumePausedDeploy" },
     stopPausedDeploy: { _tag: "stopPausedDeploy" },
     acceptItem: { _tag: "acceptItem" },

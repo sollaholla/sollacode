@@ -950,6 +950,8 @@ export function describeSollaToolCall(
           return described("task", "Updated Vibe board settings");
         case "deploy_release":
           return described("rocket", "Triggered deployment");
+        case "mark_release_deployed":
+          return described("task", "Recorded a deployment as live");
         case "acknowledge_deploy_failure":
           return described("task", "Acknowledged a deployment failure");
         case "revoke_resource_lease":

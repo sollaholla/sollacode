@@ -173,6 +173,7 @@ import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { usePendingActionGuard } from "./usePendingActionGuard";
 import { VibeBlockerTag } from "./VibeBlockerTag";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeMarkDeployedDialog } from "./VibeMarkDeployedDialog";
 import { resolveDeployRecoveryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
 import { VibeRoleChatButtonContent, VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
@@ -1142,6 +1143,18 @@ export function VibeItemDetailPanel({
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const inspectReleaseButtonRef = useRef<HTMLButtonElement>(null);
   const deployHistoryButtonRef = useRef<HTMLButtonElement>(null);
+  const markDeployedButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [markDeployedEntry, setMarkDeployedEntry] = useState<VibeReleaseHistoryEntry | null>(null);
+  // The button goes away once the deploy is recorded, so focus moves on to its neighbour.
+  const bindMarkDeployedButton = useCallback((button: HTMLButtonElement | null) => {
+    markDeployedButtonRef.current = button;
+    return () => {
+      markDeployedButtonRef.current = null;
+      if (button !== null && document.activeElement === button) {
+        deployHistoryButtonRef.current?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
   const setPanelRef = useCallback((node: HTMLElement | null) => {
     panelRef.current = node;
   }, []);
@@ -1466,6 +1479,13 @@ export function VibeItemDetailPanel({
       }),
     [heldDeployReleaseIds, recentReleases],
   );
+  /** The failed deploy this item repairs, while the owner can still record it as deployed. */
+  const markableRelease =
+    item.deployRecovery && !item.deployRecovery.capacityHold && item.status !== "done"
+      ? recentReleases?.find(
+          (entry) => entry.releaseId === item.deployRecovery?.releaseId && entry.canMarkDeployed,
+        )
+      : undefined;
   const abandonsDeploy = heldDeployLabels.length > 0;
   const deleteConsequence = !item.worktreePath
     ? null
@@ -3548,6 +3568,18 @@ export function VibeItemDetailPanel({
                     </VibeRoleChatButtonContent>
                   </Button>
                 ) : null}
+                {markableRelease ? (
+                  <Button
+                    ref={bindMarkDeployedButton}
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    className={detailActionNeutralClass}
+                    onClick={() => setMarkDeployedEntry(markableRelease)}
+                  >
+                    Mark as deployed
+                  </Button>
+                ) : null}
               </div>
               <VibeHoldDecisionControls
                 environmentId={environmentId}
@@ -4731,6 +4763,15 @@ export function VibeItemDetailPanel({
           </div>
         ) : null}
       </Surface>
+
+      {markDeployedEntry ? (
+        <VibeMarkDeployedDialog
+          environmentId={environmentId}
+          entry={markDeployedEntry}
+          finalFocus={() => markDeployedButtonRef.current ?? deployHistoryButtonRef.current}
+          onClose={() => setMarkDeployedEntry(null)}
+        />
+      ) : null}
 
       <Dialog
         open={effectivePendingAcceptReview !== null}
