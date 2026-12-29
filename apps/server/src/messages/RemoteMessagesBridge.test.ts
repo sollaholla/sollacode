@@ -119,6 +119,8 @@ const makeComputers = Effect.fn("makeComputers")(function* (
       [...new Set(host.nudges.map(({ commandId }) => commandId as string))].map((id) =>
         id.startsWith("texting-enabled:") ? "on" : "off",
       ),
+    /** Every note sent, repeats included. */
+    sent: () => host.nudges.length,
     /** The Mac's server starts again on the same database. */
     restart: Effect.gen(function* () {
       bridge = yield* start;
@@ -236,6 +238,7 @@ it.effect("delivers a turn-off its computer missed, once, after a restart and a 
     yield* mac.poll(false);
     yield* mac.poll();
     expect(mac.kinds()).toEqual(["on", "off"]);
+    expect(mac.sent()).toBe(2);
     expect((yield* mac.agent())?.textingNote).toBeUndefined();
     expect(yield* mac.savedRoutes).toBe(0);
   }),
