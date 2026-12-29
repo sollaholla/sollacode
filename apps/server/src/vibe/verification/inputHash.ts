@@ -1713,6 +1713,23 @@ function hashInputSet(input: {
 }
 
 /**
+ * `extractTsSpecifiers`, once per file for as long as its reader lives. The
+ * checks at one commit share most of their files, and scanning them is most of
+ * the work of a fingerprint.
+ */
+const tsSpecifiersOnce = (reader: CommitTreeReader, oid: string, source: string) => {
+  let known = tsSpecifiersByReader.get(reader);
+  if (!known) tsSpecifiersByReader.set(reader, (known = new Map()));
+  let parsed = known.get(oid);
+  if (!parsed) known.set(oid, (parsed = extractTsSpecifiers(source)));
+  return parsed;
+};
+const tsSpecifiersByReader = new WeakMap<
+  CommitTreeReader,
+  Map<string, ReturnType<typeof extractTsSpecifiers>>
+>();
+
+/**
  * Computes a deterministic, fail-closed `InputFingerprint` for one check at one
  * verified commit.
  */
@@ -2949,7 +2966,7 @@ export async function computeInputHash(
     }
 
     if (lang === "ts") {
-      const parsed = extractTsSpecifiers(sourceText);
+      const parsed = tsSpecifiersOnce(reader, resolvedEntry.resolvedOid, sourceText);
       if (!parsed.ok) return fallback(`${parsed.reason} in ${item.path}`);
       const tsConfig = await loadTsConfigForDir(currentDir);
       const workspacePkgs = await ensureTsWorkspacePackages();

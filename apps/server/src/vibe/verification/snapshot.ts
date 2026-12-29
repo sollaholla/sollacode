@@ -661,8 +661,10 @@ function startObjectProcess(store: ObjectStore, format: ObjectFormat) {
       }
     },
     bytes: async (length: number) => {
-      while (buffered < length) await more();
-      return consume(length);
+      for (;;) {
+        if (buffered >= length) return consume(length);
+        await more();
+      }
     },
     expire: () => {
       timedOut = true;
