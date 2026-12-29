@@ -493,6 +493,21 @@ layer("VmAgentCollaborationStore", (it) => {
       assert.isTrue(Option.isSome(secondClaim));
       assert.strictEqual(Option.getOrThrow(secondClaim).task.taskId, second.delegation.taskId);
 
+      // A follow-up that re-arms a worker's task mid-run must not produce a
+      // second live run of the same delegation.
+      yield* collaboration.appendMessage({
+        messageId: VmAgentDelegationMessageId.make("serialization-followup"),
+        delegationId: first.delegation.delegationId,
+        sender: "source-agent",
+        senderVmAgentId: agent.vmAgentId,
+        kind: "note",
+        delivery: "pending",
+        text: "Also cover the corner case.",
+        createdAt: claimAt,
+        incrementFollowup: true,
+        nextStatus: "queued",
+      });
+
       // The agent's own chat is free while its workers run elsewhere, but
       // still takes one of its own turns at a time.
       const ordinaryClaim = yield* workspace.claimNextDue({
@@ -527,6 +542,27 @@ layer("VmAgentCollaborationStore", (it) => {
         Option.getOrThrow(ordinaryAfter).task.taskId,
         "serialization-ordinary-two",
       );
+
+      // Once the worker's live run settles, the scheduler re-queues the
+      // pending follow-up (same order as the drain) and it is claimed.
+      yield* workspace.completeRun({
+        runId: Option.getOrThrow(firstClaim).run.runId,
+        status: "completed",
+        turnId: "delegation-turn-first",
+        resultSummary: "Done",
+        error: null,
+        completedAt: claimAt,
+      });
+      yield* collaboration.requeuePendingFollowup({
+        delegationId: first.delegation.delegationId,
+        updatedAt: claimAt,
+      });
+      const followupClaim = yield* workspace.claimNextDue({
+        runId: VmAgentTaskRunId.make("delegation-run-followup"),
+        now: claimAt,
+      });
+      assert.isTrue(Option.isSome(followupClaim));
+      assert.strictEqual(Option.getOrThrow(followupClaim).task.taskId, first.delegation.taskId);
     }),
   );
 

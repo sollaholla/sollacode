@@ -18,4 +18,13 @@ export default Effect.gen(function* () {
     WHERE status IN ('queued', 'booting', 'running')
       AND task_id NOT LIKE 'delegation-task:%'
   `;
+  // A follow-up re-arms its delegation task while the worker's current run may
+  // still be live; this keeps that from ever producing two live runs of one
+  // delegation, which would race prompts into the same worker thread.
+  yield* sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_vm_agent_task_runs_one_active_per_delegation
+    ON vm_agent_task_runs(task_id)
+    WHERE status IN ('queued', 'booting', 'running')
+      AND task_id LIKE 'delegation-task:%'
+  `;
 });

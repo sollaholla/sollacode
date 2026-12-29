@@ -10,7 +10,7 @@ When a Codex subagent views an image, the parent turn's work log shows a preview
 
 ## How many run at once
 
-The cap on simultaneous Codex subagents is Codex's own, not this app's: a session allows a fixed number of concurrent agent threads including the main one (four on current Codex builds). To raise it for an instance, add a config override to **Settings → Providers → Codex → Launch arguments**:
+The cap on simultaneous Codex subagents is Codex's own, not this app's: a session allows a fixed number of concurrent agent threads including the main one (sessions report four by default). To raise it for an instance, add a config override to **Settings → Providers → Codex → Launch arguments**:
 
 ```
 -c features.multi_agent_v2.max_concurrent_threads_per_session=8

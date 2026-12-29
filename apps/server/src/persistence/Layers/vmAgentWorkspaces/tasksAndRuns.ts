@@ -206,15 +206,23 @@ export function makeVmAgentTasksAndRunsStore(
         -- each delegation runs in its own worker thread, its simultaneity is
         -- bounded by the family's active-children ceiling, and the thread work
         -- scheduler's automatic-turn caps pace how many turns actually run.
-        AND (
-          task.task_id LIKE 'delegation-task:%'
-          OR NOT EXISTS (
-            SELECT 1 FROM vm_agent_task_runs AS active_run
-            WHERE active_run.vm_agent_id = task.vm_agent_id
-              AND active_run.status IN ('queued', 'booting', 'running')
-              AND active_run.task_id NOT LIKE 'delegation-task:%'
-          )
-        )
+        AND CASE
+          WHEN task.task_id LIKE 'delegation-task:%' THEN
+            -- A pending follow-up re-arms the task while the worker's current
+            -- run may still be live; one live run per delegation at a time.
+            NOT EXISTS (
+              SELECT 1 FROM vm_agent_task_runs AS own_run
+              WHERE own_run.task_id = task.task_id
+                AND own_run.status IN ('queued', 'booting', 'running')
+            )
+          ELSE
+            NOT EXISTS (
+              SELECT 1 FROM vm_agent_task_runs AS active_run
+              WHERE active_run.vm_agent_id = task.vm_agent_id
+                AND active_run.status IN ('queued', 'booting', 'running')
+                AND active_run.task_id NOT LIKE 'delegation-task:%'
+            )
+        END
         -- A stopped agent's due work stays due (next_run_at untouched) but is
         -- never claimed; it resumes the moment the agent is started again.
         AND NOT EXISTS (
