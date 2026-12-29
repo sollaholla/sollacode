@@ -334,7 +334,9 @@ export function describeVibeComputerWait(
 }
 
 /** True when an item waits for the computer and none of its own chats still runs. */
-const onlyWaitsForVibeComputer = ({ computerWait }: Partial<Pick<VibeItem, "computerWait">>) =>
+export const onlyWaitsForVibeComputer = ({
+  computerWait,
+}: Partial<Pick<VibeItem, "computerWait">>): boolean =>
   computerWait !== undefined && computerWait.agentRunning !== true;
 
 /** Opens the pause older versions made for a check the computer stayed too busy to answer. */

@@ -42,6 +42,7 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStore } from "../persistence/Services/VibeStore.ts";
 import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
+import { HOST_MEMORY_CACHE_MS } from "./hostMemory.ts";
 import { VibeBoards } from "./VibeBoards.ts";
 import {
   VIBE_RUNNER_ATTEMPTS_AT_ONCE,
@@ -80,6 +81,7 @@ import {
   runGit,
   setUp,
   settleTurn,
+  spaceWaitOf,
   startItem,
   submitInspected,
   turnStarts,
@@ -3561,14 +3563,10 @@ describe("VibeScheduler on a busy computer", () => {
   });
 
   /** Queues a ticket whose merge needs work, which holds the board. */
-  const queueBlocker = Effect.gen(function* () {
-    const blocker = yield* (yield* VibeBoards).createItem({
-      projectId,
-      title: "Fix the build",
-      description: "[inspection] Inspect the build script.",
-    });
+  /** Makes an item's merge need work, so that it holds the board and goes first. */
+  const letGoFirst = Effect.fn("test.letGoFirst")(function* (itemId: VibeItemId) {
     yield* (yield* VibeStore).saveItem({
-      ...(yield* getItem(blocker.itemId)),
+      ...(yield* getItem(itemId)),
       mergePriority: true,
       mergeResolution: {
         source: "release-kickback",
@@ -3579,6 +3577,15 @@ describe("VibeScheduler on a busy computer", () => {
         since: DateTime.formatIso(yield* DateTime.now),
       },
     });
+  });
+
+  const queueBlocker = Effect.gen(function* () {
+    const blocker = yield* (yield* VibeBoards).createItem({
+      projectId,
+      title: "Fix the build",
+      description: "[inspection] Inspect the build script.",
+    });
+    yield* letGoFirst(blocker.itemId);
     return blocker;
   }).pipe(Effect.withSpan("test.queueBlocker"));
 
@@ -3884,6 +3891,47 @@ describe("VibeScheduler on a busy computer", () => {
         assert.strictEqual(waiting.activeReviewId, review.reviewId);
         assert.strictEqual((yield* getItem(running.itemId)).status, "working");
         assert.strictEqual((yield* getItem(blocker.itemId)).status, "queued");
+      }),
+    ),
+  );
+
+  it.effect("a review short of memory never takes the place of a waiting ticket", () =>
+    busyFixture((world, runner) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: NonNegativeInt.make(3) });
+        const { itemId, review } = yield* underReview(world);
+        const { reviewedCommit } = yield* reviewOf(review.reviewId);
+        yield* gradedAndWaiting(world, runner, review);
+        runner.state.silent = ({ commit }) => commit === reviewedCommit;
+        // One of its chats still runs, so it counts as running work.
+        resumeBuilderChat(world, (yield* getItem(itemId)).workerThreadId!);
+
+        const next = yield* startItem(world, "Goes first");
+        yield* letGoFirst(next.itemId);
+        const GIB = 1024 ** 3;
+        world.hostMemory = {
+          freePercent: 60,
+          lowPercent: 10,
+          commit: { availableBytes: GIB, limitBytes: 80 * GIB },
+        };
+        yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
+        const { workerThreadId, promptMessageId } = yield* getItem(next.itemId);
+        assert.ok(workerThreadId && promptMessageId);
+        yield* submitInspected({ threadId: workerThreadId, summary: "Built and verified." });
+        yield* settleTurn(world, {
+          threadId: workerThreadId,
+          messageId: promptMessageId,
+          state: "completed",
+        });
+        yield* drainSettled;
+        yield* scheduler.drain;
+        // The review waits for memory instead.
+        assert.ok(yield* spaceWaitOf(next.itemId));
+        const waiting = yield* getItem(itemId);
+        assert.strictEqual(waiting.status, "reviewing");
+        assert.strictEqual(waiting.activeReviewId, review.reviewId);
       }),
     ),
   );

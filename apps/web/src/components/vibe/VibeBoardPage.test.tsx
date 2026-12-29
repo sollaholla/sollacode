@@ -7742,6 +7742,9 @@ describe("VibeBoardPage", () => {
       branch: `vibe/${id}`,
       reviewRound: NonNegativeInt.make(1),
       computerWait: { since },
+      // What it did last is hours old, which says nothing about a ticket that only waits.
+      workerActivityState: "running",
+      lastWorkerActivityAt: "2026-12-10T09:00:00.000Z",
     });
     const review = {
       reviewId: "review-waits" as VibeReview["reviewId"],
@@ -7786,6 +7789,7 @@ describe("VibeBoardPage", () => {
         );
         expect(line.outerHTML).not.toMatch(/amber|triangle/u);
       }
+      expect(container.querySelector("[data-worker-activity-state]")).toBeNull();
       expect(container.querySelector('[data-testid="vibe-board-attention-banner"]')).toBeNull();
       expect(container.textContent).toContain("Waiting to merge");
       const retries = [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
