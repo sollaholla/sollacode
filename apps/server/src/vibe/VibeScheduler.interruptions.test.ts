@@ -196,64 +196,96 @@ describe("interrupted reviewer", () => {
     );
   }
 
+  /** The provider gives up on a Builder's prompt; the retry is due a few minutes later. */
+  const failThenWait = Effect.fn("test.failThenWait")(function* (
+    world: World,
+    itemId: VibeItemId,
+    version: number,
+  ) {
+    const { workerThreadId, promptMessageId } = yield* getItem(itemId);
+    assert.ok(workerThreadId && promptMessageId);
+    yield* failStart(workerThreadId, promptMessageId, version);
+    world.shells.set(workerThreadId, { ...world.shells.get(workerThreadId)!, session: null });
+    yield* drainSettled;
+    assert.strictEqual((yield* getItem(itemId)).status, "needs-you");
+    yield* TestClock.adjust(Duration.minutes(6));
+  });
+  const failDeploy = Effect.fn("test.failDeploy")(function* (threadId: ThreadId) {
+    const boards = yield* VibeBoards;
+    yield* boards.submitDeployResult({
+      threadId,
+      status: "failed",
+      failureCategory: "build",
+      summary: "Build failed.",
+    });
+    const recovery = (yield* boards.snapshot(projectId)).items.find((item) => item.deployRecovery);
+    assert.ok(recovery);
+    return recovery.itemId;
+  });
+  const slotHolderIds = Effect.gen(function* () {
+    return (yield* (yield* VibeBoards).slotHolders()).map(({ itemId }) => itemId);
+  });
+
   it.effect(
     "resumes a paused Builder that kept its slot while a deploy recovery holds the board",
     () =>
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
           const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
           const scheduler = yield* VibeScheduler;
           const deploy = yield* launchTestDeploy("v1.3.0");
           const paused = yield* startItem(world, "Paused by the provider");
           const other = yield* startItem(world, "Other running item");
-          yield* boards.submitDeployResult({
-            threadId: deploy.threadId,
-            status: "failed",
-            failureCategory: "build",
-            summary: "Build failed.",
-          });
-          const recovery = (yield* boards.snapshot(projectId)).items.find(
-            (item) => item.deployRecovery,
-          );
-          assert.ok(recovery);
-          const agents = boards
-            .slotHolders()
-            .pipe(Effect.map((holders) => holders.map((holder) => holder.itemId)));
-
-          // The provider gives up on its prompt; the retry is due a few minutes later.
-          const failThenWait = Effect.fn("test.failThenWait")(function* (version: number) {
-            const { workerThreadId, promptMessageId } = yield* getItem(paused.itemId);
-            assert.ok(workerThreadId && promptMessageId);
-            yield* failStart(workerThreadId, promptMessageId, version);
-            world.shells.set(workerThreadId, {
-              ...world.shells.get(workerThreadId)!,
-              session: null,
-            });
-            yield* drainSettled;
-            assert.strictEqual((yield* getItem(paused.itemId)).status, "needs-you");
-            yield* TestClock.adjust(Duration.minutes(6));
-          });
-
-          // Both slots are taken, one by the paused item. Left paused, it would keep the
-          // recovery out of a slot for good.
-          yield* failThenWait(1);
+          // The recovery takes the slot of the ticket with the lowest priority.
+          yield* store.saveItem({ ...(yield* getItem(other.itemId)), priority: "low" });
+          const recoveryId = yield* failDeploy(deploy.threadId);
           yield* scheduler.drain;
+          yield* boards.reconcilePendingInterrupts;
           yield* scheduler.drain;
-          assert.strictEqual((yield* getItem(paused.itemId)).status, "working");
-          assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
-          assert.sameMembers(yield* agents, [paused.itemId, other.itemId]);
+          assert.sameMembers(yield* slotHolderIds, [paused.itemId, recoveryId]);
 
-          // The same holds while the recovery itself is running.
-          yield* boards.moveItem({ itemId: other.itemId, beforeItemId: null });
+          for (const version of [1, 2]) {
+            yield* failThenWait(world, paused.itemId, version);
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(paused.itemId)).status, "working");
+            assert.strictEqual((yield* getItem(recoveryId)).status, "working");
+            assert.strictEqual((yield* getItem(other.itemId)).status, "queued");
+            assert.sameMembers(yield* slotHolderIds, [paused.itemId, recoveryId]);
+          }
+        }),
+      ),
+  );
+
+  it.effect(
+    "starts a deploy recovery in the slot of a paused Builder as soon as that resumes",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const scheduler = yield* VibeScheduler;
+          const deploy = yield* launchTestDeploy("v1.3.0");
+          const paused = yield* startItem(world, "Paused by the provider");
+          const other = yield* startItem(world, "Cannot be paused");
+          yield* store.saveItem({
+            ...(yield* getItem(other.itemId)),
+            releaseThreadId: ThreadId.make("vibe-release:busy"),
+          });
+          // Both slots are taken, one by the paused item. Left paused, it would keep the recovery
+          // out of a slot for good.
+          yield* failThenWait(world, paused.itemId, 1);
+          const recoveryId = yield* failDeploy(deploy.threadId);
+          yield* scheduler.drain;
           yield* boards.reconcilePendingInterrupts;
           yield* scheduler.drain;
           yield* scheduler.drain;
-          assert.strictEqual((yield* getItem(recovery.itemId)).status, "working");
-          yield* failThenWait(2);
-          yield* scheduler.drain;
-          assert.strictEqual((yield* getItem(paused.itemId)).status, "working");
-          assert.strictEqual((yield* getItem(other.itemId)).status, "queued");
-          assert.sameMembers(yield* agents, [paused.itemId, recovery.itemId]);
+          assert.strictEqual((yield* getItem(recoveryId)).status, "working");
+          const returned = yield* getItem(paused.itemId);
+          assert.strictEqual(returned.status, "queued");
+          assert.ok(returned.preemptedAt);
+          assert.sameMembers(yield* slotHolderIds, [recoveryId, other.itemId]);
         }),
       ),
   );
