@@ -10,6 +10,7 @@ import {
   VibeItemId,
   VibeReleaseId,
   VibeResourceLeaseId,
+  type VibeBoardBlockerKind,
   type VibeHostResourceState,
 } from "@t3tools/contracts";
 import { formatVibeResourceWaitLabel } from "@t3tools/shared/vibe";
@@ -142,9 +143,13 @@ describe("VibeHostResources", () => {
     }
   });
 
-  it("marks the holders and waiters that go first", async () => {
+  it("marks the holders and waiters that are blockers or go first", async () => {
     const root = createRoot(container);
-    const lease = (id: string, state: "held" | "waiting", priorityAllocated?: boolean) => ({
+    const lease = (
+      id: string,
+      state: "held" | "waiting",
+      rank: { priorityAllocated?: boolean; blocker?: VibeBoardBlockerKind } = {},
+    ) => ({
       leaseId: VibeResourceLeaseId.make(`lease-${id}`),
       resource: VibeHostResourceName.make("CPU"),
       state,
@@ -157,7 +162,7 @@ describe("VibeHostResources", () => {
       position: state === "held" ? null : NonNegativeInt.make(1),
       requestedAt: IsoDateTime.make("2026-12-14T12:00:00.000Z"),
       grantedAt: null,
-      ...(priorityAllocated ? { priorityAllocated } : {}),
+      ...rank,
     });
     try {
       await act(async () =>
@@ -171,8 +176,17 @@ describe("VibeHostResources", () => {
                 capacity: NonNegativeInt.make(2),
                 kind: "preset",
                 presetId: "cpu",
-                holders: [lease("first-holder", "held", true), lease("plain-holder", "held")],
-                queue: [lease("first-waiter", "waiting", true), lease("plain-waiter", "waiting")],
+                holders: [
+                  lease("deploy-blocker", "held", { blocker: "deploy" }),
+                  lease("first-holder", "held", { priorityAllocated: true }),
+                  lease("plain-holder", "held"),
+                ],
+                queue: [
+                  // A blocker that also goes first is only marked as what puts it at the front.
+                  lease("merge-blocker", "waiting", { blocker: "merge", priorityAllocated: true }),
+                  lease("first-waiter", "waiting", { priorityAllocated: true }),
+                  lease("plain-waiter", "waiting"),
+                ],
               },
             ]}
           />,
@@ -186,12 +200,19 @@ describe("VibeHostResources", () => {
       const rows = Array.from(
         document.querySelectorAll<HTMLElement>('[data-testid="vibe-host-resource-popover-CPU"] li'),
       );
-      expect(rows).toHaveLength(4);
       expect(
-        rows.map((row) =>
+        rows.map((row) => [
+          row.querySelector('[data-testid="vibe-resource-blocker"]')?.textContent ?? null,
           Boolean(row.querySelector('[data-slot="vibe-priority-allocation-badge"]')),
-        ),
-      ).toEqual([true, false, true, false]);
+        ]),
+      ).toEqual([
+        ["Deploy blocker", false],
+        [null, true],
+        [null, false],
+        ["Merge blocker", false],
+        [null, true],
+        [null, false],
+      ]);
     } finally {
       await act(async () => root.unmount());
     }

@@ -9,6 +9,7 @@ import {
   VibeResourceLeaseId,
   type VibeHostResourceConfig,
   type VibeHostResourceState,
+  type VibeResourceLeaseEntry,
 } from "@t3tools/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -317,6 +318,117 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each([1280, 430, 375, 320])(
+    "marks blockers in the device list without clipping at %ipx",
+    async (width) => {
+      await page.viewport(width, 760);
+      const container = document.createElement("div");
+      container.className = "min-h-screen w-full bg-background p-3 text-foreground";
+      document.body.append(container);
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      const root = createRoot(container);
+      const cpu = VibeHostResourceName.make("CPU");
+      const lease = (id: string, itemTitle: string, fields: Partial<VibeResourceLeaseEntry>) => ({
+        leaseId: VibeResourceLeaseId.make(id),
+        resource: cpu,
+        state: "waiting" as const,
+        origin: "on-demand" as const,
+        projectId: projectA,
+        projectName: "Acme Studio",
+        itemId: VibeItemId.make(id),
+        itemTitle,
+        threadId: ThreadId.make(`vibe-item:${id}`),
+        position: null,
+        priority: "blocker" as const,
+        amount: NonNegativeInt.make(35),
+        unit: "percent" as const,
+        requestedAt: IsoDateTime.make("2026-12-19T08:00:00.000Z"),
+        grantedAt: null,
+        ...fields,
+      });
+      const resources: ReadonlyArray<VibeHostResourceState> = [
+        {
+          name: cpu,
+          capacity: NonNegativeInt.make(90),
+          mode: "percentage",
+          kind: "preset",
+          presetId: "cpu",
+          holders: [
+            lease("holder", "Restore the checkout after a failed deploy", {
+              state: "held",
+              blocker: "deploy",
+              projectId: projectB,
+              projectName: "Beta Shaders",
+            }),
+          ],
+          queue: [
+            lease("first", "Keep the settings page open while a chat reconnects", {
+              blocker: "merge",
+              position: NonNegativeInt.make(1),
+            }),
+            lease("second", "Rebuild the search index", {
+              priorityAllocated: true,
+              position: NonNegativeInt.make(2),
+            }),
+          ],
+        },
+      ];
+      try {
+        await act(async () =>
+          root.render(
+            <VibeHostResourcesStrip
+              environmentId={environmentId}
+              projectId={projectA}
+              resources={resources}
+              deviceLabel="Studio Mac"
+              onSelectItem={() => {}}
+            />,
+          ),
+        );
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[data-testid="vibe-host-resource-CPU"]')!
+            .click(),
+        );
+        const popover = document.querySelector<HTMLElement>(
+          '[data-testid="vibe-host-resource-popover-CPU"]',
+        )!;
+        await vi.waitFor(() => expect(popover.getBoundingClientRect().width).toBeGreaterThan(200));
+        const tags = Array.from(
+          popover.querySelectorAll<HTMLElement>('[data-testid="vibe-resource-blocker"]'),
+        );
+        expect(tags.map((tag) => tag.textContent)).toEqual(["Deploy blocker", "Merge blocker"]);
+        for (const dark of [false, true]) {
+          document.documentElement.classList.toggle("dark", dark);
+          for (const tag of tags) {
+            const row = tag.closest("li")!;
+            const box = tag.getBoundingClientRect();
+            const bounds = row.getBoundingClientRect();
+            expect(box.height).toBeLessThan(24);
+            expect(box.left).toBeGreaterThanOrEqual(bounds.left);
+            expect(box.right).toBeLessThanOrEqual(bounds.right);
+            expect(bounds.right).toBeLessThanOrEqual(width);
+            expect(tag.scrollWidth).toBeLessThanOrEqual(tag.clientWidth);
+            expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
+            // As tall as the priority pill beside it, so the row keeps one line height.
+            const priority = tag.nextElementSibling!.getBoundingClientRect();
+            expect(Math.abs(box.height - priority.height)).toBeLessThanOrEqual(1);
+          }
+          if (import.meta.env.VITE_CAPTURE_BLOCKER_SHOTS === "1") {
+            await page.screenshot({
+              path: `../../../../../.solla-cache/blockers/captures/device-pool-${width}-${dark ? "dark" : "light"}.png`,
+            });
+          }
+        }
+      } finally {
+        document.documentElement.classList.remove("dark");
+        await act(async () => root.unmount());
+        container.remove();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it.each([
     { label: "narrow mobile", width: 390, height: 844, withDetailsPanel: false },

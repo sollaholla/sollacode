@@ -11,6 +11,7 @@ import {
   VibeReleaseId,
   type ProjectId,
   type VibeActor,
+  type VibeBlockerWaitCause,
   type VibeItem,
   type VibeItemWait,
   type VibeMergeAfter,
@@ -30,6 +31,7 @@ import {
   canAcceptVibeItem,
   compareVibeReleaseOrder,
   describeVibeAcceptOutcome,
+  describeVibeBlockerWait,
   describeVibeFinishedWorktrees,
   describeVibeSpaceCameBack,
   describeVibeStuckWait,
@@ -289,29 +291,19 @@ describe("vibe columns", () => {
       describeVibeBoardHold({
         blocker: { ...blocker, itemId: VibeItemId.make("blocker") },
         boardStatus: "running",
-        autoDequeue: true,
         items: [],
         ...options,
       });
     const queued = { status: "queued" as const, mergeResolution };
     expect(hold(queued)).toBe(
-      "It pauses a running item to start immediately when slots are full, or waits for the next free slot if none can safely be paused. Other board work waits until it lands.",
+      "It starts next. If every agent slot is busy, Vibe pauses a running ticket for it. Other board work waits until it lands.",
     );
     expect(hold({ status: "queued", mergeResolution: null, deployRecovery })).toBe(
-      "It pauses a running item to start immediately when slots are full, or waits for the next free slot if none can safely be paused. New starts and merges wait until it finishes.",
+      "It starts next. If every agent slot is busy, Vibe pauses a running ticket for it. New starts and merges wait until it finishes.",
     );
     expect(hold(queued, { boardStatus: "paused" })).toBe(
       "The board is paused. Resume it to start the blocker.",
     );
-    expect(hold(queued, { boardStatus: "paused", autoDequeue: false })).toBe(
-      "The board is paused. Resume it to start the blocker.",
-    );
-    expect(hold(queued, { autoDequeue: false })).toBe(
-      "It starts as soon as an agent slot frees up. Other board work waits until it lands.",
-    );
-    expect(
-      hold({ status: "queued", mergeResolution: null, deployRecovery }, { autoDequeue: false }),
-    ).toBe("It takes the next free agent slot. New starts and merges wait until it finishes.");
     // A blocker explicitly stopped by the owner stays parked in Queue until started/escalated or decided.
     expect(
       hold({ status: "queued", mergeResolution: { ...mergeResolution, holdStoppedAt: at } }),
@@ -347,25 +339,13 @@ describe("vibe columns", () => {
       status: "needs-you" as const,
       attention: { kind: "usage-limit" as const, message: "Builder paused on a usage limit.", at },
     };
-    expect(hold(queued, { items: [usagePause] })).toContain(
-      "does not start on its own while another item is paused on a usage limit. Escalate it",
-    );
-    expect(hold(queued, { autoDequeue: false, items: [usagePause] })).toContain(
-      "does not start on its own while another item is paused on a usage limit. Escalate it",
-    );
-    // A Reviewer pause does not stop pickup, so it does not explain the wait.
-    expect(
-      hold(queued, {
-        items: [
-          { ...usagePause, attention: { ...usagePause.attention, message: "Reviewer paused." } },
-        ],
-      }),
-    ).toContain("pauses a running item to start immediately when slots are full");
+    // Another ticket's pause only matters when the scheduler says it needs that account too.
+    expect(hold(queued, { items: [usagePause] })).toBe(hold(queued));
     expect(hold({ ...queued, status: "working" })).toBe(
       "It is running now. Other board work waits until it lands.",
     );
-    expect(hold({ ...queued, status: "waiting-resource" })).toContain(
-      "waiting for a host resource",
+    expect(hold({ ...queued, status: "waiting-resource" })).toBe(
+      "Waiting for a device resource. It is next in line. Other board work waits until it lands.",
     );
     expect(hold({ ...queued, status: "needs-you" })).toBe(
       "It stopped before landing and still holds the board. Open it to retry, or decide on the hold.",
@@ -549,7 +529,16 @@ describe("vibe columns", () => {
       expect(stuckOn([waiter, parked, blocker], { boardStatus: "paused" })).toBe(
         "C board-paused open",
       );
-      expect(stuckOn([waiter, parked, blocker, usagePaused])).toBe("U usage-limit open");
+      // Another ticket's usage pause stops it only when it needs that same account.
+      expect(stuckOn([waiter, parked, blocker, usagePaused])).toBeNull();
+      expect(
+        stuckOn([waiter, parked, blocker, usagePaused], {
+          blockerWait: {
+            itemId: blocker.itemId,
+            cause: { kind: "usage-limit", title: "Ticket U" },
+          },
+        }),
+      ).toBe("U usage-limit open");
       expect(
         stuckOn([
           waiter,
@@ -891,42 +880,25 @@ describe("vibe columns", () => {
       describeVibeBoardHold({
         blocker: { itemId: blockerId, status, deployRecovery, mergeResolution: null },
         boardStatus: "running",
-        autoDequeue: true,
         items: [entry("blocker", status), ...idle, ...running],
         ...options,
       });
     const building = entry("building", "working");
     const reviewing = entry("reviewing", "reviewing");
 
-    expect(hold("queued", [building, reviewing])).toBe(
-      "It pauses a running item to start immediately when slots are full, or waits for the next free slot if none can safely be paused. New starts and merges wait until it finishes.",
-    );
-    // Non-runnable or usage-limited queued recoveries leave running items carrying on.
-    expect(
-      hold("queued", [
-        building,
-        {
-          itemId: VibeItemId.make("usage"),
-          status: "needs-you" as const,
-          attention: {
-            kind: "usage-limit" as const,
-            message: "Builder paused on a usage limit.",
-            at: "2026-06-01T12:00:00.000Z",
-          },
-        },
-      ]),
-    ).toBe(
-      "It does not start on its own while another item is paused on a usage limit. Escalate it to start it now. 1 running item carries on; new starts and merges wait until it finishes.",
-    );
+    // One that waits may still pause some of them, so it does not promise that they carry on.
+    for (const status of ["queued", "waiting-resource"] as const) {
+      expect(hold(status, [building, reviewing])).toMatch(
+        / New starts and merges wait until it finishes\.$/u,
+      );
+      expect(hold(status, [building, reviewing])).not.toContain("carr");
+    }
     // The recovery itself is not one of the items that carry on.
     expect(hold("working", [building])).toBe(
       "It is running now. 1 running item carries on; new starts and merges wait until it finishes.",
     );
     expect(hold("working", [])).toBe(
       "It is running now. New starts and merges wait until it finishes.",
-    );
-    expect(hold("queued", [building], { autoDequeue: false })).toBe(
-      "It takes the next free agent slot. 1 running item carries on; new starts and merges wait until it finishes.",
     );
     expect(hold("queued", [], { boardStatus: "paused" })).toBe(
       "The board is paused. Resume it to start the blocker.",
@@ -935,10 +907,108 @@ describe("vibe columns", () => {
       describeVibeBoardHold({
         blocker: { itemId: blockerId, status: "working", mergeResolution: null },
         boardStatus: "running",
-        autoDequeue: true,
         items: [building],
       }),
     ).toBe("It is running now. Other board work waits until it lands.");
+  });
+
+  it("names what a board's blocker waits for, and what is done about it", () => {
+    const cpu = VibeHostResourceName.make("CPU");
+    const memory = VibeHostResourceName.make("Memory");
+    const none = NonNegativeInt.make(0);
+    const cases: ReadonlyArray<readonly [VibeBlockerWaitCause, string]> = [
+      [
+        { kind: "resource", resources: [cpu], pausing: NonNegativeInt.make(1) },
+        "Waiting for CPU. Pausing 1 ticket to free it.",
+      ],
+      [
+        { kind: "resource", resources: [cpu, memory], pausing: NonNegativeInt.make(2) },
+        "Waiting for CPU and Memory. Pausing 2 tickets to free them.",
+      ],
+      [
+        { kind: "resource", resources: [cpu], pausing: none },
+        "Waiting for CPU. It is next in line.",
+      ],
+      [
+        {
+          kind: "resource",
+          resources: [cpu],
+          pausing: none,
+          inTheWay: { kind: "deploy", title: "v1.2.0" },
+        },
+        "Waiting for CPU. “v1.2.0” is running and finishes first.",
+      ],
+      [
+        {
+          kind: "resource",
+          resources: [cpu],
+          pausing: none,
+          inTheWay: { kind: "blocker", title: "Fix login" },
+        },
+        "Waiting for CPU. “Fix login” is a blocker too and asked first.",
+      ],
+      [
+        { kind: "slot", inTheWay: { kind: "merge", title: "Add footer" } },
+        "Waiting for an agent slot. “Add footer” is merging and finishes first.",
+      ],
+      [
+        { kind: "slot", inTheWay: { kind: "stopping" } },
+        "Waiting for an agent slot. A chat that was told to stop is still stopping.",
+      ],
+      [{ kind: "slot" }, "Waiting for an agent slot. It gets the next free one."],
+      [
+        { kind: "memory", inTheWay: { kind: "busy", title: "Add footer" } },
+        "Waiting for memory on this computer. “Add footer” has it and can't be paused right now.",
+      ],
+      [
+        { kind: "merge", detail: "another merge into this repository is still running" },
+        "Waiting to merge: another merge into this repository is still running.",
+      ],
+      [
+        { kind: "usage-limit", title: "Add footer" },
+        "Waiting for usage: it needs the same provider account as “Add footer”, which is paused on a usage limit. Escalate it to start it now, or give either ticket another model.",
+      ],
+      [{ kind: "own-chat" }, "Its own chat is still stopping. It goes on by itself after that."],
+    ];
+    const itemId = VibeItemId.make("blocker");
+    const blocker = { itemId, status: "waiting-resource" as const, mergeResolution: null };
+    const describe = (input: Partial<Parameters<typeof describeVibeBoardHold>[0]>) =>
+      describeVibeBoardHold({ blocker, boardStatus: "running", items: [], ...input });
+    for (const [cause, copy] of cases) {
+      expect(describeVibeBlockerWait(cause)).toBe(copy);
+      expect(describe({ blockerWait: { itemId, cause } })).toBe(
+        `${copy} Other board work waits until it lands.`,
+      );
+    }
+    // A wait the server noted for an earlier blocker says nothing about this one.
+    expect(
+      describe({ blockerWait: { itemId: VibeItemId.make("old"), cause: { kind: "slot" } } }),
+    ).toContain("Waiting for a device resource.");
+    // A newer server may name a cause or an obstacle this client does not know.
+    expect(describeVibeBlockerWait({ kind: "tide" } as unknown as VibeBlockerWaitCause)).toBeNull();
+    expect(
+      describeVibeBlockerWait({
+        kind: "slot",
+        inTheWay: { kind: "tide" },
+      } as unknown as VibeBlockerWaitCause),
+    ).toBe("Waiting for an agent slot. It gets the next free one.");
+    expect(describe({ blocker: { ...blocker, status: "queued" }, blockerInterrupts: true })).toBe(
+      "Its own chat is still stopping. It goes on by itself after that. Other board work waits until it lands.",
+    );
+    // What its card says about disk space or memory is the reason, so the banner says it too.
+    expect(
+      describe({
+        blocker: {
+          ...blocker,
+          status: "queued",
+          spaceWait: {
+            message: "Waiting for disk space.",
+            neededBytes: null,
+            freeBytes: null,
+          },
+        },
+      }),
+    ).toBe("Waiting for disk space. Other board work waits until it lands.");
   });
 
   it("lets a paused item that kept its slot resume behind a deploy recovery only", () => {

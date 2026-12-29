@@ -50,6 +50,7 @@ import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { toastManager } from "../ui/toast";
 import { usePendingActionGuard } from "./usePendingActionGuard";
+import { VibeBlockerBadge } from "./VibeBlockerTag";
 import { VibePriorityAllocationBadge } from "./VibePriorityAllocation";
 import {
   VIBE_COMPACT_INPUT_CLASS,
@@ -124,6 +125,21 @@ function formatDeviceHardwareLine(hardware: VibeDeviceHardwareSummary | null | u
   return hardware.unavailableReason
     ? `${parts.join(" · ")} (${hardware.unavailableReason})`
     : parts.join(" · ");
+}
+
+/** Why a ticket goes ahead of others here. A blocker goes first whatever its own switch says. */
+function LeaseRankBadge({ lease }: { readonly lease: VibeResourceLeaseEntry }) {
+  if (lease.blocker) {
+    return (
+      <VibeBlockerBadge
+        kind={lease.blocker}
+        effect="goes ahead of all other work for this device"
+        className="px-1.5 py-0.5"
+        data-testid="vibe-resource-blocker"
+      />
+    );
+  }
+  return lease.priorityAllocated ? <VibePriorityAllocationBadge /> : null;
 }
 
 function PriorityBadge({ priority }: { readonly priority?: VibeItemPriority | null | undefined }) {
@@ -508,9 +524,7 @@ export function VibeHostResourcesStrip({
                                     {holder.state === "granted" ? "Granted" : "In use"}
                                   </span>
                                   <LeaseRoleBadge threadId={holder.threadId} />
-                                  {holder.priorityAllocated ? (
-                                    <VibePriorityAllocationBadge />
-                                  ) : null}
+                                  <LeaseRankBadge lease={holder} />
                                   <PriorityBadge priority={holder.priority} />
                                   <LeaseOriginBadge origin={holder.origin} />
                                   {projectTag ? (
@@ -540,7 +554,7 @@ export function VibeHostResourcesStrip({
                     )}
                   </div>
 
-                  {/* Deployments first, then allocated tickets, then the others, each by priority */}
+                  {/* Blockers, deployments, allocated tickets, then the others, each by priority */}
                   <div
                     data-testid={`vibe-host-resource-popover-waiting-${resource.name}`}
                     className="flex flex-col gap-1.5 border-t border-border/50 pt-2"
@@ -601,9 +615,7 @@ export function VibeHostResourcesStrip({
                                       )}
                                     </span>
                                     <LeaseRoleBadge threadId={waiter.threadId} />
-                                    {waiter.priorityAllocated ? (
-                                      <VibePriorityAllocationBadge />
-                                    ) : null}
+                                    <LeaseRankBadge lease={waiter} />
                                     <PriorityBadge priority={waiter.priority} />
                                     <LeaseOriginBadge origin={waiter.origin} />
                                     {projectTag ? (

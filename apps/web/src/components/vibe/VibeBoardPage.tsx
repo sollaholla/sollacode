@@ -117,6 +117,7 @@ import {
   sameVibeWorkspacePath,
   vibeActivationBlocker,
   vibeCanActivate,
+  vibeWaitsForStoppingChats,
   vibeColumnForItem,
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldVetoed,
@@ -3915,19 +3916,34 @@ export function VibeBoardPage({
   const blocker = useMemo(() => vibeActivationBlocker(snapshot?.items ?? []), [snapshot?.items]);
   const pendingInterrupts = snapshot?.pendingInterrupts === true;
   const interruptStopUnconfirmed = pendingInterrupts && snapshot?.interruptStopUnconfirmed === true;
+  const blockerInterrupts = snapshot?.blockerInterrupts;
   const heldByBlocker = useCallback(
     (item: VibeItem) =>
-      !vibeCanActivate({ blockerId: blocker?.itemId ?? null, pendingInterrupts }, item.itemId),
-    [blocker?.itemId, pendingInterrupts],
+      !vibeCanActivate(
+        { blockerId: blocker?.itemId ?? null, pendingInterrupts, blockerInterrupts },
+        item.itemId,
+      ),
+    [blocker?.itemId, blockerInterrupts, pendingInterrupts],
   );
   const acceptHoldMessage = pendingInterrupts
     ? interruptStopUnconfirmed
       ? "A provider stop could not be confirmed. Check the interrupted chats below, then confirm stopped to release the hold."
       : "Waiting for the interrupted chats to stop."
     : null;
+  /** Why this ticket cannot be accepted yet. The blocker waits only for the chats it needs. */
+  const acceptHoldFor = useCallback(
+    (item: VibeItem) =>
+      vibeWaitsForStoppingChats(
+        { blockerId: blocker?.itemId ?? null, pendingInterrupts, blockerInterrupts },
+        item.itemId,
+      )
+        ? acceptHoldMessage
+        : null,
+    [acceptHoldMessage, blocker?.itemId, blockerInterrupts, pendingInterrupts],
+  );
   const canAcceptBoardItem = useCallback(
-    (item: VibeItem) => canAcceptVibeItem(item) && !isVibeItemAcceptHeld(item, acceptHoldMessage),
-    [acceptHoldMessage],
+    (item: VibeItem) => canAcceptVibeItem(item) && !isVibeItemAcceptHeld(item, acceptHoldFor(item)),
+    [acceptHoldFor],
   );
   const pendingDoneDropTarget = useMemo(() => {
     if (pendingDoneDropItem === null) return null;
@@ -5783,17 +5799,18 @@ export function VibeBoardPage({
       setClearingInterruptHold(false);
     }
   };
+  // The blocker may go on beside chats that are still stopping, so they are only the message
+  // when nothing else holds the board, or when the owner has to confirm that they stopped.
   const queueHoldMessage =
-    acceptHoldMessage ??
-    (blocker
+    blocker && !interruptStopUnconfirmed
       ? describeVibeBoardHold({
           blocker,
           boardStatus: board?.status,
           blockerWait: snapshot?.blockerWait,
-          blockerInterrupts: snapshot?.blockerInterrupts,
+          blockerInterrupts,
           items: snapshot?.items ?? [],
         })
-      : "Other board work is paused until the blocker is resolved.");
+      : (acceptHoldMessage ?? "Other board work is paused until the blocker is resolved.");
   const namedHoldMessage =
     acceptHoldMessage ??
     (blocker
@@ -8179,7 +8196,7 @@ export function VibeBoardPage({
                     <>
                       <div>{queueHoldMessage}</div>
                       {isPriorityMergeBlocker &&
-                      acceptHoldMessage === null &&
+                      !interruptStopUnconfirmed &&
                       blocker?.status === "needs-you" &&
                       blocker.attention ? (
                         <div data-testid="vibe-queue-hold-reason">
@@ -9930,7 +9947,7 @@ export function VibeBoardPage({
           }
           onMergeAnyway={canMergeAnyway ? openMergeAnyway : undefined}
           canContinueAnyway={config?.vibeContinueAnyway === true}
-          acceptHold={acceptHoldMessage}
+          acceptHold={acceptHoldFor(selectedItem)}
           releaseApproval={releaseApproval}
           targetBranch={board?.targetBranch ?? snapshot?.baseBranch ?? null}
           activeMergeCount={shippingItemsCount}
@@ -10709,7 +10726,7 @@ export function VibeBoardPage({
               activeDeployCount,
             });
             const needsCaution = outcome.willStopActiveTurn || outcome.willResetWorktree;
-            const dropAcceptHeld = isVibeItemAcceptHeld(targetItem, acceptHoldMessage);
+            const dropAcceptHeld = isVibeItemAcceptHeld(targetItem, acceptHoldFor(targetItem));
             return (
               <>
                 <DialogHeader>
@@ -10754,7 +10771,7 @@ export function VibeBoardPage({
                   </div>
                   {dropAcceptHeld ? (
                     <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
-                      {queueHoldMessage}
+                      {acceptHoldMessage}
                     </p>
                   ) : null}
                 </DialogPanel>
