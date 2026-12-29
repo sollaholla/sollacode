@@ -588,6 +588,7 @@ These can still hold a blocker up, and the banner above the board says which:
 - a merge, a merge check or a deploy that is already running, which finishes first
 - programs of a paused ticket that are still closing
 - work that can't be paused, such as another blocker that asked first
+- a ticket under **Needs you** that still has the slot or resource. Vibe doesn't pause it, because a paused ticket goes on by itself and this one waits for you
 - a full disk
 - its own provider, when it is out of usage or signed out
 - a recovery that cannot run: a capacity hold, or a deploy with no Git target

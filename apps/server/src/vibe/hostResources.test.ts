@@ -4442,6 +4442,43 @@ describe("Turning device resources on and off", () => {
   );
 
   onDevice(
+    "hands a blocker on a Manual board the device of another ticket there, which goes on by itself afterwards",
+    ["CPU"],
+    (device) =>
+      Effect.gen(function* () {
+        const { boards, store, drain, status } = device;
+        yield* boards.updateBoard({ projectId: projectB, autoDequeue: false });
+        const holder = yield* device.add(projectB, "Render", needs(["CPU", 60]));
+        const untouched = yield* device.add(projectB, "Untouched");
+        yield* boards.startItem(holder.itemId);
+        yield* drain;
+        // Pressing Start reserves nothing by itself, so its Builder asks.
+        const asked = yield* callResourceLease(yield* device.thread(holder), {
+          action: "request",
+          resource: "CPU",
+          amount: 60,
+        });
+        assert.equal(asked.result.status, "granted");
+
+        // Nobody presses anything from here on.
+        const fix = yield* device.add(projectB, "Fix", needs(["CPU", 60]));
+        yield* block(device, fix);
+        yield* drain;
+        yield* drain;
+        assert.equal(yield* status(fix), "working");
+        assert.deepEqual(yield* device.leases(fix), ["CPU 60 held"]);
+        assert.equal(yield* status(holder), "queued");
+        assert.ok((yield* device.row(holder)).preemptedAt);
+
+        yield* store.saveItem({ ...(yield* device.row(fix)), status: "done" });
+        yield* drain;
+        yield* drain;
+        assert.equal(yield* status(holder), "working");
+        assert.equal(yield* status(untouched), "queued");
+      }),
+  );
+
+  onDevice(
     "pauses nobody for a blocker it could not free enough for, and says what is in the way",
     ["CPU"],
     (device, world) =>
@@ -4636,7 +4673,7 @@ describe("Turning device resources on and off", () => {
   );
 
   it.effect(
-    "lets a waiting Goes first ticket on a folder-mode board preempt a worktree board holder while never pausing a folder-mode holder",
+    "lets a waiting Goes first ticket on a folder-mode board preempt a worktree board holder while never pausing a folder-mode holder, not even for a blocker",
     () =>
       Effect.gen(function* () {
         const base = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-folder-preempt-"));
@@ -4742,6 +4779,21 @@ describe("Turning device resources on and off", () => {
                 assert.equal((yield* device.row(folderHolder)).workspaceKind, "folder");
                 assert.equal(yield* status(worktreeUrgent), "waiting-resource");
                 assert.equal(interrupts(world), interruptsBefore);
+
+                // Nor for a board's blocker, which says who has it.
+                const fix = yield* device.add(projectB, "Fix", needs(["GPU", 60]));
+                yield* block(device, fix);
+                yield* drain;
+                yield* drain;
+                assert.equal(yield* status(folderHolder), "working");
+                assert.equal(yield* status(fix), "waiting-resource");
+                assert.equal(interrupts(world), interruptsBefore);
+                assert.deepEqual(yield* blockerWaitOn(device, projectB), {
+                  kind: "resource",
+                  resources: ["GPU"],
+                  pausing: 0,
+                  inTheWay: { kind: "busy", title: "Folder ordinary holder" },
+                });
               }),
             ),
             Effect.provide(buildServerLayer({ world, runtimeEpoch: "epoch-folder" })),
