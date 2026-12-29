@@ -291,7 +291,7 @@ const CASES: ReadonlyArray<Case> = [
     "scheduler-timeout",
     `${VIBE_COMPUTER_BUSY_PREFIX} to check this item's verification receipts.`,
     "retry",
-    /too busy/u,
+    /when it has time/u,
     true,
   ],
   ["scheduler-timeout", "The scheduler step exceeded 90000 ms", "retry", /took too long/u, true],

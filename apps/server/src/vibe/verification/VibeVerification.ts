@@ -3332,18 +3332,19 @@ export const makeWith = (options: VerificationOptions = {}) =>
     const gate: VibeVerificationShape["gate"] = (input) =>
       Effect.tryPromise({
         try: (signal) => evaluateGate(input, signal),
-        catch: (error) => error,
-      }).pipe(
-        Effect.catch((error) =>
+        catch: (error) =>
           isUnanswered(error)
-            ? Effect.fail(new RunnerGateUnanswered({ input }))
-            : Effect.succeed({
-                provenReceipts: new Map<string, ProvenReceipt>(),
-                blockers: [
-                  "The runner's receipts could not be read; approvals wait until they can",
-                ],
-                available: false,
+            ? new RunnerGateUnanswered({ input })
+            : new VibeVerificationError({
+                detail: "The runner's receipts could not be read; approvals wait until they can",
               }),
+      }).pipe(
+        Effect.catchTag("VibeVerificationError", ({ detail }) =>
+          Effect.succeed({
+            provenReceipts: new Map<string, ProvenReceipt>(),
+            blockers: [detail],
+            available: false,
+          }),
         ),
       );
 
