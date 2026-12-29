@@ -2272,20 +2272,21 @@ export async function computeInputHash(
     if (rootPkgEntry && rootPkgEntry.mode !== "40000") {
       const text = await readTextBlob(rootPkgEntry.oid, MAX_MANIFEST_READ_BYTES);
       if (text) {
+        let patterns: ReadonlyArray<unknown> = [];
         try {
           const parsed = JSON.parse(text) as { workspaces?: unknown };
-          const patterns = Array.isArray(parsed.workspaces)
+          patterns = Array.isArray(parsed.workspaces)
             ? parsed.workspaces
             : parsed.workspaces &&
                 typeof parsed.workspaces === "object" &&
                 Array.isArray((parsed.workspaces as { packages?: unknown }).packages)
               ? (parsed.workspaces as { packages: unknown[] }).packages
               : [];
-          for (const pat of patterns) {
-            if (typeof pat === "string") await expandWorkspacePattern(pat);
-          }
         } catch {
           // Ignore invalid JSON here.
+        }
+        for (const pat of patterns) {
+          if (typeof pat === "string") await expandWorkspacePattern(pat);
         }
       }
     }
@@ -3335,7 +3336,11 @@ export async function computeCommitInputHash(
   const store = await openObjectStore(source, signal);
   const identity = await resolveCommitIn(store, commit, signal);
   const reader = createCommitTreeReader(store, identity, signal);
-  return computeInputHash({ ...options, reader });
+  try {
+    return await computeInputHash({ ...options, reader });
+  } finally {
+    await reader.close();
+  }
 }
 
 /**

@@ -7,9 +7,9 @@ import * as NodePath from "node:path";
 
 import {
   ensurePrivateDirectory,
-  hashFile,
   isWindows,
   readBoundedFile,
+  readFileHash,
   systemRoot,
 } from "./files.ts";
 import { abortsWindowsPath } from "../../pathSecurity.ts";
@@ -33,6 +33,26 @@ export class SnapshotRefused extends Error {
     this.reason = reason;
   }
 }
+
+/**
+ * Git gave no answer because this computer was too busy to run it, which says
+ * nothing about the commit or its objects. Asking again later can succeed.
+ */
+export class GitUnanswered extends SnapshotRefused {}
+
+/** Errors that mean the host had nothing left to give, not that a file or program is bad. */
+const HOST_PRESSURE_CODES = new Set(["EAGAIN", "EBUSY", "EMFILE", "ENFILE", "ENOMEM"]);
+export const isHostPressure = (error: unknown) =>
+  HOST_PRESSURE_CODES.has(String((error as NodeJS.ErrnoException | undefined)?.code));
+
+/** Whether something failed only because this computer was too busy for it. */
+export const isUnanswered = (error: unknown) =>
+  error instanceof GitUnanswered || isHostPressure(error);
+
+/** Signals another program or the system uses to end git; a crash has its own. */
+const OUTSIDE_SIGNALS = new Set<unknown>(["SIGHUP", "SIGINT", "SIGKILL", "SIGTERM"]);
+/** Windows exits for no memory, no commit left, and a program that could not load for lack of either. */
+const OUT_OF_MEMORY_EXITS = new Set<unknown>([0xc0000017, 0xc000012d, 0xc0000142]);
 
 export type ObjectFormat = "sha1" | "sha256";
 
@@ -160,7 +180,13 @@ export async function openObjectStore(
   signal?: AbortSignal,
   maxEntries = MAX_STORE_ENTRIES,
 ): Promise<ObjectStore> {
-  if ((await hashFile(source.git.path, MAX_GIT_BINARY_BYTES, signal)) !== source.git.sha256)
+  const gitHash = await readFileHash(source.git.path, MAX_GIT_BINARY_BYTES, signal).catch(
+    (error: unknown) => {
+      if (isHostPressure(error)) throw new GitUnanswered("git could not be read");
+      return undefined;
+    },
+  );
+  if (gitHash !== source.git.sha256)
     throw new SnapshotRefused(
       signal?.aborted ? "stopped" : "git does not match the owner's pinned hash",
     );
@@ -209,9 +235,10 @@ export async function openObjectStore(
   try {
     await walk(objects, 0);
   } catch (error) {
-    throw error instanceof SnapshotRefused
-      ? error
-      : new SnapshotRefused("the object store cannot be read");
+    if (error instanceof SnapshotRefused) throw error;
+    throw new (isHostPressure(error) ? GitUnanswered : SnapshotRefused)(
+      "the object store cannot be read",
+    );
   }
   return ObjectStore.checked(objects, source.git.path);
 }
@@ -319,8 +346,11 @@ const exitStatus = (code: number | null) =>
  */
 function spawnGit(args: ReadonlyArray<string>, options: GitOptions) {
   const gitDir = runnerGitDirectory(options.format ?? "sha1");
-  const cannotStart = (code: string) =>
-    new SnapshotRefused(`git ${args[0]} could not start (${code.slice(0, 40)})`);
+  /** A git that cannot start is a host problem: unsupported, never a failed run. */
+  const cannotStart = (error: NodeJS.ErrnoException | undefined) =>
+    new (isHostPressure(error) ? GitUnanswered : SnapshotRefused)(
+      `git ${args[0]} could not start (${(error?.code ?? "error").slice(0, 40)})`,
+    );
   let child: NodeChildProcess.ChildProcessWithoutNullStreams;
   try {
     child = NodeChildProcess.spawn(options.store.git, gitArgs(gitDir, args), {
@@ -334,12 +364,12 @@ function spawnGit(args: ReadonlyArray<string>, options: GitOptions) {
     });
   } catch (error) {
     // Node throws, rather than emitting, for most start failures (EPERM, UNKNOWN).
-    throw cannotStart((error as NodeJS.ErrnoException).code ?? "error");
+    throw cannotStart(error as NodeJS.ErrnoException);
   }
   // Out of handles, Node starts nothing, makes no pipes and emits the error later.
   if (!child.stdin || !child.stdout || !child.stderr) {
     child.on("error", () => undefined);
-    throw cannotStart("no pipes");
+    throw new GitUnanswered(`git ${args[0]} could not start (no pipes)`);
   }
   let stderr = Buffer.alloc(0);
   child.stderr.on("data", (chunk: Buffer) => {
@@ -368,7 +398,12 @@ function spawnGit(args: ReadonlyArray<string>, options: GitOptions) {
     const reason = said.slice(0, MAX_GIT_REASON).join("");
     return `git ${args[0]} failed (exit ${exitStatus(code)})${reason ? `: ${reason}` : ""}`;
   };
-  return { child, failure };
+  /** `failure` as an error: unanswered when git ran out of time or was ended from outside. */
+  const stopped = (code: number | null, signal: NodeJS.Signals | null, timedOut: boolean) =>
+    new (timedOut || OUTSIDE_SIGNALS.has(signal) || OUT_OF_MEMORY_EXITS.has(code)
+      ? GitUnanswered
+      : SnapshotRefused)(failure(code, timedOut));
+  return { child, failure, cannotStart, stopped };
 }
 
 /**
@@ -380,7 +415,7 @@ export function git(args: ReadonlyArray<string>, options: GitOptions): Promise<B
   const maxOutput = options.maxOutputBytes ?? MAX_GIT_OUTPUT;
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new SnapshotRefused("stopped"));
-    const { child, failure } = spawnGit(args, options);
+    const { child, cannotStart, stopped } = spawnGit(args, options);
     const chunks: Buffer[] = [];
     let size = 0;
     let timedOut = false;
@@ -400,16 +435,15 @@ export function git(args: ReadonlyArray<string>, options: GitOptions): Promise<B
     child.on("error", (error: NodeJS.ErrnoException) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      // A git that cannot start is a host problem: unsupported, never a failed run.
-      reject(new SnapshotRefused(`git ${args[0]} could not start (${error.code ?? "error"})`));
+      reject(cannotStart(error));
     });
-    child.on("close", (code) => {
+    child.on("close", (code, exitSignal) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       if (signal?.aborted) reject(new SnapshotRefused("stopped"));
       else if (code === 0 && size <= maxOutput) resolve(Buffer.concat(chunks));
       else if (size > maxOutput) reject(new SnapshotRefused(`git ${args[0]} output too large`));
-      else reject(new SnapshotRefused(failure(code, timedOut)));
+      else reject(stopped(code, exitSignal, timedOut));
     });
   });
 }
@@ -446,18 +480,57 @@ async function requireGit(store: ObjectStore, signal?: AbortSignal) {
 
 const MAX_OBJECT_BATCH_BYTES = 48 * 1024 * 1024;
 
+export type ObjectType = "commit" | "tree" | "blob";
+
+const parseObjectHeader = (line: string) => {
+  const header = /^([0-9a-f]+) (\w+) (\d{1,12})$/u.exec(line);
+  return header ? { oid: header[1]!, type: header[2]!, size: Number(header[3]) } : undefined;
+};
+
+/** An object over the size limits: it stays too large however often it is asked for. */
+class ObjectTooLarge extends SnapshotRefused {}
+
+/** Sizes from git's headers, refusing a missing, wrongly typed or oversized object. */
+function checkedSizes(
+  oids: ReadonlyArray<string>,
+  headers: ReadonlyArray<string>,
+  type: ObjectType,
+  maxSingleBytes: number,
+): ReadonlyArray<number> {
+  let total = 0;
+  return oids.map((oid, index) => {
+    const header = parseObjectHeader(headers[index] ?? "");
+    if (header?.oid !== oid) throw new SnapshotRefused(`${type} not found`);
+    if (header.type !== type) throw new SnapshotRefused(`unreadable ${type} object`);
+    total += header.size;
+    if (header.size > maxSingleBytes || total > MAX_OBJECT_BATCH_BYTES)
+      throw new ObjectTooLarge(`${type} objects too large`);
+    return header.size;
+  });
+}
+
+/** Refuses content that does not hash to the id it was asked for by. */
+function checkContent(format: ObjectFormat, type: ObjectType, oid: string, body: Buffer) {
+  const hash = NodeCrypto.createHash(format)
+    .update(`${type} ${body.length}\0`)
+    .update(body)
+    .digest("hex");
+  if (hash !== oid) throw new SnapshotRefused(`${type} object does not match its id`);
+}
+
 /**
  * Reads commit or tree objects and checks every one against its id and
  * expected type. Sizes are checked from object headers first, and git runs
  * under an allocation cap, so an object that inflates past the limit is
  * refused before git materializes it. Git does not hash loose objects when it
  * reads them, so a rewritten commit or tree file would otherwise go unnoticed.
+ * Each call starts git twice; `openObjectBatch` serves many reads from one.
  */
 export async function readVerifiedObjects(
   store: ObjectStore,
   format: ObjectFormat,
   oids: ReadonlyArray<string>,
-  type: "commit" | "tree" | "blob",
+  type: ObjectType,
   signal?: AbortSignal,
   maxSingleBytes = MAX_TREE_OBJECT_BYTES,
 ): Promise<Map<string, Buffer>> {
@@ -470,37 +543,225 @@ export async function readVerifiedObjects(
     ...(signal ? { signal } : {}),
   };
   const headers = (await git(["cat-file", "--batch-check"], request)).toString("utf8").split("\n");
-  let total = 0;
-  for (const [index, oid] of oids.entries()) {
-    const header = /^([0-9a-f]+) (\w+) (\d{1,12})$/u.exec(headers[index] ?? "");
-    if (!header || header[1] !== oid) throw new SnapshotRefused(`${type} not found`);
-    if (header[2] !== type) throw new SnapshotRefused(`unreadable ${type} object`);
-    const size = Number(header[3]);
-    total += size;
-    if (size > maxSingleBytes || total > MAX_OBJECT_BATCH_BYTES)
-      throw new SnapshotRefused(`${type} objects too large`);
-  }
+  checkedSizes(oids, headers, type, maxSingleBytes);
   const output = await git(["cat-file", "--batch"], request);
   const objects = new Map<string, Buffer>();
   let offset = 0;
   for (const oid of oids) {
     const newline = output.indexOf(0x0a, offset);
-    const header = /^([0-9a-f]+) (\w+) (\d{1,12})$/u.exec(output.toString("utf8", offset, newline));
-    if (newline < 0 || !header || header[1] !== oid || header[2] !== type)
+    const header = parseObjectHeader(output.toString("utf8", offset, newline));
+    if (newline < 0 || header?.oid !== oid || header.type !== type)
       throw new SnapshotRefused(`unreadable ${type} object`);
-    const size = Number(header[3]);
+    const { size } = header;
     const body = output.subarray(newline + 1, newline + 1 + size);
     if (body.length !== size || output[newline + 1 + size] !== 0x0a)
       throw new SnapshotRefused(`truncated ${type} object`);
-    const hash = NodeCrypto.createHash(format)
-      .update(`${type} ${size}\0`)
-      .update(body)
-      .digest("hex");
-    if (hash !== oid) throw new SnapshotRefused(`${type} object does not match its id`);
+    checkContent(format, type, oid, body);
     objects.set(oid, body);
     offset = newline + 2 + size;
   }
   return objects;
+}
+
+/** Longest this module works through ready data before other work gets a turn. */
+const WORK_SLICE_MS = 20;
+
+/**
+ * Keeps a long run of checks from holding the server's only thread: call
+ * `rest` whenever `due`, and everything else waiting gets its turn.
+ */
+export function createPacer() {
+  let since = performance.now();
+  return {
+    due: () => performance.now() - since >= WORK_SLICE_MS,
+    rest: async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      since = performance.now();
+    },
+  };
+}
+
+/** Where a reader gets its verified objects. `close` leaves nothing running. */
+export interface ObjectSource {
+  read(
+    oids: ReadonlyArray<string>,
+    type: ObjectType,
+    maxSingleBytes?: number,
+  ): Promise<Map<string, Buffer>>;
+  close(): Promise<void>;
+}
+
+/** One running `git cat-file`, and what it has said that nobody has read yet. */
+function startObjectProcess(store: ObjectStore, format: ObjectFormat) {
+  const { child, cannotStart, stopped } = spawnGit(["cat-file", "--batch-command", "--buffer"], {
+    store,
+    format,
+    allocLimit: DEFAULT_ALLOC_LIMIT,
+  });
+  let chunks: Buffer[] = [];
+  let buffered = 0;
+  let timedOut = false;
+  let ended: SnapshotRefused | undefined;
+  let wake: (() => void) | undefined;
+  const exited = new Promise<void>((resolve) => {
+    const end = (reason: SnapshotRefused) => {
+      ended ??= reason;
+      wake?.();
+      resolve();
+    };
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      // With a pid it did start; only its exit ends it then.
+      if (child.pid === undefined) end(cannotStart(error));
+    });
+    child.on("close", (code, signal) => {
+      end(
+        buffered > MAX_GIT_OUTPUT
+          ? new SnapshotRefused("git cat-file output too large")
+          : stopped(code, signal, timedOut),
+      );
+    });
+  });
+  child.stdin.on("error", () => undefined);
+  child.stdout.on("data", (chunk: Buffer) => {
+    chunks.push(chunk);
+    buffered += chunk.length;
+    if (buffered > MAX_GIT_OUTPUT) child.kill("SIGKILL");
+    wake?.();
+  });
+  /** Waits for more output, or throws why there will be none. */
+  const more = async () => {
+    if (ended) throw ended;
+    await new Promise<void>((resolve) => (wake = resolve));
+    wake = undefined;
+  };
+  /** The next `length` buffered bytes, joining chunks only when they span several. */
+  const consume = (length: number) => {
+    if (chunks.length > 1 && chunks[0]!.length < length) chunks = [Buffer.concat(chunks)];
+    const head = chunks[0] ?? Buffer.alloc(0);
+    if (head.length > length) chunks[0] = head.subarray(length);
+    else chunks.shift();
+    buffered -= length;
+    return head.subarray(0, length);
+  };
+  const findNewline = () => {
+    const newline = chunks[0]?.indexOf(0x0a) ?? -1;
+    if (newline >= 0 || chunks.length < 2) return newline;
+    chunks = [Buffer.concat(chunks)];
+    return chunks[0]!.indexOf(0x0a);
+  };
+  return {
+    hasEnded: () => ended !== undefined || child.exitCode !== null || child.signalCode !== null,
+    ask: (commands: string) => void child.stdin.write(commands),
+    line: async () => {
+      for (;;) {
+        const newline = findNewline();
+        if (newline >= 0) return consume(newline + 1).toString("utf8", 0, newline);
+        if (buffered > 256) throw new SnapshotRefused("unreadable object header");
+        await more();
+      }
+    },
+    bytes: async (length: number) => {
+      while (buffered < length) await more();
+      return consume(length);
+    },
+    expire: () => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    },
+    /** Ends git, which only ever reads, and settles once it has exited. */
+    stop: () => {
+      if (!ended) child.kill("SIGKILL");
+      return exited;
+    },
+  };
+}
+
+/**
+ * Serves many verified reads from one `git cat-file`, which starts with the
+ * first read. The checks are those of `readVerifiedObjects`: headers before
+ * content, both size limits, the allocation cap, and every object against its
+ * id. A git that fails or falls out of step is ended, and the next read starts
+ * another. The store was checked for one operation, so a batch belongs to that
+ * operation and must be closed with it.
+ */
+export function openObjectBatch(
+  store: ObjectStore,
+  format: ObjectFormat,
+  signal?: AbortSignal,
+  /** Longest one exchange with git may take; lowered only by tests. */
+  timeoutMs = GIT_TIMEOUT_MS,
+): ObjectSource {
+  let running: ReturnType<typeof startObjectProcess> | undefined;
+  let closed = false;
+  let turn: Promise<unknown> = Promise.resolve();
+  const pacer = createPacer();
+  const onAbort = () => void running?.stop();
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  const exchange = async <T>(
+    command: "info" | "contents",
+    oids: ReadonlyArray<string>,
+    receive: (from: ReturnType<typeof startObjectProcess>) => Promise<T>,
+  ): Promise<T> => {
+    if (closed || signal?.aborted) throw new SnapshotRefused("stopped");
+    if (running?.hasEnded()) running = undefined;
+    const from = (running ??= startObjectProcess(store, format));
+    const timer = setTimeout(from.expire, timeoutMs);
+    try {
+      from.ask(oids.map((oid) => `${command} ${oid}\n`).join("") + "flush\n");
+      return await receive(from);
+    } catch (error) {
+      // Replies left unread would answer the next request.
+      if (running === from) running = undefined;
+      await from.stop();
+      throw closed || signal?.aborted ? new SnapshotRefused("stopped") : error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const read = async (oids: ReadonlyArray<string>, type: ObjectType, maxSingleBytes: number) => {
+    const objects = new Map<string, Buffer>();
+    if (oids.length === 0) return objects;
+    // Ids are written into a command stream, so nothing but an id may reach it.
+    if (!oids.every((oid) => formatOf(oid) === format))
+      throw new SnapshotRefused(`${type} not found`);
+    const headers = await exchange("info", oids, async (from) => {
+      const lines: string[] = [];
+      for (const _ of oids) lines.push(await from.line());
+      return lines;
+    });
+    const sizes = checkedSizes(oids, headers, type, maxSingleBytes);
+    return exchange("contents", oids, async (from) => {
+      for (const [index, oid] of oids.entries()) {
+        const header = parseObjectHeader(await from.line());
+        const size = sizes[index]!;
+        if (header?.oid !== oid || header.type !== type || header.size !== size)
+          throw new SnapshotRefused(`unreadable ${type} object`);
+        const reply = await from.bytes(size + 1);
+        if (reply[size] !== 0x0a) throw new SnapshotRefused(`truncated ${type} object`);
+        const body = reply.subarray(0, size);
+        checkContent(format, type, oid, body);
+        objects.set(oid, body);
+        if (pacer.due()) await pacer.rest();
+      }
+      return objects;
+    });
+  };
+
+  return {
+    read: (oids, type, maxSingleBytes = MAX_TREE_OBJECT_BYTES) => {
+      const result = turn.then(() => read(oids, type, maxSingleBytes));
+      turn = result.catch(() => undefined);
+      return result;
+    },
+    close: async () => {
+      closed = true;
+      signal?.removeEventListener("abort", onAbort);
+      await running?.stop();
+      await turn;
+    },
+  };
 }
 
 /** Resolves an exact commit id and its verified root tree. Abbreviations and refs are refused. */
@@ -1064,6 +1325,13 @@ export interface CommitFileEntry {
 
 export interface CommitTreeReader {
   readonly identity: CommitIdentity;
+  /**
+   * Whether an object could not be read for a reason that may pass, such as one
+   * missing from the store. What was worked out around it is not worth keeping.
+   */
+  readonly sawUnreadable: () => boolean;
+  /** Ends the reader's git. Every reader must be closed with its operation. */
+  close(): Promise<void>;
   lookup(repoPath: string): Promise<CommitTreeEntry | undefined>;
   listDirectory(dirPath: string): Promise<ReadonlyArray<CommitTreeEntry> | undefined>;
   walkSubtree(
@@ -1083,43 +1351,56 @@ export interface CommitTreeReader {
 const MAX_READER_CACHED_BLOB_BYTES = 16 * 1024 * 1024;
 
 /**
- * Cached, verified reader over one commit's trees and blobs. Every tree and
- * blob read is checked against its git object id using `readVerifiedObjects`.
+ * Cached, verified reader over one commit's trees and blobs, served by one git
+ * for its whole life. Every tree and blob is checked against its object id.
+ * Methods throw `GitUnanswered` when the computer was too busy to read, never
+ * treating that as a missing or oversized object.
  */
 export function createCommitTreeReader(
   store: ObjectStore,
   identity: CommitIdentity,
   signal?: AbortSignal,
+  objects: ObjectSource = openObjectBatch(store, identity.objectFormat, signal),
 ): CommitTreeReader {
   const oidBytes = identity.objectFormat === "sha1" ? 20 : 32;
   const treeEntriesCache = new Map<string, ReadonlyArray<CommitTreeEntry>>();
   const treeMapCache = new Map<string, ReadonlyMap<string, CommitTreeEntry>>();
   const blobCache = new Map<string, Buffer>();
   let cachedBlobBytes = 0;
+  let unreadable = false;
+  const pacer = createPacer();
+  const load = async (oids: ReadonlyArray<string>, type: ObjectType, maxSingleBytes?: number) => {
+    try {
+      return await objects.read(oids, type, maxSingleBytes);
+    } catch (error) {
+      if (!(error instanceof ObjectTooLarge)) unreadable = true;
+      throw error;
+    }
+  };
+  /** Being stopped or unanswered says nothing about the object, so it never counts as unreadable. */
+  const rethrowUnanswered = (error: unknown) => {
+    if (signal?.aborted || isUnanswered(error)) throw error;
+  };
 
   const ensureTrees = async (oids: ReadonlyArray<string>): Promise<void> => {
     const missing = [...new Set(oids)].filter((oid) => !treeEntriesCache.has(oid));
     if (missing.length === 0) return;
-    const objects = await readVerifiedObjects(
-      store,
-      identity.objectFormat,
-      missing,
-      "tree",
-      signal,
-    );
+    const loaded = await load(missing, "tree");
     for (const oid of missing) {
-      const body = objects.get(oid);
+      const body = loaded.get(oid);
       if (!body) throw new SnapshotRefused("tree not found");
       const entries = [...parseTree(body, oidBytes)];
       treeEntriesCache.set(oid, entries);
       const byName = new Map<string, CommitTreeEntry>();
       for (const entry of entries) byName.set(entry.name, entry);
       treeMapCache.set(oid, byName);
+      if (pacer.due()) await pacer.rest();
     }
   };
 
   const lookup = async (repoPath: string): Promise<CommitTreeEntry | undefined> => {
     if (!repoPath) return { mode: "40000", name: "", oid: identity.tree };
+    if (pacer.due()) await pacer.rest();
     const segments = repoPath.split("/");
     let treeOid = identity.tree;
     for (let index = 0; index < segments.length; index += 1) {
@@ -1154,7 +1435,7 @@ export function createCommitTreeReader(
       try {
         rootEntry = await lookup(rootPath);
       } catch (error) {
-        if (signal?.aborted) throw error;
+        rethrowUnanswered(error);
         return {
           ok: false,
           reason: error instanceof SnapshotRefused ? error.reason : "tree could not be read",
@@ -1194,11 +1475,12 @@ export function createCommitTreeReader(
             files.push({ path, oid: entry.oid, mode: entry.mode });
             if (files.length > limits.maxFiles) return { ok: false, reason: "too many files" };
           }
+          if (pacer.due()) await pacer.rest();
         }
         level = next;
       }
     } catch (error) {
-      if (signal?.aborted) throw error;
+      rethrowUnanswered(error);
       return {
         ok: false,
         reason: error instanceof SnapshotRefused ? error.reason : "tree could not be read",
@@ -1209,6 +1491,7 @@ export function createCommitTreeReader(
   };
 
   const readBlobs: CommitTreeReader["readBlobs"] = async (oids, maxSingleBytes) => {
+    if (pacer.due()) await pacer.rest();
     const result = new Map<string, Buffer>();
     const uncached: string[] = [];
     for (const oid of new Set(oids)) {
@@ -1223,16 +1506,9 @@ export function createCommitTreeReader(
     if (uncached.length > 0) {
       let loaded: Map<string, Buffer>;
       try {
-        loaded = await readVerifiedObjects(
-          store,
-          identity.objectFormat,
-          uncached,
-          "blob",
-          signal,
-          maxSingleBytes,
-        );
+        loaded = await load(uncached, "blob", maxSingleBytes);
       } catch (error) {
-        if (signal?.aborted) throw error;
+        rethrowUnanswered(error);
         return undefined;
       }
       for (const [oid, body] of loaded) {
@@ -1253,6 +1529,8 @@ export function createCommitTreeReader(
 
   return {
     identity,
+    sawUnreadable: () => unreadable,
+    close: () => objects.close(),
     lookup,
     listDirectory,
     walkSubtree,
