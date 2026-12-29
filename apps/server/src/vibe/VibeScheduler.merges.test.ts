@@ -2042,23 +2042,86 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
         ),
     );
 
+    /** A deploy recovery that can run, and ordinary work, both queued on a Manual board. */
+    const queueRecoveryAndOrdinary = Effect.gen(function* () {
+      const boards = yield* VibeBoards;
+      const store = yield* VibeStore;
+      const recovery = yield* boards.createItem({
+        projectId,
+        title: "Runnable deploy recovery",
+        description: "",
+      });
+      const ordinary = yield* boards.createItem({
+        projectId,
+        title: "Ordinary queued item",
+        description: "",
+      });
+      yield* store.saveItem({
+        ...(yield* getItem(recovery.itemId)),
+        mergePriority: true,
+        deployRecovery: {
+          releaseId: VibeReleaseId.make("rel-runnable"),
+          targetBranch: "main",
+          deployThreadId: null,
+          failedAt: DateTime.formatIso(yield* DateTime.now),
+          manual: false,
+        },
+      });
+      return { recovery, ordinary };
+    });
+
+    it.effect("a full disk holds a runnable queued merge-priority hold on a Manual board", () =>
+      deployRecoveryFixture(() => {
+        const previousMinFree = process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+        return Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({ projectId, status: "running", autoDequeue: false });
+          const { recovery, ordinary } = yield* queueRecoveryAndOrdinary;
+
+          // The hold's card says so. Ordinary work on a Manual board waits for its owner anyway.
+          process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = String(Number.MAX_SAFE_INTEGER);
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
+          assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
+          assert.include(
+            (yield* spaceWaitOf(recovery.itemId))?.message ?? "",
+            "starts it automatically",
+          );
+          assert.isUndefined(yield* spaceWaitOf(ordinary.itemId));
+
+          process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "1";
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "working");
+          assert.isUndefined(yield* spaceWaitOf(recovery.itemId));
+          assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (previousMinFree === undefined) {
+                delete process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+              } else {
+                process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = previousMinFree;
+              }
+            }),
+          ),
+        );
+      }),
+    );
+
     it.effect(
-      "a full disk holds a runnable queued merge-priority hold on a Manual board, and low memory does not",
+      "a runnable queued merge-priority hold on a Manual board takes a running ticket's place while memory is short",
       () =>
-        deployRecoveryFixture((world) => {
-          const previousMinFree = process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
-          return Effect.gen(function* () {
+        deployRecoveryFixture((world) =>
+          Effect.gen(function* () {
             const boards = yield* VibeBoards;
             const scheduler = yield* VibeScheduler;
-            const store = yield* VibeStore;
-            const now = DateTime.formatIso(yield* DateTime.now);
             yield* boards.updateBoard({
               projectId,
               status: "running",
               autoDequeue: false,
               maxConcurrentAgents: NonNegativeInt.make(2),
             });
-
             const running = yield* boards.createItem({
               projectId,
               title: "Running work",
@@ -2068,62 +2131,18 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
             yield* scheduler.drain;
             yield* scheduler.drain; // first prompt
             assert.strictEqual((yield* getItem(running.itemId)).status, "working");
+            const { recovery, ordinary } = yield* queueRecoveryAndOrdinary;
 
-            const blocker = yield* boards.createItem({
-              projectId,
-              title: "Runnable deploy recovery",
-              description: "",
-            });
-            const ordinary = yield* boards.createItem({
-              projectId,
-              title: "Ordinary queued item",
-              description: "",
-            });
-            yield* store.saveItem({
-              ...(yield* getItem(blocker.itemId)),
-              mergePriority: true,
-              deployRecovery: {
-                releaseId: VibeReleaseId.make("rel-runnable"),
-                targetBranch: "main",
-                deployThreadId: null,
-                failedAt: now,
-                manual: false,
-              },
-            });
-
-            // 1. A full disk holds the runnable blocker with a disk-space badge, on a computer
-            // that is also short of memory, leaving ordinary untouched. Nothing is paused for it.
             world.hostMemory = { freePercent: 5, lowPercent: 25 };
             yield* TestClock.adjust(Duration.millis(HOST_MEMORY_CACHE_MS));
-            process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = String(Number.MAX_SAFE_INTEGER);
             yield* scheduler.drain;
-            assert.strictEqual((yield* getItem(blocker.itemId)).status, "queued");
+            assert.strictEqual((yield* getItem(recovery.itemId)).status, "working");
+            assert.isUndefined(yield* spaceWaitOf(recovery.itemId));
+            assert.ok((yield* getItem(running.itemId)).preemptedAt);
+            assert.strictEqual((yield* getItem(running.itemId)).status, "queued");
             assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
-            assert.include(
-              (yield* spaceWaitOf(blocker.itemId))?.message ?? "",
-              "starts it automatically",
-            );
-            assert.isUndefined(yield* spaceWaitOf(ordinary.itemId));
-            assert.isUndefined((yield* getItem(running.itemId)).preemptedAt);
-
-            // 2. Once disk headroom returns, the blocker starts, although memory is still short.
-            process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "1";
-            yield* scheduler.drain;
-            assert.strictEqual((yield* getItem(blocker.itemId)).status, "working");
-            assert.isUndefined(yield* spaceWaitOf(blocker.itemId));
-            assert.strictEqual((yield* getItem(ordinary.itemId)).status, "queued");
-          }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (previousMinFree === undefined) {
-                  delete process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
-                } else {
-                  process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = previousMinFree;
-                }
-              }),
-            ),
-          );
-        }),
+          }),
+        ),
     );
 
     it.effect(
