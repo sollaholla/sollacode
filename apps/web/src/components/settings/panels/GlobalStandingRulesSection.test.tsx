@@ -57,6 +57,7 @@ vi.mock("../../../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) => (command === "import" ? fixture.importRules : fixture.save),
 }));
 
+import { AppConfirmHost } from "../../ui/appConfirm";
 import {
   describeNativeFilesSummary,
   GlobalStandingRulesSection,
@@ -94,6 +95,15 @@ const DRIFT_STATUS: Extract<GlobalStandingRulesStatus, { state: "ready" }> = {
   ],
 };
 
+const CODEX_IMPORT: GlobalStandingRulesImportResult = {
+  source: "codex",
+  content: "Rules from the native file." as never,
+  truncated: false,
+  originalByteLength: 27 as never,
+};
+
+const confirmDialog = () => document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
+
 async function mountSection(settings: ServerSettingsPatch = {}) {
   let current = { ...DEFAULT_SERVER_SETTINGS, ...settings };
   fixture.settings = current;
@@ -104,7 +114,16 @@ async function mountSection(settings: ServerSettingsPatch = {}) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const render = () => act(async () => root.render(<GlobalStandingRulesSection />));
+  // The app mounts the confirm host once at its root. Without it every confirmation is declined.
+  const render = () =>
+    act(async () =>
+      root.render(
+        <>
+          <GlobalStandingRulesSection />
+          <AppConfirmHost />
+        </>,
+      ),
+    );
   await render();
 
   const textarea = () => container.querySelector<HTMLTextAreaElement>("textarea");
@@ -139,6 +158,16 @@ async function mountSection(settings: ServerSettingsPatch = {}) {
           .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       }),
     click: (button: HTMLButtonElement) => act(async () => button.click()),
+    dialog: confirmDialog,
+    // Looks only inside the dialog, because the section has a Cancel button of its own.
+    answer: (label: "Cancel" | "Replace") =>
+      act(async () => {
+        const button = Array.from(
+          confirmDialog()?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+        ).find((candidate) => candidate.textContent?.trim() === label);
+        if (!button) throw new Error(`The confirmation has no ${label} button.`);
+        button.click();
+      }),
     unmount: async () => {
       await act(async () => root.unmount());
       container.remove();
@@ -214,6 +243,7 @@ describe("GlobalStandingRulesSection", () => {
     fixture.importRules.mockResolvedValueOnce(AsyncResult.success(imported));
 
     await view.click(view.buttonByText("Import from Codex")!);
+    expect(view.dialog()).toBeNull();
     expect(fixture.importRules).toHaveBeenCalledWith({
       environmentId: "studio",
       input: { source: "codex" },
@@ -223,6 +253,76 @@ describe("GlobalStandingRulesSection", () => {
     expect(view.statuses().join(" ")).toContain(
       "Imported from Codex (AGENTS.md) and truncated to 16 KiB",
     );
+  });
+
+  it.each([
+    { name: "saved rules", saved: "Saved rule.", typed: null },
+    { name: "an unsaved draft", saved: "", typed: "Typed rule." },
+    { name: "saved rules behind an emptied editor", saved: "Saved rule.", typed: "" },
+  ])("asks before an import replaces $name", async ({ saved, typed }) => {
+    view = await mountSection({ globalStandingRules: saved });
+    if (typed !== null) await view.type(typed);
+    const shown = typed ?? saved;
+    fixture.importRules.mockResolvedValue(AsyncResult.success(CODEX_IMPORT));
+
+    await view.click(view.buttonByText("Import from Codex")!);
+    expect(view.patches()).toEqual([]);
+    expect(fixture.importRules).not.toHaveBeenCalled();
+    expect(view.dialog()?.textContent).toContain(
+      "Replace the current rules with Codex (AGENTS.md)?",
+    );
+
+    await view.answer("Cancel");
+    expect(view.dialog()).toBeNull();
+    expect(fixture.importRules).not.toHaveBeenCalled();
+    expect(fixture.save).not.toHaveBeenCalled();
+    expect(view.textarea()?.value).toBe(shown);
+
+    await view.click(view.buttonByText("Import from Codex")!);
+    await view.answer("Replace");
+    expect(view.dialog()).toBeNull();
+    expect(fixture.importRules).toHaveBeenCalledTimes(1);
+    expect(view.patches()).toEqual([{ globalStandingRules: CODEX_IMPORT.content }]);
+    expect(view.textarea()?.value).toBe(CODEX_IMPORT.content);
+  });
+
+  it("leaves the last result or error on screen when an import is cancelled", async () => {
+    view = await mountSection();
+    await view.type("Typed rule.");
+    await view.submit();
+    expect(view.statuses().join(" ")).toContain("Saved global standing rules.");
+    await view.click(view.buttonByText("Import from Codex")!);
+    await view.answer("Cancel");
+    expect(view.statuses().join(" ")).toContain("Saved global standing rules.");
+
+    fixture.importRules.mockResolvedValueOnce(
+      AsyncResult.failure(
+        Cause.fail(new GlobalStandingRulesError({ detail: "That file is empty." })),
+      ),
+    );
+    await view.click(view.buttonByText("Import from Codex")!);
+    await view.answer("Replace");
+    expect(view.alert()).toBe("That file is empty.");
+    expect(view.textarea()?.value).toBe("Typed rule.");
+    await view.click(view.buttonByText("Import from Codex")!);
+    await view.answer("Cancel");
+    expect(view.alert()).toBe("That file is empty.");
+  });
+
+  it("does not import over another change that started while it was asking", async () => {
+    view = await mountSection({ globalStandingRules: "Saved rule." });
+    await view.click(view.buttonByText("Import from Codex")!);
+    let finishClear!: (result: unknown) => void;
+    fixture.save.mockImplementationOnce(
+      () => new Promise((resolve) => void (finishClear = resolve)),
+    );
+    await view.click(view.buttonByText("Clear")!);
+    await view.answer("Replace");
+    expect(fixture.importRules).not.toHaveBeenCalled();
+
+    await act(async () => finishClear(AsyncResult.success(DEFAULT_SERVER_SETTINGS)));
+    expect(view.patches()).toEqual([{ globalStandingRules: "" }]);
+    expect(view.textarea()?.value).toBe("");
   });
 
   it("surfaces import and authorization errors cleanly", async () => {
