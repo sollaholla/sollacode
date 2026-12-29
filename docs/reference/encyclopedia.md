@@ -366,6 +366,15 @@ completed result without turning the worker into another persistent root. Only a
 root is a custom agent, acting from its own chat or one of its side chats. Other chats reach an
 agent with a [cross-chat message](#cross-chat-message) instead.
 
+A root holds three active children by default
+(`VM_AGENT_DELEGATION_MAX_CHILD_DELEGATIONS`). A delegate call may lift that to
+`VM_AGENT_DELEGATION_MAX_CHILD_DELEGATIONS_CEILING` (12) with `requestedMaxActiveChildren`, meant
+only for when the person expressly asked for more simultaneous workers; the raised ceiling is
+recorded on the new row's `effectiveLimits` and must be restated on each over-default call. The
+refusal and the delegate result both spell out the slots in use by status, and admitted workers
+still queue behind the environment's automatic turn limits
+([composer.md](../user/composer.md#automatic-turn-limits)).
+
 #### Ephemeral sub-agent
 
 A short-lived delegation target created for one bounded task. It is distinct from a named custom

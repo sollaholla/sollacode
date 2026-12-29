@@ -39,6 +39,15 @@ export const AgentCollaborationInput = Schema.Struct({
   requestedCapabilities: Schema.optional(
     Schema.Array(VmAgentCollaborationCapability).check(Schema.isMaxLength(32)),
   ),
+  /**
+   * delegate: lifts the simultaneous-children ceiling for this call, only when
+   * the person expressly asked for that many workers at once. Clamped between
+   * the default (3) and the hard ceiling (12); restate it on every
+   * over-default delegate call.
+   */
+  requestedMaxActiveChildren: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 })),
+  ),
   idempotencyKey: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
   message: Schema.optional(Schema.String.check(Schema.isMaxLength(20_000))),
   kind: Schema.optional(VmAgentDelegationMessageKind),
@@ -57,6 +66,23 @@ export const AgentCollaborationResult = Schema.Struct({
   hasMoreWork: Schema.optional(Schema.Boolean),
   detail: Schema.optional(VmAgentDelegationDetail),
   receipt: Schema.optional(VmAgentCollaborationReceipt),
+  /** Present after delegate: this family's worker slots and what binds them. */
+  workerSlots: Schema.optional(
+    Schema.Struct({
+      /** Active-children ceiling this call ran under (default 3, raisable to 12). */
+      limit: Schema.Int,
+      /** The most a delegate call may ask for when the person requests more. */
+      raisableTo: Schema.Int,
+      pendingApproval: Schema.Int,
+      queued: Schema.Int,
+      running: Schema.Int,
+      waitingInput: Schema.Int,
+      /** Automatic turns this environment runs at once per provider; extra workers queue. */
+      providerTurnsAtOnce: Schema.optional(Schema.Int),
+      /** Automatic turns this environment runs at once across all providers. */
+      globalTurnsAtOnce: Schema.optional(Schema.Int),
+    }),
+  ),
   /** Present and true when the delegated worker/target chat is paused on a usage limit. */
   pausedOnUsageLimit: Schema.optional(Schema.Boolean),
   /** Present when the delegated worker/target chat or its provider is out of usage. */

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_VM_AGENT_DELEGATION_LIMITS,
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -50,6 +51,7 @@ const delegation = {
   sourceVmAgentId: sourceAgentId,
   targetVmAgentId: null,
   status: "running",
+  effectiveLimits: { ...DEFAULT_VM_AGENT_DELEGATION_LIMITS },
 } as never;
 const receipt = {
   operation: "delegate",
@@ -99,6 +101,8 @@ const makeHarness = (
     getById: (id) => Effect.succeed(id === delegationId ? Option.some(delegation) : Option.none()),
     getByWorkerThreadId: (threadId) =>
       Effect.succeed(threadId === workerThreadId ? Option.some(delegation) : Option.none()),
+    countActiveForRoot: () =>
+      Effect.succeed({ pendingApproval: 0, queued: 1, running: 1, waitingInput: 0 }),
   });
   const projection = Layer.mock(ProjectionSnapshotQuery)({
     getThreadShellById: (threadId) =>
@@ -211,6 +215,35 @@ it.effect("derives the delegation source from the credential-bound VM agent", ()
       vmAgentId: targetAgentId,
     });
     assert.strictEqual(harness.wakeCount(), 1);
+  }),
+);
+
+it.effect("passes the person's requested worker ceiling through and reports slot use", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness();
+    const result = yield* run(
+      handleAgentCollaboration({
+        action: "delegate",
+        targetKind: "ephemeral",
+        workerLabel: "animation pass",
+        title: "Animate the lamp",
+        task: "Animate the lamp swinging.",
+        idempotencyKey: "animate-lamp-v1",
+        requestedMaxActiveChildren: 6,
+      }),
+      harness.layer,
+      sourceThreadId,
+    );
+    assert.strictEqual(harness.delegated[0]?.input.requestedMaxActiveChildren, 6);
+    assert.deepStrictEqual(result.workerSlots, {
+      limit: DEFAULT_VM_AGENT_DELEGATION_LIMITS.maxChildDelegations,
+      raisableTo: 12,
+      pendingApproval: 0,
+      queued: 1,
+      running: 1,
+      waitingInput: 0,
+    });
+    assert.include(result.status, "Worker slots 2 of 3 in use (1 running, 1 queued");
   }),
 );
 

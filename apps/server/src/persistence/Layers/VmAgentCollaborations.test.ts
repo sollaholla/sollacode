@@ -163,6 +163,38 @@ layer("VmAgentCollaborationStore", (it) => {
     }),
   );
 
+  it.effect("splits a root's active children by status and skips settled or foreign work", () =>
+    Effect.gen(function* () {
+      const collaboration = yield* VmAgentCollaborationStore;
+      const root = yield* insertAgent("active-counts-root");
+      const other = yield* insertAgent("active-counts-other");
+      const rows: ReadonlyArray<readonly [VmAgent, string, VmAgentDelegation["status"]]> = [
+        [root, "counts-running-1", "running"],
+        [root, "counts-running-2", "running"],
+        [root, "counts-queued", "queued"],
+        [root, "counts-waiting", "waiting-input"],
+        [root, "counts-pending", "pending-approval"],
+        [root, "counts-done", "completed"],
+        [other, "counts-foreign", "running"],
+      ];
+      for (const [agent, suffix, status] of rows) {
+        const work = makeDelegation(agent, suffix, createdAt);
+        yield* collaboration.create({
+          ...work,
+          delegation: { ...work.delegation, status },
+          schedulerVmAgentId: agent.vmAgentId,
+          idempotencyKey: suffix,
+        });
+      }
+      assert.deepStrictEqual(yield* collaboration.countActiveForRoot(root.vmAgentId), {
+        pendingApproval: 1,
+        queued: 1,
+        running: 2,
+        waitingInput: 1,
+      });
+    }),
+  );
+
   it.effect("returns a 501st truncation sentinel while prioritizing active work", () =>
     Effect.gen(function* () {
       const collaboration = yield* VmAgentCollaborationStore;
@@ -410,7 +442,7 @@ layer("VmAgentCollaborationStore", (it) => {
     }),
   );
 
-  it.effect("serializes two ephemeral delegations through the source scheduler slot", () =>
+  it.effect("runs ephemeral delegations side by side while the agent's own tasks stay serial", () =>
     Effect.gen(function* () {
       const collaboration = yield* VmAgentCollaborationStore;
       const workspace = yield* VmAgentWorkspaceStore;
@@ -427,34 +459,74 @@ layer("VmAgentCollaborationStore", (it) => {
         idempotencyKey: "second-request",
         schedulerVmAgentId: agent.vmAgentId,
       });
+      const createOrdinaryTask = (suffix: string) =>
+        workspace.createTask({
+          taskId: VmAgentTaskId.make(`serialization-ordinary-${suffix}`),
+          vmAgentId: agent.vmAgentId,
+          title: `Ordinary scheduled work ${suffix}`,
+          prompt: "Run in the agent's own chat.",
+          completionCriteria: [],
+          status: "active",
+          schedule: { kind: "once", runAt: claimAt },
+          nextRunAt: claimAt,
+          createdBy: "user",
+          approvalState: "approved",
+          notificationPolicy: "never",
+          artifactId: null,
+          createdAt,
+        });
+      yield* createOrdinaryTask("one");
+      yield* createOrdinaryTask("two");
 
+      // Both workers claim at once: each runs in its own worker thread, so
+      // the one-turn-per-agent-chat rule does not apply to delegated work.
       const firstClaim = yield* workspace.claimNextDue({
         runId: VmAgentTaskRunId.make("delegation-run-first"),
         now: claimAt,
       });
       assert.isTrue(Option.isSome(firstClaim));
       assert.strictEqual(Option.getOrThrow(firstClaim).task.taskId, first.delegation.taskId);
-
-      const whileActive = yield* workspace.claimNextDue({
-        runId: VmAgentTaskRunId.make("delegation-run-blocked"),
-        now: claimAt,
-      });
-      assert.isTrue(Option.isNone(whileActive));
-
-      yield* workspace.completeRun({
-        runId: Option.getOrThrow(firstClaim).run.runId,
-        status: "completed",
-        turnId: "delegation-turn-first",
-        resultSummary: "Done",
-        error: null,
-        completedAt: claimAt,
-      });
       const secondClaim = yield* workspace.claimNextDue({
         runId: VmAgentTaskRunId.make("delegation-run-second"),
         now: claimAt,
       });
       assert.isTrue(Option.isSome(secondClaim));
       assert.strictEqual(Option.getOrThrow(secondClaim).task.taskId, second.delegation.taskId);
+
+      // The agent's own chat is free while its workers run elsewhere, but
+      // still takes one of its own turns at a time.
+      const ordinaryClaim = yield* workspace.claimNextDue({
+        runId: VmAgentTaskRunId.make("ordinary-run-one"),
+        now: claimAt,
+      });
+      assert.isTrue(Option.isSome(ordinaryClaim));
+      assert.strictEqual(
+        Option.getOrThrow(ordinaryClaim).task.taskId,
+        "serialization-ordinary-one",
+      );
+      const ordinaryWhileActive = yield* workspace.claimNextDue({
+        runId: VmAgentTaskRunId.make("ordinary-run-blocked"),
+        now: claimAt,
+      });
+      assert.isTrue(Option.isNone(ordinaryWhileActive));
+
+      yield* workspace.completeRun({
+        runId: Option.getOrThrow(ordinaryClaim).run.runId,
+        status: "completed",
+        turnId: "ordinary-turn-one",
+        resultSummary: "Done",
+        error: null,
+        completedAt: claimAt,
+      });
+      const ordinaryAfter = yield* workspace.claimNextDue({
+        runId: VmAgentTaskRunId.make("ordinary-run-two"),
+        now: claimAt,
+      });
+      assert.isTrue(Option.isSome(ordinaryAfter));
+      assert.strictEqual(
+        Option.getOrThrow(ordinaryAfter).task.taskId,
+        "serialization-ordinary-two",
+      );
     }),
   );
 

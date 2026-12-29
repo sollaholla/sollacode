@@ -201,10 +201,19 @@ export function makeVmAgentTasksAndRunsStore(
         AND task.approval_state = 'approved'
         AND task.next_run_at IS NOT NULL
         AND task.next_run_at <= ${now}
-        AND NOT EXISTS (
-          SELECT 1 FROM vm_agent_task_runs AS active_run
-          WHERE active_run.vm_agent_id = task.vm_agent_id
-            AND active_run.status IN ('queued', 'booting', 'running')
+        -- One turn at a time in the agent's own chat. Delegated work is
+        -- exempt (same predicate as idx_vm_agent_task_runs_one_active_per_agent):
+        -- each delegation runs in its own worker thread, its simultaneity is
+        -- bounded by the family's active-children ceiling, and the thread work
+        -- scheduler's automatic-turn caps pace how many turns actually run.
+        AND (
+          task.task_id LIKE 'delegation-task:%'
+          OR NOT EXISTS (
+            SELECT 1 FROM vm_agent_task_runs AS active_run
+            WHERE active_run.vm_agent_id = task.vm_agent_id
+              AND active_run.status IN ('queued', 'booting', 'running')
+              AND active_run.task_id NOT LIKE 'delegation-task:%'
+          )
         )
         -- A stopped agent's due work stays due (next_run_at untouched) but is
         -- never claimed; it resumes the moment the agent is started again.

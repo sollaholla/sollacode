@@ -271,6 +271,12 @@ than through a second composer.
 
 - A root agent can ask another named agent for help or create a short-lived ephemeral sub-agent.
   The agent's side chats act as the agent here, so they can delegate too.
+- An agent runs up to three workers at once by default. When you expressly ask for more, it can
+  raise that ceiling per request up to twelve; ordinary work keeps the default, and each reply
+  reports the slots in use (running, queued, waiting). However many workers are admitted, only as
+  many run simultaneously as the environment's
+  [automatic turn limits](./composer.md#automatic-turn-limits) allow — the rest queue for a free
+  provider slot rather than failing.
 - Incoming delegated tasks run in separate worker chats, including tasks addressed to a named agent.
   The named agent's main conversation keeps its own messages and active turn. Canceling or expiring
   a delegation stops its worker; it does not stop unrelated work in the main conversation. A prompt
