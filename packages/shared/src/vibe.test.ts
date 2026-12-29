@@ -421,7 +421,9 @@ describe("vibe columns", () => {
     const neverStarted = { startedAt: null, workerThreadId: null };
     const schedule = (enabled: boolean) =>
       ({ kind: "once", runAt: "2026-06-02T12:00:00.000Z", enabled }) as const;
-    type Board = { readonly autoDequeue?: boolean; readonly boardStatus?: "running" | "paused" };
+    type Board = Partial<
+      Pick<Parameters<typeof findVibeStuckWaits>[0], "autoDequeue" | "boardStatus" | "blockerWait">
+    >;
     /** Ticket A's result, as `root reason action`, or `null` when it moves on by itself. */
     const stuckOn = (items: ReadonlyArray<VibeItem>, board: Board = {}) => {
       const stuck = findVibeStuckWaits({

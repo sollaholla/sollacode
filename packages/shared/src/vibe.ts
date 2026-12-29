@@ -2172,10 +2172,10 @@ const VIBE_BLOCKER_OBSTACLE_COPY: Record<
 > = {
   deploy: { someone: "A deploy", does: "is running and finishes first" },
   merge: { someone: "Another ticket", does: "is merging and finishes first" },
-  blocker: { someone: "Another board\'s blocker", does: "is a blocker too and asked first" },
+  blocker: { someone: "Another board's blocker", does: "is a blocker too and asked first" },
   "needs-you": { someone: "Another ticket", does: "still has it and needs you" },
   stopping: { someone: "A chat that was told to stop", does: "is still stopping" },
-  busy: { someone: "Another ticket", does: "has it and can\'t be paused right now" },
+  busy: { someone: "Another ticket", does: "has it and can't be paused right now" },
 };
 
 /**

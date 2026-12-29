@@ -1197,8 +1197,8 @@ export function VibeHostResourcesSettingsSection({
           <p className={VIBE_FIELD_HELPER_CLASS}>
             Shared across all projects on this device. Percentage resources (CPU, GPU, Memory by
             default) cap total reservations at 90%; count resources obey configured slots. In the
-            queue, tickets with priority resource allocation go first, then by priority (blocker,
-            high, medium, low).
+            queue, merge and deploy blockers go first, then tickets with priority resource
+            allocation, then by priority (blocker, high, medium, low).
           </p>
         </div>
       </div>

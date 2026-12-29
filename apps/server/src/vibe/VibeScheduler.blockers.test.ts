@@ -188,7 +188,10 @@ describe("VibeScheduler blockers", () => {
         yield* boards.updateBoard({ projectId, status: "paused" });
         yield* boards.updateBoard({ projectId, status: "running" });
         yield* drain;
-        assert.isTrue((yield* boards.snapshot(projectId)).pendingInterrupts);
+        // The board tells its clients that this chat keeps others waiting, not the blocker.
+        const board = yield* boards.snapshot(projectId);
+        assert.isTrue(board.pendingInterrupts);
+        assert.isFalse(board.blockerInterrupts);
         assert.strictEqual(yield* statusOf(itemId), "working");
         assert.strictEqual(yield* statusOf(stopping.itemId), "queued");
       }),

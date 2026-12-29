@@ -206,10 +206,10 @@ describe("VibeHostResources", () => {
           Boolean(row.querySelector('[data-slot="vibe-priority-allocation-badge"]')),
         ]),
       ).toEqual([
-        ["Deploy blocker", false],
+        ["Deploy blocker: goes ahead of all other work for this device", false],
         [null, true],
         [null, false],
-        ["Merge blocker", false],
+        ["Merge blocker: goes ahead of all other work for this device", false],
         [null, true],
         [null, false],
       ]);

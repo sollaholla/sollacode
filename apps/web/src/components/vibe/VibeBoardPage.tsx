@@ -5799,10 +5799,11 @@ export function VibeBoardPage({
       setClearingInterruptHold(false);
     }
   };
-  // The blocker may go on beside chats that are still stopping, so they are only the message
-  // when nothing else holds the board, or when the owner has to confirm that they stopped.
-  const queueHoldMessage =
-    blocker && !interruptStopUnconfirmed
+  // The blocker goes on beside chats that are still stopping, so with a blocker they are only
+  // mentioned when the owner has to confirm that they stopped, or when the server is an older one
+  // that holds the blocker for all of them.
+  const queueHoldMessage = [
+    blocker
       ? describeVibeBoardHold({
           blocker,
           boardStatus: board?.status,
@@ -5810,7 +5811,13 @@ export function VibeBoardPage({
           blockerInterrupts,
           items: snapshot?.items ?? [],
         })
-      : (acceptHoldMessage ?? "Other board work is paused until the blocker is resolved.");
+      : null,
+    blocker && !interruptStopUnconfirmed && blockerInterrupts !== undefined
+      ? null
+      : acceptHoldMessage,
+  ]
+    .filter((sentence) => sentence !== null)
+    .join(" ");
   const namedHoldMessage =
     acceptHoldMessage ??
     (blocker

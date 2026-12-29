@@ -39,7 +39,6 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import { VibeStore, type VibeReleaseRecord } from "../persistence/Services/VibeStore.ts";
 import { resolveVibeDeployCommit } from "./vibeGit.ts";
 import type { VibeLandedChanges } from "./vibeReleaseVersion.ts";
-import { HOST_MEMORY_CACHE_MS } from "./hostMemory.ts";
 import { acquireItemRequiredResourcesTx, pendingResourceWaitThreadId } from "./hostResources.ts";
 import { makeInitialReleaseRecord, VIBE_PROMPT_START_STALL_MS, VibeBoards } from "./VibeBoards.ts";
 import {

@@ -1934,7 +1934,10 @@ export const VibeBoardSnapshot = Schema.Struct({
   /** Present while a scheduler step has run past the stall bound. */
   schedulerStall: Schema.optionalKey(VibeSchedulerStall),
   pendingInterrupts: Schema.optionalKey(Schema.Boolean),
-  /** One of the chats that are still stopping is needed by the board's blocker itself. */
+  /**
+   * Whether one of the chats that are still stopping is needed by the board's blocker itself.
+   * Sent with `pendingInterrupts`; without it, the blocker waits for all of them.
+   */
   blockerInterrupts: Schema.optionalKey(Schema.Boolean),
   /** Omitted while the board has no blocker, or nothing keeps it. */
   blockerWait: Schema.optionalKey(VibeBlockerWait),

@@ -371,7 +371,6 @@ import {
   vibeHoldStaleToken,
   vibeItemHoldVetoed,
   vibeItemHoldsAgentSlot,
-  vibeItemHoldsBoard,
   vibeItemIdForThread,
   countVibeRunningItems,
   formatVibeRecoveryHoldScope,
@@ -5060,15 +5059,15 @@ export const make = Effect.gen(function* () {
       item.activeReviewId === null
         ? null
         : Option.getOrNull(yield* store.getReview(VibeReviewId.make(item.activeReviewId)));
-    const own = [
+    const own = new Set([
       item.workerThreadId,
       item.advisorThreadId,
       item.releaseThreadId,
       review?.reviewerThreadId ?? null,
-    ];
+    ]);
     return interrupts.some(
       ({ threadId }) =>
-        own.includes(threadId) ||
+        own.has(threadId) ||
         (item.status === "merging" &&
           (isVibeReleaseThreadId(threadId) || isVibeDeployThreadId(threadId))),
     );
@@ -8045,7 +8044,7 @@ export const make = Effect.gen(function* () {
         }),
         ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
-        ...(blockerInterrupts ? { blockerInterrupts } : {}),
+        ...(pendingInterrupts ? { blockerInterrupts } : {}),
         ...blockerWaitField(projectId, items),
         interruptStopUnconfirmed,
         ...(unconfirmedInterruptThreadIds.length > 0 ? { unconfirmedInterruptThreadIds } : {}),

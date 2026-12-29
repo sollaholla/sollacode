@@ -828,7 +828,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   priorityResourceAllocation: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
-      "For create_item or update_item: true gives the ticket permanent priority resource allocation, false turns it off (null leaves it unchanged). Until it finishes, the ticket takes agent slots, device resources and merge steps ahead of every ordinary ticket, and Vibe may pause a lower ticket that is safe to pause to make room. Several such tickets go by ticket priority. A schedule with priority: true grants the same by itself. Only set this when the owner asks for it; Vibe worker chats cannot.",
+      "For create_item or update_item: true gives the ticket permanent priority resource allocation, false turns it off (null leaves it unchanged). Until it finishes, the ticket takes agent slots, device resources and merge steps ahead of every ordinary ticket, and Vibe may pause a lower ticket that is safe to pause to make room. Several such tickets go by ticket priority. Only a board's merge or deploy blocker goes before them. A schedule with priority: true grants the same by itself. Only set this when the owner asks for it; Vibe worker chats cannot.",
   }),
   skipReview: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:

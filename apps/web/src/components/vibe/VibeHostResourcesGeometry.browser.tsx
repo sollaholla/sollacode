@@ -395,10 +395,15 @@ describe("VibeHostResources & Vibe input geometry (narrow vs wide)", () => {
           '[data-testid="vibe-host-resource-popover-CPU"]',
         )!;
         await vi.waitFor(() => expect(popover.getBoundingClientRect().width).toBeGreaterThan(200));
+        // Measured at rest: the panel grows and fades in.
+        await Promise.all(document.getAnimations().map((animation) => animation.finished));
         const tags = Array.from(
           popover.querySelectorAll<HTMLElement>('[data-testid="vibe-resource-blocker"]'),
         );
-        expect(tags.map((tag) => tag.textContent)).toEqual(["Deploy blocker", "Merge blocker"]);
+        expect(tags.map((tag) => tag.innerText)).toEqual([
+          expect.stringMatching(/^Deploy blocker/u),
+          expect.stringMatching(/^Merge blocker/u),
+        ]);
         for (const dark of [false, true]) {
           document.documentElement.classList.toggle("dark", dark);
           for (const tag of tags) {

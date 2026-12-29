@@ -1424,7 +1424,7 @@ describe("VibeBoardPage", () => {
         "Priority deploy blocker · Item recovery",
       );
       expect(container.textContent).toContain(
-        "It takes the next free agent slot. New starts and merges wait until it finishes.",
+        "It starts next. If every agent slot is busy, Vibe pauses a running ticket for it. New starts and merges wait until it finishes.",
       );
       expect(container.textContent).not.toContain("Start the blocker manually to continue.");
       expect(startButton(held)?.disabled).toBe(true);
@@ -5107,7 +5107,7 @@ describe("VibeBoardPage", () => {
       await render();
       const region = container.querySelector('[role="status"][aria-label="Queue hold"]');
       expect(region?.textContent).toContain(
-        "It pauses a running item to start immediately when slots are full, or waits for the next free slot if none can safely be paused. Other board work waits until it lands.",
+        "It starts next. If every agent slot is busy, Vibe pauses a running ticket for it. Other board work waits until it lands.",
       );
       expect(region?.textContent).not.toContain("paused until the blocker is resolved");
 
@@ -5162,6 +5162,56 @@ describe("VibeBoardPage", () => {
       expect(popover.textContent).not.toContain("3/2");
       expect(popover.textContent).not.toContain("3 active agents");
       await act(async () => statusLight.click());
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("says what the blocker waits for and what is done about it, not that other chats are stopping", async () => {
+    const blocker: VibeItem = {
+      ...makeItem("merge-blocker", "waiting-resource"),
+      title: "Fix release conflict",
+      mergePriority: true,
+    };
+    const snapshot: VibeBoardSnapshot = {
+      ...makeSnapshot({ items: [blocker, makeItem("held", "queued")] }),
+      pendingInterrupts: true,
+      blockerInterrupts: false,
+    };
+    const waiting: Partial<VibeBoardSnapshot> = {
+      blockerWait: {
+        itemId: blocker.itemId,
+        cause: {
+          kind: "resource",
+          resources: [VibeHostResourceName.make("CPU")],
+          pausing: NonNegativeInt.make(1),
+        },
+      },
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    const show = async (next: Partial<VibeBoardSnapshot>) => {
+      fixture.boardResult = AsyncResult.success({ ...snapshot, ...next });
+      await render();
+      return container.querySelector('[role="status"][aria-label="Queue hold"]')?.textContent;
+    };
+    try {
+      expect(await show(waiting)).toBe(
+        "Priority merge blocker · Fix release conflictWaiting for CPU. Pausing 1 ticket to free it. Other board work waits until it lands.",
+      );
+      // One of the chats that must stop first is its own.
+      expect(
+        await show({
+          items: [{ ...blocker, status: "queued" }],
+          blockerInterrupts: true,
+        }),
+      ).toContain("Its own chat is still stopping.");
+      // A chat that never confirms it stopped needs the owner, so that is said as well.
+      expect(await show({ ...waiting, interruptStopUnconfirmed: true })).toMatch(
+        /Waiting for CPU\..* A provider stop could not be confirmed\./u,
+      );
     } finally {
       await unmount();
       container.remove();
