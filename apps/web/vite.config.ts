@@ -132,6 +132,7 @@ const vibeGeometryTestProject = {
       "src/components/vibe/VibeLaneSearch.browser.tsx",
       "src/components/vibe/VibeSteerAttachmentStrip.browser.tsx",
       "src/components/vibe/vibeWindowedCards.browser.tsx",
+      "src/components/ui/appConfirm.browser.tsx",
       "src/components/ui/button.browser.tsx",
       "src/components/ui/dialogGeometry.browser.tsx",
       "src/components/onboarding/Onboarding.browser.tsx",

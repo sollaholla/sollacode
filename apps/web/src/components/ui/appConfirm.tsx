@@ -34,8 +34,14 @@ export interface AppConfirmRequest {
   readonly resolve: (choice: "confirm" | "alternate" | "cancel") => void;
 }
 
+interface AppConfirmState {
+  /** Kept once answered, so the dialog still shows its own text while it fades out. */
+  readonly request: AppConfirmRequest | null;
+  readonly open: boolean;
+}
+
 let nextRequestId = 1;
-let current: AppConfirmRequest | null = null;
+let state: AppConfirmState = { request: null, open: false };
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -47,7 +53,7 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-const getSnapshot = (): AppConfirmRequest | null => current;
+const getSnapshot = (): AppConfirmState => state;
 
 /**
  * Ask the user to confirm, without blocking anything.
@@ -72,39 +78,46 @@ export function chooseInApp(
   },
 ): Promise<"confirm" | "alternate" | "cancel"> {
   if (listeners.size === 0) return Promise.resolve("cancel");
-  current?.resolve("cancel");
+  if (state.open) state.request?.resolve("cancel");
   return new Promise((resolve) => {
-    current = {
-      id: nextRequestId++,
-      message,
-      confirmLabel: options?.confirmLabel ?? "OK",
-      cancelLabel: options?.cancelLabel ?? "Cancel",
-      ...(options?.alternateLabel ? { alternateLabel: options.alternateLabel } : {}),
-      resolve,
+    state = {
+      request: {
+        id: nextRequestId++,
+        message,
+        confirmLabel: options?.confirmLabel ?? "OK",
+        cancelLabel: options?.cancelLabel ?? "Cancel",
+        ...(options?.alternateLabel ? { alternateLabel: options.alternateLabel } : {}),
+        resolve,
+      },
+      open: true,
     };
     emit();
   });
 }
 
-function settle(confirmed: "confirm" | "alternate" | "cancel"): void {
-  const request = current;
-  current = null;
+/** Buttons still work while the dialog fades out, so only the first answer to a request counts. */
+function settle(
+  request: AppConfirmRequest | null,
+  choice: "confirm" | "alternate" | "cancel",
+): void {
+  if (!request || !state.open || state.request !== request) return;
+  state = { request, open: false };
   emit();
-  request?.resolve(confirmed);
+  request.resolve(choice);
 }
 
 /** Mounted once at the app root, beside the toast host. */
 export function AppConfirmHost() {
-  const request = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const { request, open } = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   return (
     <Dialog
-      open={request !== null}
+      open={open}
       // Escape and outside-click both resolve to "no". A confirmation the user
       // dismisses is a confirmation they declined, and leaving it un-resolved
       // is how a dialog becomes the thing that blocks the app.
-      onOpenChange={(open) => {
-        if (!open) settle("cancel");
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) settle(request, "cancel");
       }}
     >
       <DialogPopup>
@@ -113,15 +126,19 @@ export function AppConfirmHost() {
           <DialogDescription>{request?.message ?? ""}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <DialogClose render={<Button variant="outline" onClick={() => settle("cancel")} />}>
+          <DialogClose
+            render={<Button variant="outline" onClick={() => settle(request, "cancel")} />}
+          >
             {request?.cancelLabel ?? "Cancel"}
           </DialogClose>
           {request?.alternateLabel ? (
-            <Button variant="outline" onClick={() => settle("alternate")}>
+            <Button variant="outline" onClick={() => settle(request, "alternate")}>
               {request.alternateLabel}
             </Button>
           ) : null}
-          <Button onClick={() => settle("confirm")}>{request?.confirmLabel ?? "OK"}</Button>
+          <Button onClick={() => settle(request, "confirm")}>
+            {request?.confirmLabel ?? "OK"}
+          </Button>
         </DialogFooter>
       </DialogPopup>
     </Dialog>
