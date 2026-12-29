@@ -440,6 +440,36 @@ describe("VibeScheduler shared Release Agent chat", () => {
     ),
   );
 
+  it.effect(
+    "lets a running check finish before a blocker's, and says that is what it waits for",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const held = yield* startCheckedItem(world);
+          yield* setCheckTurn(world, held.messageId, "running");
+          const blocker = yield* startItem(world, "Fix sign-in");
+          yield* store.saveItem({ ...(yield* getItem(blocker.itemId)), mergePriority: true });
+          yield* passItem(world, blocker.itemId);
+          assert.lengthOf(releasePrompts(world), 1);
+          const { title } = yield* getItem(held.itemId);
+          assert.deepStrictEqual((yield* boards.snapshot(projectId)).blockerWait, {
+            itemId: blocker.itemId,
+            cause: {
+              kind: "merge",
+              detail: `the shared Merge Agent chat is auditing "${title}" first`,
+            },
+          });
+
+          yield* setCheckTurn(world, held.messageId, "completed");
+          yield* drainSettled;
+          assert.isUndefined((yield* boards.snapshot(projectId)).blockerWait);
+          yield* landChecked(world, blocker.itemId, "The fix is ready.");
+        }),
+      ),
+  );
+
   it.effect("keeps ordinary merges in line for the shared chat", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {
