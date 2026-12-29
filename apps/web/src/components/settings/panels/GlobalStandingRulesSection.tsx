@@ -420,29 +420,29 @@ export function GlobalStandingRulesSection() {
                       <span className="text-xs font-medium text-foreground">{meta.label}</span>
                       <span
                         className={cn(
-                          "inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] leading-4 font-medium",
+                          "inline-flex items-center rounded-md border px-1.5 py-0.5 text-caption leading-4 font-medium",
                           nativeFileStateClassName(file.state),
                         )}
                       >
                         {nativeFileStateLabel(file.state)}
                       </span>
                       {file.state === "present" ? (
-                        <span className="text-[11px] tabular-nums text-muted-foreground">
+                        <span className="text-caption tabular-nums text-muted-foreground">
                           {formatKiB(file.byteLength)}
                         </span>
                       ) : null}
                       {file.differsFromOthers ? (
-                        <span className="inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] leading-4 font-medium text-amber-700 dark:text-amber-300">
+                        <span className="inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-caption leading-4 font-medium text-amber-700 dark:text-amber-300">
                           Differs
                         </span>
                       ) : null}
                       {file.truncated ? (
-                        <span className="inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] leading-4 font-medium text-amber-700 dark:text-amber-300">
+                        <span className="inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-caption leading-4 font-medium text-amber-700 dark:text-amber-300">
                           Over 16 KiB
                         </span>
                       ) : null}
                       {isActiveFallback ? (
-                        <span className="inline-flex items-center rounded-md border border-border bg-background/80 px-1.5 py-0.5 text-[11px] leading-4 font-medium text-muted-foreground">
+                        <span className="inline-flex items-center rounded-md border border-border bg-background/80 px-1.5 py-0.5 text-caption leading-4 font-medium text-muted-foreground">
                           Active fallback
                         </span>
                       ) : null}
