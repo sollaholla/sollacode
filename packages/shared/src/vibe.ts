@@ -1949,13 +1949,18 @@ export function describeVibeAcceptOutcome(input: {
     | undefined;
   readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
   readonly targetBranch?: string | null | undefined;
+  /** Every active merge on the board, `item` included. */
   readonly activeMergeCount?: number | undefined;
   readonly activeDeployCount?: number | undefined;
 }): VibeAcceptOutcomeDescription {
   const { item } = input;
   const targetReview = input.targetReview ?? null;
   const releaseApproval = input.releaseApproval ?? "auto";
-  const activeMergeCount = Math.max(0, input.activeMergeCount ?? 0);
+  // A merge that waits for the computer is one of the active merges itself.
+  const activeMergeCount = Math.max(
+    0,
+    (input.activeMergeCount ?? 0) - (item.status === "merging" ? 1 : 0),
+  );
   const activeDeployCount = Math.max(0, input.activeDeployCount ?? 0);
   const isWorktree = item.workspaceKind === "worktree";
   const willStopActiveTurn =

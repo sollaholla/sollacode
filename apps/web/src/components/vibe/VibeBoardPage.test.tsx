@@ -7733,6 +7733,152 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  /** One ticket in each lane that can wait for a busy computer, and one that merges normally. */
+  const computerWaits = (since: string) => {
+    const waiting = (id: string, status: VibeItem["status"], title: string): VibeItem => ({
+      ...makeItem(id, status),
+      title,
+      workspaceKind: "worktree",
+      branch: `vibe/${id}`,
+      reviewRound: NonNegativeInt.make(1),
+      computerWait: { since },
+    });
+    const review = {
+      reviewId: "review-waits" as VibeReview["reviewId"],
+      itemId: "waits-review" as VibeItemId,
+      round: 1,
+      status: "running",
+      targetGrade: "A-",
+      grades: [{ discipline: "Engineering", grade: "A", findings: "Good." }],
+      summary: "Reviewed.",
+      reviewedCommit: "abcdef1234567890",
+    } as unknown as VibeReview;
+    return {
+      ...makeSnapshot({
+        usesWorktrees: true,
+        items: [
+          waiting("waits-review", "reviewing", "Keep the search panel open while results refresh"),
+          waiting("waits-merge", "merging", "Remember the last opened project after a restart"),
+          { ...makeItem("merges", "merging"), title: "Sort projects by name" },
+        ],
+      }),
+      reviews: [review],
+    };
+  };
+
+  it("keeps a ticket that waits for a busy computer in its lane, with Retry and without a warning", async () => {
+    const since = "2026-12-10T12:00:00.000Z";
+    fixture.nowMs = Date.parse(since) + 65 * 60_000;
+    fixture.retryItem.mockClear();
+    fixture.boardResult = AsyncResult.success(computerWaits(since));
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const lines = [
+        ...container.querySelectorAll<HTMLElement>('[data-testid^="vibe-item-computer-wait-"]'),
+      ];
+      expect(lines).toHaveLength(2);
+      for (const line of lines) {
+        expect(line.textContent).toBe(
+          "Waiting for this computer to have time to check the work. It will carry on by itself. Waiting 1 h 5 min.",
+        );
+        expect(line.outerHTML).not.toMatch(/amber|triangle/u);
+      }
+      expect(container.querySelector('[data-testid="vibe-board-attention-banner"]')).toBeNull();
+      expect(container.textContent).toContain("Waiting to merge");
+      const retries = [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
+        (button) => button.textContent === "Retry",
+      );
+      // The ticket that merges normally has nothing to retry.
+      expect(retries.map((button) => button.getAttribute("aria-label"))).toEqual([
+        "Retry Keep the search panel open while results refresh",
+        "Retry Remember the last opened project after a restart",
+      ]);
+      await act(async () => retries[1]!.click());
+      expect(fixture.retryItem).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { itemId: "waits-merge" },
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "fits a ticket that waits for a busy computer on phones and desktop",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const capture = import.meta.env.VITE_CAPTURE_COMPUTER_WAIT === "1";
+      const since = "2026-12-10T12:00:00.000Z";
+      fixture.nowMs = Date.parse(since) + 12 * 60_000;
+      const hadDark = document.documentElement.classList.contains("dark");
+      const hadNoTransitions = document.documentElement.classList.contains("no-transitions");
+      document.documentElement.classList.add("no-transitions");
+      const expectInside = (element: HTMLElement, width: number) => {
+        const rect = element.getBoundingClientRect();
+        expect(rect.left).toBeGreaterThanOrEqual(0);
+        expect(rect.right).toBeLessThanOrEqual(width);
+        expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
+        // Every word of it shows.
+        expect(element.scrollHeight).toBeLessThanOrEqual(element.clientHeight + 1);
+      };
+      try {
+        for (const [width, height] of [
+          [320, 700],
+          [430, 932],
+          [1280, 800],
+        ] as const) {
+          for (const dark of [false, true]) {
+            document.documentElement.classList.toggle("dark", dark);
+            await page.viewport(width, height);
+            fixture.boardResult = AsyncResult.success(computerWaits(since));
+            const container = document.createElement("div");
+            container.style.cssText = "display:flex;flex-direction:column;height:100dvh";
+            document.body.append(container);
+            const { render, unmount } = renderBoard(container);
+            try {
+              await render();
+              const lane = (key: string) =>
+                container.querySelector<HTMLButtonElement>(`[role="tab"][id$="-tab-${key}"]`)!;
+              const line = (id: string) =>
+                container.querySelector<HTMLElement>(
+                  `[data-testid="vibe-item-computer-wait-${id}"]`,
+                )!;
+              for (const [id, key] of [
+                ["waits-review", "in-review"],
+                ["waits-merge", "done"],
+              ] as const) {
+                if (width < 768) await act(async () => lane(key).click());
+                expect(line(id).textContent).toContain("Waiting 12 min.");
+                expectInside(line(id), width);
+                const retry = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+                  (button) =>
+                    button.textContent === "Retry" && button.getBoundingClientRect().width > 0,
+                )!;
+                expect(retry.getBoundingClientRect().height).toBeLessThan(36);
+                if (capture) {
+                  await page.screenshot({
+                    path: `../../../../../.solla-cache/computer-wait/${id}-${width}-${dark ? "dark" : "light"}.png`,
+                  });
+                }
+              }
+            } finally {
+              await unmount();
+              container.remove();
+            }
+          }
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        document.documentElement.classList.toggle("no-transitions", hadNoTransitions);
+      }
+    },
+  );
+
   defineTest.runIf(inBrowser)(
     "fits the finished-worktrees line, a waiting card and every kind of kept row on phones and desktop",
     async () => {

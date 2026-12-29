@@ -384,9 +384,11 @@ export function vibeCardShowsMovingTime(
     | "lastWorkerActivityAt"
     | "consecutiveInterruptCount"
     | "updatedAt"
+    | "computerWait"
   >,
 ): boolean {
   return (
+    item.computerWait !== undefined ||
     item.schedule != null ||
     item.nextRunAt != null ||
     formatWorkerActivityPresentation(item) !== null

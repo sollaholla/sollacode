@@ -289,6 +289,7 @@ async function renderPanel({
   fallbackFocus,
   onOpenRelease,
   onOpenDeployHistory,
+  nowMs,
   activationHold,
   acceptHold,
   releaseApproval,
@@ -314,6 +315,7 @@ async function renderPanel({
   mobileLayoutOverride,
 }: {
   readonly item?: VibeItem;
+  readonly nowMs?: number;
   readonly notes?: ReadonlyArray<VibeNote>;
   readonly reviews?: ReadonlyArray<VibeReview>;
   readonly onClose?: () => void;
@@ -369,6 +371,7 @@ async function renderPanel({
             onClose={onClose}
             onOpenRelease={onOpenRelease}
             onOpenDeployHistory={onOpenDeployHistory}
+            nowMs={nowMs}
             activationHold={activationHold ?? null}
             {...(acceptHold !== undefined ? { acceptHold } : {})}
             releaseApproval={releaseApproval}
@@ -3345,7 +3348,59 @@ describe("VibeItemDetailPanel review cards", () => {
     }
   });
 
-  it("offers Retry now but no queue move while an item waits for a busy computer", async () => {
+  it("says calmly that an item waits for a busy computer, and offers Retry now and Accept", async () => {
+    fixture.retryItem.mockClear();
+    const since = "2026-12-11T10:00:00.000Z";
+    const graded = makeReview({
+      status: "paused",
+      targetGrade: "A-",
+      grades: [{ discipline: "Engineering", grade: "A", findings: "Good." }],
+      completedAt: null,
+    });
+    const panel = await renderPanel({
+      item: makeItem({
+        status: "reviewing",
+        reviewRound: graded.round,
+        computerWait: { since },
+      }),
+      nowMs: Date.parse(since) + 12 * 60_000,
+      reviews: [graded],
+    });
+    try {
+      const section = panel.container.querySelector('[data-testid="vibe-detail-computer-wait"]')!;
+      expect(section.textContent).toBe(
+        "Waiting for this computer to have time to check the work. It will carry on by itself. Waiting 12 min.Retry now",
+      );
+      // Nothing is wrong, so nothing looks like a warning, and its round is not called paused.
+      expect(panel.container.innerHTML).not.toContain("lucide-triangle-alert");
+      expect(section.outerHTML).not.toMatch(/amber|rose|destructive/u);
+      expect(panel.container.textContent).toContain(`Round ${graded.round} · waiting`);
+      const button = (label: string) =>
+        [...panel.container.querySelectorAll("button")].find((entry) =>
+          entry.textContent?.includes(label),
+        );
+      expect(button(`Accept Round ${graded.round} (A)`)?.disabled).toBe(false);
+      await act(async () => button("Retry now")!.click());
+      expect(fixture.retryItem).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID },
+      });
+    } finally {
+      await panel.unmount();
+    }
+
+    const merging = await renderPanel({
+      item: makeItem({ status: "merging", computerWait: { since } }),
+    });
+    try {
+      expect(merging.container.textContent).toContain("Waiting to merge");
+      expect(merging.container.textContent).toContain("Accept as Staged");
+    } finally {
+      await merging.unmount();
+    }
+  });
+
+  it("offers Retry now but no queue move on a pause an older version made for a busy computer", async () => {
     const panel = await renderPanel({
       item: makeItem({
         status: "needs-you",

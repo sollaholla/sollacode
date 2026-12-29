@@ -12,12 +12,15 @@ When files change during review or a merge audit, the item moves to **Needs you*
 
 Before a passing review counts, and again before its work merges, Vibe reads the item's verification receipts. On a computer running at full load that can take too long. No answer is not a failure: nothing merges without the check, and the review keeps its grades and its round.
 
-- The item stays **In review** or **Merging** and Vibe tries again, first after 15 seconds and then at growing intervals of up to 5 minutes. After about a minute, a note on the item says the computer is busy. It keeps its agent slot while it tries.
-- If the check still gets no answer after about 30 minutes, the item moves to **Needs you** and says that the computer is too busy. An item with its own worktree gives its agent slot back, so other items can start. An item that works in the project folder keeps it, because other work there would change the files its review covers.
-- Close heavy programs or wait until the computer is quieter, then choose **Retry now**. Vibe repeats only the check: no Builder or Reviewer runs again, and it needs no free slot. **Move to end of queue** is not offered, because no work is left to queue.
+- The item stays where it is, for example in **In review**, or in **Staged** while it merges, and carries on by itself once the check answers. You do not have to do anything. It never moves to **Needs you** for this, however long it takes, and it sends no notification.
+- The card says that it waits for this computer to have time, and for how long it has waited. That time starts again when Solla restarts.
+- Vibe tries again after 15 seconds and then at growing intervals of up to 5 minutes. Each try gets more time, up to 10 minutes, and goes on from what the last one had finished.
+- Other items start, get reviewed and merge as usual. An item with its own worktree gives its agent slot and any reserved devices back while it waits. An item that works in the project folder keeps its slot, because other work there would change the files its review covers.
+- **Retry** on the card, or **Retry now** in its details, checks at once instead of at the next try. Vibe repeats only the check: no Builder or Reviewer runs again. You can also accept the work as it is, without the check.
+- Items that an older version of Solla moved to **Needs you** because the computer was too busy go back to their lane by themselves after the update.
 - **Retest before merge** is different. It means the check did answer, and something it needs is missing or changed.
 - Turning on **Auto-merge** while staged items cannot be checked is refused with the same explanation, and nothing changes. Try again in a few minutes.
 
-An item that already held the board, such as a priority merge, still holds it while it waits. You can retry it or decide on its hold as usual.
+An item that already held the board, such as a priority merge, still holds it while it waits.
 
 On Windows, Solla's server runs at a higher priority than the agents, builds and tests it starts, so they are less likely to starve it. Windows may show the server as **Above normal** and its jobs as **Below normal** in Task Manager. On a Mac or Linux, agents and the builds and tests they start run at a lower priority than the server, for the same reason.

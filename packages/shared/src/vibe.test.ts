@@ -2139,17 +2139,12 @@ describe("Vibe review accept cutoff", () => {
   });
 
   it("accepts the round whose grades only wait for the computer, not the one before it", () => {
-    const item = {
-      reviewInvalidatedThroughRound: null,
-      status: "reviewing" as const,
-      computerWait: { since: "2026-12-10T10:00:00.000Z" },
-    };
+    const reviewing = { reviewInvalidatedThroughRound: null, status: "reviewing" as const };
+    const item = { ...reviewing, computerWait: { since: "2026-12-10T10:00:00.000Z" } };
     const failed = makeReview(1, { status: "failed" });
     const graded = makeReview(2, { status: "running" });
     expect(latestAcceptableVibeReview(item, [failed, graded])).toBe(graded);
-    expect(latestAcceptableVibeReview({ ...item, computerWait: undefined }, [failed, graded])).toBe(
-      failed,
-    );
+    expect(latestAcceptableVibeReview(reviewing, [failed, graded])).toBe(failed);
     expect(isVibeReviewAcceptable(item, { ...graded, grades: [] })).toBe(false);
     expect(isVibeReviewAcceptable(item, { ...graded, status: "invalid" })).toBe(false);
   });
@@ -2371,6 +2366,15 @@ describe("Vibe item accept gating and outcome descriptions", () => {
     ).toBe(true);
     // Its merge was approved already, so it goes on merging on a board that asks first too.
     expect(outcome({ status: "merging" }).willAutoMerge).toBe(true);
+    // The board counts it among its merges, but it does not queue behind itself.
+    const queued = (activeMergeCount: number) =>
+      describeVibeAcceptOutcome({
+        item: { ...baseItem, computerWait, status: "merging" },
+        targetBranch: "main",
+        activeMergeCount,
+      }).destinationSummary;
+    expect(queued(1)).toBe("Queues for Auto-merge into main.");
+    expect(queued(2)).toContain("behind the active merge");
     expect(outcome({ status: "reviewing" }).willAutoMerge).toBe(false);
   });
 });

@@ -77,6 +77,7 @@ describe("vibeWorkerActivity", () => {
         } as const;
         expect(vibeCardShowsMovingTime(working)).toBe(true);
       }
+      expect(vibeCardShowsMovingTime({ ...resting, computerWait: { since: at } })).toBe(true);
     });
   });
 

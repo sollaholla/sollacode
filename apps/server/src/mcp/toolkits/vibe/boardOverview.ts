@@ -5,6 +5,7 @@ import type {
   VibeKnownItemStatus,
 } from "@t3tools/contracts";
 import {
+  describeVibeComputerWait,
   describeVibeMergeGroup,
   describeVibeStuckWait,
   findVibeStuckWaits,
@@ -194,6 +195,7 @@ export function describeVibeItemWait(
       return item.releaseApprovedAt ? "Its merge to start" : "Merge approval";
   }
   if (isVibeItemWaiting(item)) return describeItemWait(item);
+  if (item.computerWait) return describeVibeComputerWait(item.computerWait, nowMs);
   if (item.spaceWait) return shorten(item.spaceWait.message);
   if (isVibeItemHeldBySchedule(item, nowMs))
     return isVibeItemSchedulePaused(item)
