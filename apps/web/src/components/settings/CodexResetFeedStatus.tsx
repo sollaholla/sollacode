@@ -11,7 +11,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { LoaderIcon, RefreshCwIcon } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { primaryCodexResetFeedStatusAtom, serverEnvironment } from "../../state/server";
@@ -165,6 +165,23 @@ export function CodexResetFeedStatusView({
   );
 }
 
+/**
+ * Whether the server has recorded a check since `baseline`. Both are the
+ * server's own check times, so a client clock that is off cannot matter.
+ */
+function isNewerCheck(current: string | undefined, baseline: string | undefined): boolean {
+  const currentMs = Date.parse(current ?? "");
+  if (Number.isNaN(currentMs)) return false;
+  const baselineMs = Date.parse(baseline ?? "");
+  return Number.isNaN(baselineMs) || currentMs > baselineMs;
+}
+
+interface ManualCheckFailure {
+  readonly message: string;
+  /** Last check the server had recorded when the manual check failed. */
+  readonly baselineCheckedAt: string | undefined;
+}
+
 export interface CodexResetFeedStatusProps {
   readonly providerEnabled: boolean;
   readonly config: unknown;
@@ -181,7 +198,20 @@ export function CodexResetFeedStatus({
     reportFailure: false,
   });
   const [isChecking, setIsChecking] = useState(false);
-  const [checkError, setCheckError] = useState<string | null>(null);
+  const [checkFailure, setCheckFailure] = useState<ManualCheckFailure | null>(null);
+
+  const lastCheckedAt = status?.lastCheckedAt;
+  const lastCheckedAtRef = useRef(lastCheckedAt);
+  useLayoutEffect(() => {
+    lastCheckedAtRef.current = lastCheckedAt;
+  }, [lastCheckedAt]);
+
+  // A newer check replaces the manual failure. Clearing it during render, rather
+  // than hiding it, avoids a frame with both and keeps it from coming back when
+  // a server restart drops the check time.
+  if (checkFailure && isNewerCheck(lastCheckedAt, checkFailure.baselineCheckedAt)) {
+    setCheckFailure(null);
+  }
 
   const feedEnabled = readProviderConfigBoolean(config, "resetFeedEnabled", false);
   const handle = readProviderConfigString(config, "resetFeedHandle");
@@ -189,7 +219,7 @@ export function CodexResetFeedStatus({
   const handleCheckNow = useCallback(() => {
     if (!environmentId || isChecking) return;
     setIsChecking(true);
-    setCheckError(null);
+    setCheckFailure(null);
     void (async () => {
       const result = await checkCodexResetFeed({
         environmentId,
@@ -198,9 +228,11 @@ export function CodexResetFeedStatus({
       setIsChecking(false);
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
-        setCheckError(
-          error instanceof Error ? error.message : "Could not check the Codex reset feed.",
-        );
+        setCheckFailure({
+          message: error instanceof Error ? error.message : "Could not check the Codex reset feed.",
+          // Read now, not from the click: a background check may have landed meanwhile.
+          baselineCheckedAt: lastCheckedAtRef.current,
+        });
       }
     })();
   }, [checkCodexResetFeed, environmentId, isChecking]);
@@ -212,7 +244,7 @@ export function CodexResetFeedStatus({
       handle={handle}
       status={status}
       isChecking={isChecking}
-      checkError={checkError}
+      checkError={checkFailure?.message ?? null}
       canCheck={environmentId !== null}
       onCheckNow={handleCheckNow}
     />

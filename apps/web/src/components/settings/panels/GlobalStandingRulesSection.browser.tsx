@@ -7,7 +7,7 @@ import { AsyncResult } from "effect/unstable/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "../../../index.css";
 import { expectSeparateTargets } from "../../../../test/browserGeometry";
@@ -49,6 +49,7 @@ vi.mock("../../../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) => (command === "import" ? fixture.importRules : fixture.save),
 }));
 
+import { AppConfirmHost } from "../../ui/appConfirm";
 import { GlobalStandingRulesSection } from "./GlobalStandingRulesSection";
 
 const STATUS: Extract<GlobalStandingRulesStatus, { state: "ready" }> = {
@@ -151,6 +152,91 @@ it("keeps layout compact and free of horizontal overflow across phone (320-430 p
         }
       }
     }
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    document.documentElement.classList.remove("dark");
+    vi.unstubAllGlobals();
+  }
+});
+
+it("fits the replace confirmation on phones and desktop, and gives focus back when it is dismissed", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  fixture.save.mockClear();
+  fixture.importRules.mockClear();
+  fixture.settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    globalStandingRules: "Run targeted checks before reporting done.",
+  };
+  // Antigravity has the longest name, so it makes the longest question.
+  fixture.status = {
+    ...STATUS,
+    files: STATUS.files.map((file) => ({ ...file, state: "present", byteLength: 1_240 as never })),
+  } satisfies GlobalStandingRulesStatus;
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const popup = () => document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
+  const motionToFinish = () =>
+    act(async () => {
+      await Promise.allSettled(document.getAnimations().map((motion) => motion.finished));
+    });
+  try {
+    await act(async () =>
+      root.render(
+        <div className="min-h-screen bg-background p-3 text-foreground">
+          <div className="mx-auto max-w-4xl">
+            <GlobalStandingRulesSection />
+          </div>
+          <AppConfirmHost />
+        </div>,
+      ),
+    );
+    const importButton = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Import from Antigravity",
+    )!;
+
+    for (const dark of [false, true]) {
+      document.documentElement.classList.toggle("dark", dark);
+      for (const width of [320, 430, 1280]) {
+        await page.viewport(width, 760);
+        for (const dismissal of ["Cancel", "Escape"] as const) {
+          await act(async () => userEvent.click(importButton));
+          await motionToFinish();
+
+          const dialog = popup()!;
+          expect(dialog.textContent).toContain(
+            "Replace the current rules with Antigravity (GEMINI.md)?",
+          );
+          const box = dialog.getBoundingClientRect();
+          expect(box.left).toBeGreaterThanOrEqual(0);
+          expect(box.right).toBeLessThanOrEqual(innerWidth);
+          expect(box.top).toBeGreaterThanOrEqual(0);
+          expect(box.bottom).toBeLessThanOrEqual(innerHeight);
+          expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth);
+          const buttons = Array.from(dialog.querySelectorAll("button"));
+          expectSeparateTargets(buttons);
+
+          if (import.meta.env.VITE_GLOBAL_RULES_SHOTS && dismissal === "Cancel") {
+            await page.screenshot({
+              path: `${import.meta.env.VITE_GLOBAL_RULES_SHOTS}/replace-rules-${width}-${dark ? "dark" : "light"}.png`,
+            });
+          }
+
+          if (dismissal === "Escape") {
+            await act(async () => userEvent.keyboard("{Escape}"));
+          } else {
+            const cancel = buttons.find((button) => button.textContent?.trim() === "Cancel")!;
+            await act(async () => userEvent.click(cancel));
+          }
+          await act(async () => vi.waitFor(() => expect(popup()).toBeNull()));
+          expect(document.activeElement).toBe(importButton);
+        }
+      }
+    }
+    expect(fixture.importRules).not.toHaveBeenCalled();
+    expect(fixture.save).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     container.remove();
