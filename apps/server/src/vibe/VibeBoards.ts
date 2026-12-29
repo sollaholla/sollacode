@@ -5225,12 +5225,10 @@ export const make = Effect.gen(function* () {
   const waitsForComputer: VibeBoardsShape["waitsForComputer"] = (item) =>
     Effect.sync(() => currentComputerWait(computerWaits, item) !== undefined);
 
-  /** What an item shows while it waits for this computer, or nothing. */
-  const computerWaitField = Effect.fn("VibeBoards.computerWaitField")(function* (
+  const describeComputerWait = Effect.fn("VibeBoards.describeComputerWait")(function* (
     item: VibeItemRecord,
+    wait: ComputerWait,
   ) {
-    const wait = currentComputerWait(computerWaits, item);
-    if (wait === undefined) return {};
     const agentRunning = yield* Effect.gen(function* () {
       if (yield* releaseAuditRunning(item)) return true;
       const review =
@@ -5257,6 +5255,13 @@ export const make = Effect.gen(function* () {
       },
     };
   });
+  /** What an item shows while it waits for this computer, or nothing. */
+  const computerWaitField = (
+    item: VibeItemRecord,
+  ): Effect.Effect<Pick<VibeItem, "computerWait">> => {
+    const wait = currentComputerWait(computerWaits, item);
+    return wait === undefined ? Effect.succeed({}) : describeComputerWait(item, wait);
+  };
 
   /**
    * Whether a model change may restart a paused item now. A usage-limit pause also
@@ -8123,6 +8128,7 @@ export const make = Effect.gen(function* () {
       }
       const computerWaitFields = new Map<VibeItemId, Pick<VibeItem, "computerWait">>();
       for (const item of items) {
+        if (!computerWaits.has(item.itemId)) continue;
         computerWaitFields.set(item.itemId, yield* computerWaitField(item));
       }
       const openQuestionsById = yield* resolveOpenQuestions(projectId, items, reviews);
