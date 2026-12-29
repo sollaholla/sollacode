@@ -412,6 +412,9 @@ describe("isTerminalProviderRefusal", () => {
         "Claude Code isn't installed. Install Claude Code, or set its path in Settings → Providers.",
       ),
     ).toBe(true);
+    expect(
+      isTerminalProviderRefusal("The review folder is missing, so the provider could not start."),
+    ).toBe(true);
   });
 
   // OpenCode Zen's 402 is billing, not weather: no retry can clear it.

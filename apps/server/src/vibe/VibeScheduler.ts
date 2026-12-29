@@ -204,6 +204,7 @@ import {
   missingSharedReply,
   sharedReplyMissingLead,
 } from "../provider/Errors.ts";
+import { missingFolderRole } from "../provider/providerFailureMessage.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
 import { reopenOwnerQuestionReview } from "./ownerQuestionReview.ts";
@@ -237,6 +238,7 @@ import { isProcessShuttingDown, watchProcessShutdown } from "../provider/process
 import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
 import { availableAlternativeProviders } from "../provider/usageLimitStatus.ts";
 import {
+  buildReviewResourceWaitClearedNote,
   checkDeployAdmission,
   describeGrantedLeases,
   extractReviewResourceWaitResumeNote,
@@ -416,6 +418,7 @@ import {
   reviewSubmissionPrompt,
   vibeReviewerFollowUpPrompt,
   vibeReviewerNudgePrompt,
+  vibeReviewFolderNote,
   vibeReviewerPrompt,
   vibeWorkerMergeResolutionPrompt,
   vibeWorkerResumePrompt,
@@ -805,9 +808,16 @@ function retryableExhaustion(detail: string | null) {
   return pause === "stopped" || pause === "provider-unavailable";
 }
 
+/** The one reviewer start problem that Retry now fixes on its own. */
+const REVIEW_FOLDER_MISSING = "The review folder is missing.";
+
 // Never put raw provider diagnostics (which may contain credentials) on the board.
 function reviewerStartProblem(reason: string | null): string | null {
   const detail = exhaustedReason(reason) ?? reason ?? "";
+  const missingFolder = missingFolderRole(detail);
+  if (missingFolder === "review") return REVIEW_FOLDER_MISSING;
+  if (missingFolder)
+    return "This item's working folder is missing. Check that its drive is connected.";
   const pause = classifyThreadPause(detail);
   if (isProviderAuthenticationFailure(detail) || pause === "signed-out")
     return "The reviewer needs authentication. Sign in to the selected account.";
@@ -2309,9 +2319,12 @@ export const make = Effect.gen(function* () {
     reviewCheckouts.set(itemId, fresh);
     return fresh;
   };
+  /** What a Reviewer has to know about a folder that changed under it, for its next prompt. */
+  const reviewFolderNotes = new Map<VibeItemId, string>();
   const forgetReviewCheckout = (item: Pick<VibeItemRecord, "itemId" | "projectId">) =>
     Effect.suspend(() => {
       reviewCheckouts.delete(item.itemId);
+      reviewFolderNotes.delete(item.itemId);
       return boards.setSpaceWait(item, "reviewing", null);
     });
 
@@ -2468,6 +2481,78 @@ export const make = Effect.gen(function* () {
       }
       return result;
     });
+
+  /** Where a Reviewer works without a checkout of its own. Null is the project's folder. */
+  const sharedReviewFolder = (item: VibeItemRecord, context: VibeProjectContext) =>
+    item.workspaceKind === "worktree" ? workingDirectory(item, context) : null;
+
+  /**
+   * Whether the Reviewer's chat has a folder to work in. Ask before every prompt after the
+   * first one, outside the board lock: a new checkout can take minutes. A missing or half-made
+   * folder is rebuilt at the reviewed commit, and the prompt waits for the next poll, which
+   * reads the chat again. A folder that is there is left alone, with the Reviewer's files.
+   */
+  const reviewFolderReady = Effect.fn("VibeScheduler.reviewFolderReady")(function* (
+    item: VibeItemRecord,
+    review: VibeReviewRecord,
+    shell: OrchestrationThreadShell,
+    context: VibeProjectContext,
+  ) {
+    const current = shell.worktreePath;
+    if (current === null) return true;
+    if (yield* pathExistsOnDisk(current)) {
+      const own = (yield* reviewWorktreeCandidates(item)).some((path) =>
+        sameVibeWorkspacePath(path, current),
+      );
+      if (!own) return true;
+      const known = reviewCheckouts.get(item.itemId);
+      const ranOutOfRoom = known?.reviewId === review.reviewId && known.full.size > 0;
+      const repositoryRoot = yield* boards.itemRepositoryRoot(item, context);
+      if (
+        !ranOutOfRoom &&
+        (!repositoryRoot ||
+          !(yield* isUnfinishedWorktree(boards.git, { repositoryRoot, worktreePath: current })))
+      )
+        return true;
+    }
+    const checkout = yield* ensureReviewWorktree(item, review, context);
+    if (!(yield* isReviewStillActive(item.itemId, review.reviewId))) {
+      yield* cleanupReviewWorktree(item);
+      return false;
+    }
+    if (checkout.kind === "waiting") return false;
+    const folder = checkout.kind === "ready" ? checkout.path : sharedReviewFolder(item, context);
+    if (!sameVibeWorkspacePath(folder, current)) {
+      const moved = yield* engine
+        .dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.make(`vibe-reviewer-meta:${shell.id}:${randomSuffix()}`),
+          threadId: shell.id,
+          worktreePath: folder,
+          branch: checkout.kind === "ready" ? null : item.branch,
+        })
+        .pipe(Effect.result);
+      if (moved._tag === "Failure") {
+        yield* Effect.logWarning("vibe.review.folder-move-failed", {
+          itemId: item.itemId,
+          reviewId: review.reviewId,
+          error: moved.failure,
+        });
+        return false;
+      }
+    } else if (checkout.kind === "none") {
+      // Nothing left to try. The provider's own failure names the folder, and Retry now starts over.
+      reviewCheckouts.delete(item.itemId);
+      return true;
+    }
+    const rebuilt = checkout.kind === "ready";
+    // Before its first turn of the round the Reviewer had made no files there.
+    const worked = shell.latestTurn !== null && shell.latestTurn.requestedAt >= review.createdAt;
+    if (worked || !rebuilt)
+      reviewFolderNotes.set(item.itemId, vibeReviewFolderNote(folder, rebuilt));
+    yield* boards.wake;
+    return false;
+  });
 
   const closeReview = (
     review: VibeReviewRecord,
@@ -3083,6 +3168,8 @@ export const make = Effect.gen(function* () {
         }
         const createdAt = yield* nowIso;
         const followUp = input.reviewerFollowUp;
+        const folderNote =
+          followUp && Option.isSome(item) ? reviewFolderNotes.get(item.value.itemId) : undefined;
         if (followUp) {
           // Preparing a diff or switching models can race a stop or a verdict.
           // Recheck the source prompt under the board lock before replacing it.
@@ -3208,7 +3295,7 @@ export const make = Effect.gen(function* () {
           message: {
             messageId: input.messageId,
             role: "user",
-            text: input.text,
+            text: folderNote ? `${input.text}\n\n${folderNote}` : input.text,
             inputOrigin: "agent-loop",
             attachments: [...(attachments ?? [])],
           },
@@ -3217,6 +3304,7 @@ export const make = Effect.gen(function* () {
           interactionMode: "agent",
           createdAt,
         });
+        if (folderNote && Option.isSome(item)) reviewFolderNotes.delete(item.value.itemId);
         return true;
       }),
     );
@@ -7467,7 +7555,11 @@ export const make = Effect.gen(function* () {
     observed: MissedStart | null,
     reason: string,
   ) {
-    const message = reason + " Then choose Retry now.";
+    const message =
+      reason +
+      (reason === REVIEW_FOLDER_MISSING
+        ? " Choose Retry now to rebuild it."
+        : " Then choose Retry now.");
     const saved = yield* boards
       .withLock(
         Effect.gen(function* () {
@@ -7793,10 +7885,11 @@ export const make = Effect.gen(function* () {
         const isWarmReusedReviewer = shell.value.latestTurn !== null;
         const needsModelUpdate =
           reviewerModel !== null && !sameModelSelection(shell.value.modelSelection, reviewerModel);
+        // Without its own checkout a reused chat must not stay on an earlier round's deleted one.
+        const reviewerFolder = preparedReviewWorktree ?? sharedReviewFolder(item, context);
         const needsWorktreeUpdate =
-          preparedReviewWorktree !== null &&
-          (shell.value.worktreePath === null ||
-            !sameVibeWorkspacePath(shell.value.worktreePath, preparedReviewWorktree));
+          reviewerFolder !== null &&
+          !sameVibeWorkspacePath(shell.value.worktreePath, reviewerFolder);
         if (needsModelUpdate || needsWorktreeUpdate) {
           yield* engine
             .dispatch({
@@ -7807,7 +7900,10 @@ export const make = Effect.gen(function* () {
               threadId: review.reviewerThreadId,
               ...(needsModelUpdate ? { modelSelection: reviewerModel } : {}),
               ...(needsWorktreeUpdate
-                ? { worktreePath: preparedReviewWorktree, branch: null }
+                ? {
+                    worktreePath: reviewerFolder,
+                    branch: preparedReviewWorktree === null ? item.branch : null,
+                  }
                 : {}),
             })
             .pipe(Effect.ignoreCause({ log: true }));
@@ -7868,11 +7964,20 @@ export const make = Effect.gen(function* () {
       ) {
         yield* upgradeReviewerToFullAccess(review.reviewerThreadId, shell.value);
       }
+      // Checked at most once per poll, by whichever step below sends a prompt.
+      const folderReady = yield* Effect.cached(
+        Option.isSome(shell)
+          ? reviewFolderReady(item, review, shell.value, context)
+          : Effect.succeed(true),
+      );
       // A settings update must not revive a stopped reviewer before reconciliation.
       if (
         Option.isSome(shell) &&
         shell.value.latestTurn?.state !== "interrupted" &&
-        shell.value.latestTurn?.state !== "incomplete"
+        shell.value.latestTurn?.state !== "incomplete" &&
+        (reviewerModel === null ||
+          sameModelSelection(shell.value.modelSelection, reviewerModel) ||
+          (yield* folderReady))
       ) {
         const switchedReviewer = yield* syncActiveChatModel({
           item,
@@ -7959,12 +8064,23 @@ export const make = Effect.gen(function* () {
             );
             return;
           }
+          if (!(yield* folderReady)) return;
           const attempt = review.promptAttempts + 1;
           const warm = shell.value.latestTurn !== null;
+          const ownFolder = (yield* reviewWorktreeCandidates(item)).find((path) =>
+            sameVibeWorkspacePath(path, shell.value.worktreePath),
+          );
           const retryText =
             review.nudgedAt !== null
               ? vibeReviewerNudgePrompt()
-              : yield* buildReviewerPromptText(item, review, board, context, warm);
+              : yield* buildReviewerPromptText(
+                  item,
+                  review,
+                  board,
+                  context,
+                  warm,
+                  ownFolder ?? null,
+                );
           // Cancelled obligations are keyed by message ID. Only an unowned
           // dispatch can safely reuse its original idempotency key.
           const messageId = observed.cancelled
@@ -8048,6 +8164,7 @@ export const make = Effect.gen(function* () {
           }
           const pendingResourceResume = extractReviewResourceWaitResumeNote(item.resumeNote);
           if (pendingResourceResume !== null) {
+            if (!(yield* folderReady)) return;
             const resumeMessageId = MessageId.make(
               `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-resource:${review.reviewId}:${randomSuffix()}`,
             );
@@ -8143,6 +8260,7 @@ export const make = Effect.gen(function* () {
                 const busy = yield* providerBusy(review.reviewerThreadId).pipe(Effect.result);
                 if (busy._tag === "Success" && busy.success) return;
                 if (busy._tag === "Success") {
+                  if (!(yield* folderReady)) return;
                   const nextAttempt = priorAttempts + 1;
                   const recoveryMsgId = MessageId.make(
                     `${VIBE_REVIEW_SHARED_RECOVERY_PREFIX}${review.reviewId}:attempt-${nextAttempt}:${randomSuffix()}`,
@@ -8179,6 +8297,7 @@ export const make = Effect.gen(function* () {
               const busy = yield* providerBusy(review.reviewerThreadId).pipe(Effect.result);
               if (busy._tag === "Success" && busy.success) return;
               if (busy._tag === "Success") {
+                if (!(yield* folderReady)) return;
                 const sent = yield* remindReviewer(turnId).pipe(Effect.orElseSucceed(() => false));
                 if (sent) return;
               }
@@ -8248,7 +8367,7 @@ export const make = Effect.gen(function* () {
               );
               return;
             }
-            if (busy.success) return;
+            if (busy.success || !(yield* folderReady)) return;
             const resumeMessageId = MessageId.make(
               `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-resume:${review.reviewId}:${randomSuffix()}`,
             );
@@ -8277,6 +8396,7 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (review.nudgedAt === null) {
+            if (!(yield* folderReady)) return;
             yield* remindReviewer().pipe(Effect.ignoreCause({ log: true }));
             return;
           }
@@ -11303,7 +11423,28 @@ export const make = Effect.gen(function* () {
                 );
                 if (isReviewerWait) {
                   const isPreStartReview = activeReview.promptDispatchedAt === null;
-                  const resumeMessageId = isPreStartReview
+                  const reviewerFolder = isPreStartReview
+                    ? null
+                    : (Option.getOrNull(yield* getShell(activeReview.reviewerThreadId))
+                        ?.worktreePath ?? null);
+                  // The board lock is held here, so the review step rebuilds a missing folder.
+                  const folderMissing =
+                    reviewerFolder !== null && !(yield* pathExistsOnDisk(reviewerFolder));
+                  const promptWaits = isPreStartReview || folderMissing;
+                  const resumeLines = [
+                    ...(granted
+                      ? [
+                          `Device resource lease granted for "${granted}". You now hold the lease. Continue your review using "${granted}", call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it, and submit your grades with \`vibe_submit_review\` when ready.`,
+                        ]
+                      : []),
+                    ...(off
+                      ? [
+                          `The owner turned off "${off}" in device settings, so it has no limit right now. Continue your review without waiting for "${off}" and submit your grades with \`vibe_submit_review\` when ready.`,
+                        ]
+                      : []),
+                  ];
+                  const keptNote = stripReviewResourceWaitResumeNote(waiting.resumeNote);
+                  const resumeMessageId = promptWaits
                     ? activeReview.promptMessageId
                     : MessageId.make(
                         `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-resource:${activeReview.reviewId}:${randomSuffix()}`,
@@ -11312,13 +11453,15 @@ export const make = Effect.gen(function* () {
                     ...waiting,
                     status: "reviewing",
                     attention: null,
-                    resumeNote: stripReviewResourceWaitResumeNote(waiting.resumeNote),
+                    resumeNote: folderMissing
+                      ? buildReviewResourceWaitClearedNote(resumeLines.join(" "), keptNote)
+                      : keptNote,
                     workerActivityState: "running",
                     lastWorkerActivityAt: now,
                     consecutiveInterruptCount: NonNegativeInt.make(0),
                     updatedAt: now,
                   };
-                  const resumedReview: VibeReviewRecord = isPreStartReview
+                  const resumedReview: VibeReviewRecord = promptWaits
                     ? activeReview
                     : {
                         ...activeReview,
@@ -11330,7 +11473,7 @@ export const make = Effect.gen(function* () {
                   const swap = yield* store.withTransaction(
                     Effect.gen(function* () {
                       const swap = yield* saveStart(resumed, swapOut, now);
-                      if (!isPreStartReview) {
+                      if (!promptWaits) {
                         yield* store.saveReview(resumedReview);
                       }
                       for (const grantedLease of grantedLeases) {
@@ -11347,20 +11490,8 @@ export const make = Effect.gen(function* () {
                       return swap;
                     }),
                   );
-                  if (!isPreStartReview) {
-                    const resumeText = [
-                      ...(granted
-                        ? [
-                            `Device resource lease granted for "${granted}". You now hold the lease. Continue your review using "${granted}", call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it, and submit your grades with \`vibe_submit_review\` when ready.`,
-                          ]
-                        : []),
-                      ...(off
-                        ? [
-                            `The owner turned off "${off}" in device settings, so it has no limit right now. Continue your review without waiting for "${off}" and submit your grades with \`vibe_submit_review\` when ready.`,
-                          ]
-                        : []),
-                      reviewInstructions(resumed, resumedReview),
-                    ]
+                  if (!promptWaits) {
+                    const resumeText = [...resumeLines, reviewInstructions(resumed, resumedReview)]
                       .filter((line) => line.length > 0)
                       .join("\n\n");
                     reviewerResumes.push({

@@ -14393,7 +14393,12 @@ export const make = Effect.gen(function* () {
           ? reconcileMergeWaits(item.projectId).pipe(Effect.andThen(wake))
           : Effect.void,
       ),
-      Effect.tap((item) => cleanUpItemReviewWorktreeBestEffort(item)),
+      // A review that carries on still needs its checkout and the notes in it.
+      Effect.tap((item) =>
+        item.status === "reviewing" && item.activeReviewId !== null
+          ? Effect.void
+          : cleanUpItemReviewWorktreeBestEffort(item),
+      ),
       Effect.tap(() => reconcileResourceLeases()),
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.flatMap((item) => (item.mergeAfter?.metAt ? latestItem(item) : Effect.succeed(item))),

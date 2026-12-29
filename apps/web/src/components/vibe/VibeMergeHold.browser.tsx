@@ -824,3 +824,49 @@ describe("a pause in a ticket's details", () => {
     await act(async () => root.unmount());
   });
 });
+
+describe("the blocker tag in a ticket's details", () => {
+  beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+    document.documentElement.classList.remove("dark");
+  });
+
+  it.each([1280, 430, 375, 320])("matches the status beside it at %ipx", async (width) => {
+    await page.viewport(width, 760);
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;inset:0;display:flex;justify-content:flex-end;";
+    document.body.append(host);
+    const root = createRoot(host);
+    const item: VibeItem = {
+      ...ITEM,
+      status: "waiting-resource",
+      mergePriority: true,
+      lastWorkerActivityAt: "2026-12-20T10:04:00.000Z",
+    };
+    await act(async () => root.render(<Details item={item} onClose={() => undefined} />));
+    await settle(200);
+    const tag = document.querySelector<HTMLElement>('[data-testid="vibe-item-blocker-held"]')!;
+    const status = tag.previousElementSibling as HTMLElement;
+    expect(status.dataset.vibeStatus).toBe("waiting-resource");
+    const row = tag.parentElement!.getBoundingClientRect();
+    for (const dark of [false, true]) {
+      document.documentElement.classList.toggle("dark", dark);
+      await settle(50);
+      const box = tag.getBoundingClientRect();
+      // The status has no border, so the tag is its two border lines taller.
+      expect(box.height - status.getBoundingClientRect().height).toBeLessThanOrEqual(2);
+      expect(box.height).toBeLessThan(24);
+      expect(box.left).toBeGreaterThanOrEqual(row.left);
+      expect(box.right).toBeLessThanOrEqual(row.right);
+      expect(tag.scrollWidth).toBeLessThanOrEqual(tag.clientWidth);
+      if (import.meta.env.VITE_CAPTURE_BLOCKER_SHOTS === "1") {
+        await page.screenshot({
+          path: `../../../../../.solla-cache/blocker-tag/details-${width}-${dark ? "dark" : "light"}.png`,
+        });
+      }
+    }
+    await act(async () => root.unmount());
+  });
+});

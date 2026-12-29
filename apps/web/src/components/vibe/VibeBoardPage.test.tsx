@@ -38,6 +38,7 @@ import {
   NonNegativeInt,
   VibeHostResourceName,
 } from "@t3tools/contracts";
+import { VIBE_BOARD_HOLDING_STATUSES } from "@t3tools/shared/vibe";
 import { VIBE_ATTENTION_ASK_MAX_LENGTH } from "@t3tools/shared/vibeAttention";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -1420,7 +1421,7 @@ describe("VibeBoardPage", () => {
     try {
       await board.render();
       expect(container.querySelector('[aria-label="Queue hold"]')?.textContent).toContain(
-        "Queue held for Item recovery",
+        "Priority deploy blocker · Item recovery",
       );
       expect(container.textContent).toContain(
         "It takes the next free agent slot. New starts and merges wait until it finishes.",
@@ -2998,7 +2999,7 @@ describe("VibeBoardPage", () => {
       const label = (id: string) =>
         container.querySelector(`[data-testid="vibe-item-review-next-${id}"]`)?.textContent;
       expect(label("queued-review")).toBe("Review next");
-      // A merge-priority badge does not hide it.
+      // The blocker tag does not hide it.
       expect(label("starting-review")).toBe("Review next");
       expect(label("fresh")).toBeUndefined();
     } finally {
@@ -5283,7 +5284,7 @@ describe("VibeBoardPage", () => {
         expect(heading?.className).toContain("line-clamp-2");
         expect(heading?.className).toContain("wrap-anywhere");
         expect(heading?.getAttribute("title")).toBeNull();
-        expect(container.textContent).not.toContain("Queue held for Fix release conflict");
+        expect(holdRegion.textContent).not.toContain("deploy blocker");
         expect(container.textContent).not.toContain("Inspect blocker");
 
         const blockerButtons = Array.from(
@@ -5425,7 +5426,7 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("keeps deploy-recovery blockers labeled as amber queue holds rather than priority merge blockers while active", async () => {
+  it("keeps the banner of an active deploy blocker amber and names it apart from a merge blocker", async () => {
     const recoveryBlocker: VibeItem = {
       ...makeItem("active-recovery", "working"),
       title: "Fix staging deploy",
@@ -5453,7 +5454,7 @@ describe("VibeBoardPage", () => {
 
       const holdRegions = container.querySelectorAll('[role="status"][aria-label="Queue hold"]');
       expect(holdRegions).toHaveLength(1);
-      expect(holdRegions[0]?.textContent).toContain("Queue held for Fix staging deploy");
+      expect(holdRegions[0]?.textContent).toContain("Priority deploy blocker · Fix staging deploy");
       expect(holdRegions[0]?.textContent).not.toContain("Priority merge blocker");
       expect(holdRegions[0]?.textContent).toContain(
         "It is running now. New starts and merges wait until it finishes.",
@@ -5462,6 +5463,279 @@ describe("VibeBoardPage", () => {
       await unmount();
       container.remove();
     }
+  });
+
+  const failedDeploy: NonNullable<VibeItem["deployRecovery"]> = {
+    releaseId: "release-fixture" as VibeReleaseHistoryEntry["releaseId"],
+    targetBranch: "release/stable",
+    deployThreadId: null,
+    failedAt: "2026-12-10T11:00:00.000Z",
+    manual: false,
+  };
+  const sentBackMerge: NonNullable<VibeItem["mergeResolution"]> = {
+    source: "release-kickback",
+    targetBranch: "main",
+    conflictFiles: ["src/auth.ts"],
+    reviewedCommit: null,
+    detail: null,
+    since: "2026-12-10T11:00:00.000Z",
+  };
+  const cpuWait: NonNullable<VibeItem["resourceWait"]> = {
+    resource: VibeHostResourceName.make("CPU"),
+    position: NonNegativeInt.make(2),
+    state: "waiting",
+    amount: NonNegativeInt.make(35),
+    unit: "percent",
+    requestedAt: "2026-12-10T11:00:00.000Z",
+    grantedAt: null,
+  };
+  const blockerTag = (container: HTMLElement, id: string) =>
+    container.querySelector<HTMLElement>(`[data-testid="vibe-item-blocker-${id}"]`);
+
+  describe("the tag on the ticket that holds the board", () => {
+    const withBoard = async (
+      items: ReadonlyArray<VibeItem>,
+      run: (board: {
+        readonly container: HTMLElement;
+        readonly card: (id: string) => HTMLElement;
+        readonly show: (items: ReadonlyArray<VibeItem>) => Promise<void>;
+      }) => void | Promise<void>,
+    ) => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const show = async (next: ReadonlyArray<VibeItem>) => {
+        fixture.boardResult = AsyncResult.success(makeSnapshot({ items: next }));
+        await render();
+      };
+      try {
+        await show(items);
+        await run({
+          container,
+          show,
+          card: (id) => {
+            const card = document.getElementById(`vibe-item-card-${id}`)?.parentElement;
+            if (!card) throw new Error(`No card on screen for ${id}.`);
+            return card;
+          },
+        });
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    };
+
+    it.each(
+      VIBE_BOARD_HOLDING_STATUSES.flatMap((status) => [
+        { status, label: "Merge blocker", hold: { mergeResolution: sentBackMerge } },
+        { status, label: "Deploy blocker", hold: { deployRecovery: failedDeploy } },
+      ]),
+    )("reads $label while the ticket is $status", async ({ status, label, hold }) => {
+      // No priority, type or tags: the tag alone has to bring up the row.
+      const blocker: VibeItem = { ...makeItem("holder", status), mergePriority: true, ...hold };
+      await withBoard([blocker, makeItem("other", "queued")], ({ container, card }) => {
+        const tag = blockerTag(card("holder"), "holder")!;
+        expect(tag.children[1]?.textContent).toBe(label);
+        expect(tag.title).toBe(`${label}: other work on this board waits for this ticket`);
+        expect(tag.textContent).toBe(tag.title);
+        expect(tag.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+        expect(tag.parentElement?.children).toHaveLength(1);
+        expect(container.querySelectorAll('[data-testid^="vibe-item-blocker-"]')).toHaveLength(1);
+        expect(blockerTag(card("other"), "other")).toBeNull();
+        // The banner uses the same words, and the old badge is gone.
+        expect(container.querySelector('[aria-label="Queue hold"]')?.textContent).toContain(
+          `Priority ${label.toLowerCase()} · Item holder`,
+        );
+        expect(container.textContent).not.toContain("Merge priority");
+      });
+    });
+
+    it("stands first in its row, beside the wait for the CPU and the ticket's own priority", async () => {
+      const waiting: VibeItem = {
+        ...makeItem("holder", "waiting-resource"),
+        mergePriority: true,
+        resourceWait: cpuWait,
+        priorityResourceAllocation: true,
+        priority: "high",
+        itemType: "bug",
+        tags: ["ux" as VibeTag],
+      };
+      await withBoard([waiting], async ({ card, show }) => {
+        const wait = () =>
+          card("holder").querySelector('[data-testid="vibe-item-resource-wait-holder"]');
+        expect(wait()?.textContent).toBe("Waiting on CPU 35% (position 2)");
+        const row = blockerTag(card("holder"), "holder")!.parentElement!;
+        expect(row.firstElementChild).toBe(blockerTag(card("holder"), "holder"));
+        const labels = [...row.children].map((pill) => pill.textContent);
+        expect(labels.slice(-3)).toEqual(["High", "Bug", "ux"]);
+
+        // Merging keeps its own status too.
+        await show([{ ...waiting, status: "merging", resourceWait: null }]);
+        expect(blockerTag(card("holder"), "holder")).not.toBeNull();
+        expect(card("holder").textContent).toContain("Merging…");
+      });
+    });
+
+    const holder = { mergePriority: true, mergeResolution: sentBackMerge };
+    it.each<{ name: string; status: VibeItem["status"]; fields: Partial<VibeItem> }>([
+      { name: "an ordinary ticket", status: "queued", fields: {} },
+      {
+        name: "a ticket whose priority is Blocker",
+        status: "queued",
+        fields: { priority: "blocker" },
+      },
+      {
+        name: "a merge held on purpose",
+        status: "queued",
+        fields: {
+          ...holder,
+          mergeAfter: {
+            condition: { kind: "time", at: "2099-01-01T00:00:00.000Z" },
+            mergeWhenMet: false,
+            setBy: { kind: "owner" },
+            setAt: "2026-12-10T10:00:00.000Z",
+          },
+        },
+      },
+      { name: "a ticket waiting for another merge", status: "waiting-merge", fields: holder },
+      { name: "a staged ticket", status: "ready-to-release", fields: holder },
+      { name: "a finished ticket", status: "done", fields: holder },
+    ])("stays off $name", async ({ status, fields }) => {
+      await withBoard([{ ...makeItem("plain", status), ...fields }], ({ container, card }) => {
+        expect(card("plain").textContent).toContain("Item plain");
+        expect(blockerTag(container, "plain")).toBeNull();
+        expect(container.querySelector('[data-testid="vibe-queue-hold-banner"]')).toBeNull();
+      });
+    });
+
+    it.each([
+      { kind: "merge", hold: { mergeResolution: sentBackMerge } },
+      { kind: "deploy", hold: { deployRecovery: failedDeploy } },
+    ])("goes away when a $kind hold is vetoed or cancelled", async ({ hold }) => {
+      const held: VibeItem = { ...makeItem("holder", "queued"), mergePriority: true, ...hold };
+      const holdVetoedAt = "2026-12-10T11:30:00.000Z";
+      const vetoed: VibeItem = {
+        ...makeItem("holder", "queued"),
+        ...("deployRecovery" in hold
+          ? { deployRecovery: { ...failedDeploy, holdVetoedAt } }
+          : { mergeResolution: { ...sentBackMerge, holdVetoedAt } }),
+      };
+      await withBoard([held], async ({ container, card, show }) => {
+        const vetoBadge = () =>
+          container.querySelector('[data-testid="vibe-item-hold-vetoed-holder"]')?.textContent;
+        expect(blockerTag(card("holder"), "holder")).not.toBeNull();
+        expect(vetoBadge()).toBeUndefined();
+        await show([vetoed]);
+        expect(blockerTag(card("holder"), "holder")).toBeNull();
+        expect(vetoBadge()).toBe("Hold vetoed");
+        await show([held]);
+        expect(blockerTag(card("holder"), "holder")).not.toBeNull();
+        // Cancel blocker leaves an ordinary ticket.
+        await show([makeItem("holder", "queued")]);
+        expect(blockerTag(card("holder"), "holder")).toBeNull();
+        expect(vetoBadge()).toBeUndefined();
+      });
+    });
+
+    defineTest.runIf(inBrowser)(
+      "browser geometry wraps the blocker tag with its row, as tall as its neighbours, on phones and desktop",
+      async () => {
+        const { cdp, page } = await import("vite-plus/test/browser");
+        await import("../../index.css");
+        const session = cdp() as unknown as {
+          send: (method: string, params: unknown) => Promise<unknown>;
+        };
+        const hadDark = document.documentElement.classList.contains("dark");
+        const row = {
+          mergePriority: true,
+          priorityResourceAllocation: true,
+          priority: "high",
+          itemType: "bug",
+          tags: ["ux", "testing", "accessibility-review", "release"] as Array<VibeTag>,
+        } as const;
+        const merge: VibeItem = {
+          ...makeItem("geo-merge", "waiting-resource"),
+          ...row,
+          title: "Keep the saved filters when the report is opened again from a shared link",
+          resourceWait: cpuWait,
+        };
+        const deploy: VibeItem = {
+          ...makeItem("geo-deploy", "working"),
+          ...row,
+          title: "Repair the failed staging deploy",
+          deployRecovery: failedDeploy,
+          requiredResources: [
+            { resource: VibeHostResourceName.make("CPU"), amount: 35, unit: "percent" },
+          ] as unknown as NonNullable<VibeItem["requiredResources"]>,
+        };
+        fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [merge, deploy] }));
+        const container = document.createElement("div");
+        container.style.height = "100dvh";
+        document.body.append(container);
+        const board = renderBoard(container);
+        try {
+          for (const width of [320, 375, 430, 1280]) {
+            const phone = width < 768;
+            await session.send("Emulation.setTouchEmulationEnabled", { enabled: phone });
+            await act(async () => page.viewport(width, 900));
+            await board.render();
+            expect(matchMedia("(pointer: coarse)").matches).toBe(phone);
+            if (phone) {
+              const lane = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+                (tab) => tab.textContent?.startsWith("In progress"),
+              )!;
+              await act(async () => lane.click());
+            }
+            for (const dark of [false, true]) {
+              document.documentElement.classList.toggle("dark", dark);
+              await settle(50);
+              for (const id of ["geo-merge", "geo-deploy"]) {
+                const card = document
+                  .getElementById(`vibe-item-card-${id}`)!
+                  .parentElement!.getBoundingClientRect();
+                const tag = blockerTag(container, id)!;
+                const pills = [...tag.parentElement!.children]
+                  .map((pill) => ({ pill, box: pill.getBoundingClientRect() }))
+                  .filter(({ box }) => box.width > 0);
+                const at = `${id} at ${width}px, ${dark ? "dark" : "light"}`;
+                expect(pills.length, at).toBeGreaterThanOrEqual(6);
+                expect(pills[0]!.pill, at).toBe(tag);
+                expect(pills[0]!.box.height, at).toBe(18);
+                for (const [index, { pill, box }] of pills.entries()) {
+                  expect(box.height, at).toBeCloseTo(pills[0]!.box.height, 1);
+                  expect(getComputedStyle(pill).fontSize, at).toBe(getComputedStyle(tag).fontSize);
+                  expect(box.left, at).toBeGreaterThanOrEqual(card.left);
+                  expect(box.right, at).toBeLessThanOrEqual(card.right);
+                  // Each pill follows on the same line, or starts the next one at the left edge.
+                  const previous = pills[index - 1]?.box;
+                  if (!previous) continue;
+                  if (Math.abs(box.top - previous.top) < 1) {
+                    expect(box.left - previous.right, at).toBeCloseTo(4, 1);
+                  } else {
+                    expect(box.left, at).toBeCloseTo(pills[0]!.box.left, 1);
+                    expect(box.top - previous.bottom, at).toBeCloseTo(4, 1);
+                  }
+                }
+                const label = tag.children[1] as HTMLElement;
+                expect(label.getBoundingClientRect().right, at).toBeLessThan(pills[0]!.box.right);
+                expect(tag.scrollWidth, at).toBeLessThanOrEqual(tag.clientWidth);
+              }
+              expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+              if (import.meta.env.VITE_CAPTURE_BLOCKER_SHOTS === "1") {
+                await page.screenshot({
+                  path: `../../../../../.solla-cache/blocker-tag/card-${width}-${dark ? "dark" : "light"}.png`,
+                });
+              }
+            }
+          }
+        } finally {
+          await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+          document.documentElement.classList.toggle("dark", hadDark);
+          await board.unmount();
+          container.remove();
+        }
+      },
+    );
   });
 
   it("says what carries on beside a stopped recovery, and Escalate reuses the slot it kept", async () => {
