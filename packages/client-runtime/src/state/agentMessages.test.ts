@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   VmAgentId,
   type MessagesOverview,
+  type MessagesRemoteAgent,
   type VmAgentMessagesSettings,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -11,6 +12,7 @@ import {
   buildRemoteAgentMessagesSetInput,
   createAgentMessagesController,
   describeAgentMessagesToggle,
+  describeTextingNote,
   executeAgentMessagesToggle,
   resolveAgentMessagesToggleState,
   sortMessagesMacEnvironmentIds,
@@ -506,6 +508,98 @@ describe("agentMessages state helpers", () => {
     pendingConnectFailure.resolve({ ok: false, errorMessage: "Stale connect failure" });
     await expect(connectFailurePromise).resolves.toEqual({ outcome: "stale" });
     expect(controller.getSnapshot()[macEnvId]).toBeUndefined();
+  });
+
+  const connectedNova: MessagesRemoteAgent = {
+    environmentId: pcEnvId,
+    environmentLabel: "studio-pc.example.test",
+    vmAgentId: agentA,
+    name: "Nova",
+    handle: "nova",
+    enabled: false,
+    online: false,
+  };
+
+  it("says in plain words when a connected agent wasn't told, without naming its computer", () => {
+    const read = (agent: Partial<MessagesRemoteAgent>) => {
+      const note = describeTextingNote({ ...connectedNova, ...agent });
+      return note === null ? null : `${note.title}. ${note.detail}`;
+    };
+    expect(read({})).toBeNull();
+    expect(read({ enabled: true, textingNote: "outdated" })).toBe(
+      "Texting is on, but Nova wasn't told. Solla Code on its computer needs an update.",
+    );
+    expect(read({ textingNote: "outdated" })).toBe(
+      "Texting is off, but Nova wasn't told. Solla Code on its computer needs an update.",
+    );
+    expect(read({ textingNote: "waiting" })).toBe(
+      "Texting is off, but Nova hasn't been told yet. It will be told when its computer reconnects.",
+    );
+    expect(read({ enabled: true, textingNote: "waiting" })).toBe(
+      "Texting is on, but Nova hasn't been told yet. It will be told when its computer reconnects.",
+    );
+  });
+
+  it("lets an unreachable agent's missed turn-off be taken back, on the Mac that has it", () => {
+    const resolve = (textingNote?: MessagesRemoteAgent["textingNote"]) =>
+      resolveAgentMessagesToggleState({
+        agentEnvironmentId: pcEnvId,
+        vmAgentId: agentA,
+        macEnvironmentIds: [macEnvId, macEnvId2],
+        overviewByMac: {
+          [macEnvId]: makeOverview({ remoteAgents: [connectedNova] }),
+          [macEnvId2]: makeOverview({
+            remoteAgents: [
+              { ...connectedNova, ...(textingNote === undefined ? {} : { textingNote }) },
+            ],
+          }),
+        },
+      });
+    expect(resolve()).toMatchObject({ macEnvironmentId: macEnvId, canToggle: false });
+    expect(resolve("waiting")).toMatchObject({ macEnvironmentId: macEnvId2, canToggle: true });
+    // Its computer answered, so turning texting on needs it back.
+    expect(resolve("outdated")).toMatchObject({ macEnvironmentId: macEnvId2, canToggle: false });
+  });
+
+  it("returns what a connected agent wasn't told with a saved toggle", async () => {
+    const toggle = async (after: Partial<MessagesRemoteAgent>, bridgeConnected = true) => {
+      const controller = createAgentMessagesController();
+      const before = makeOverview({ remoteAgents: [{ ...connectedNova, online: true }] });
+      const saved = makeOverview({
+        bridge: { connected: bridgeConnected, rules: "", updatedAt: null },
+        remoteAgents: [{ ...connectedNova, online: true, enabled: true, ...after }],
+      });
+      return executeAgentMessagesToggle({
+        agentEnvironmentId: pcEnvId,
+        vmAgentId: agentA,
+        state: resolveAgentMessagesToggleState({
+          agentEnvironmentId: pcEnvId,
+          vmAgentId: agentA,
+          macEnvironmentIds: [macEnvId],
+          overviewByMac: { [macEnvId]: before },
+        })!,
+        controller,
+        saveLocal: vi.fn(),
+        saveRemote: vi.fn().mockResolvedValue({ ok: true as const, overview: saved }),
+        // Told by the time the Mac's Messages connected.
+        connectBridge: vi.fn().mockResolvedValue({
+          ok: true as const,
+          overview: makeOverview({
+            remoteAgents: [{ ...connectedNova, online: true, enabled: true }],
+          }),
+        }),
+        loadOverview: vi.fn(),
+      });
+    };
+    expect(await toggle({})).toEqual({ outcome: "saved" });
+    expect(await toggle({ textingNote: "outdated" })).toEqual({
+      outcome: "saved",
+      note: {
+        title: "Texting is on, but Nova wasn't told",
+        detail: "Solla Code on its computer needs an update.",
+      },
+    });
+    expect(await toggle({ textingNote: "outdated" }, false)).toEqual({ outcome: "saved" });
   });
 
   it("describes active, paused, off, and offline toggle states clearly", () => {

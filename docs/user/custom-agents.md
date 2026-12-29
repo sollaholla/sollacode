@@ -682,7 +682,8 @@ A running agent is told right away when you turn its texting on or off, on this 
 a connected computer. The note shows in its chat as a small **Texting enabled** or **Texting disabled**
 chip; click it to read what the agent was told. It doesn't interrupt work in progress, and it doesn't
 wake a stopped agent. If something you sent earlier is still waiting, for example for the provider to
-be signed in again, that goes first and the note follows.
+be signed in again, that goes first and the note follows. If an agent on a connected computer couldn't
+be told, Solla says so; see [Agents on connected computers](#agents-on-connected-computers).
 
 Agents can also look back: they search everything they may read (your
 note-to-self chat, their people, and any authorized group chats, on iMessage, SMS and RCS) by
@@ -706,6 +707,21 @@ To text the agent yourself, start a message in your note-to-self conversation
 with the address shown under the agent. Agent notifications also arrive in that
 conversation. Group chats, attachments, and note-to-self history are available
 to agents running on the Mac.
+
+Your change is saved on the Mac even when the agent can't be told about it. The
+switch then says so, under the agent in **Connected agents** and in a message
+when you use the message-bubble toggle in the agent's header:
+
+- **The agent wasn't told, and Solla Code on its computer needs an update.** The
+  setting still works. Update Solla Code there and the line goes away. If
+  texting is on, the agent is told then.
+- **The agent hasn't been told yet.** Its computer is off, asleep or
+  disconnected. The Mac keeps trying, also after it restarts and while Messages
+  is paused, and the agent gets one note when its computer reconnects. If you
+  turned texting off by mistake, turn it back on before then: the agent never
+  hears that it was off.
+
+A stopped agent isn't woken for either.
 
 ### Contact suggestions
 

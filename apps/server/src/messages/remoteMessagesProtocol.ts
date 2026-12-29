@@ -13,6 +13,7 @@ export const REMOTE_MESSAGES_BATCH_SIZE = 10;
 export const REMOTE_MESSAGES_LEASE_MS = 24 * 60 * 60 * 1_000;
 export const REMOTE_MESSAGES_MAX_PENDING = 50;
 export const REMOTE_MESSAGES_MAX_INPUT_LENGTH = 8_000;
+export const REMOTE_MESSAGES_MAX_REPLACED_ROUTES = 20;
 export const REMOTE_MESSAGES_MAX_IMAGES = 4;
 export const REMOTE_MESSAGES_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const REMOTE_MESSAGES_MAX_IMAGE_DATA_URL_LENGTH = 14 * 1024 * 1024;
@@ -32,7 +33,10 @@ export const RemoteMessagesImages = Schema.Array(RemoteMessagesImage).check(
 );
 
 const Id = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
-const Route = { routeId: Schema.String.check(Schema.isUUID()), vmAgentId: VmAgentId };
+const RouteId = Schema.String.check(Schema.isUUID());
+const Route = { routeId: RouteId, vmAgentId: VmAgentId };
+/** Says that this build tells agents when their texting changes. Absent: it is too old to. */
+const TextingNudge = Schema.optional(Schema.Literal(true));
 const Text = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(REMOTE_MESSAGES_MAX_INPUT_LENGTH),
@@ -124,6 +128,12 @@ export const RemoteMessagesRequest = Schema.Union([
     afterText: Sequence,
     contacts: Schema.optional(RemoteMessagesContacts),
     historyBridge: Schema.optional(Schema.Literal(true)),
+    /** The Mac's earlier routes for this agent, ended without a word: this one takes over. */
+    replaces: Schema.optional(
+      Schema.Array(RouteId).check(Schema.isMaxLength(REMOTE_MESSAGES_MAX_REPLACED_ROUTES)),
+    ),
+    /** The Mac doesn't know that the agent was told about this route. Telling it twice is harmless. */
+    announce: Schema.optional(Schema.Literal(true)),
     afterNotification: RemoteMessagesNotificationCursor,
   }),
   Schema.Struct({
@@ -153,6 +163,7 @@ export const RemoteMessagesResponse = Schema.Union([
     kind: Schema.Literal("updates"),
     contactBridge: Schema.optional(Schema.Literal(true)),
     imageBridge: Schema.optional(Schema.Literal(true)),
+    textingNudge: TextingNudge,
     history: Schema.optional(Schema.Array(HistoryRequest).check(Schema.isMaxLength(4))),
     agent: RemoteMessagesAgent,
     texts: Schema.Array(
@@ -170,7 +181,8 @@ export const RemoteMessagesResponse = Schema.Union([
       }),
     ).check(Schema.isMaxLength(REMOTE_MESSAGES_BATCH_SIZE)),
   }),
-  Schema.Struct({ kind: Schema.Literal("ok") }),
+  // `textingNudge` answers a `revoke` only.
+  Schema.Struct({ kind: Schema.Literal("ok"), textingNudge: TextingNudge }),
   Schema.Struct({ kind: Schema.Literal("error"), detail: Schema.String }),
 ]);
 export type RemoteMessagesResponse = typeof RemoteMessagesResponse.Type;

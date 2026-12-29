@@ -49,10 +49,45 @@ export function sortMessagesMacEnvironmentIds(
 }
 
 /**
+ * Whether a connected agent's Messages switch works right now. Turning texting
+ * on needs its computer, except to take back a turn-off that never reached it.
+ */
+export const canToggleRemoteAgent = (
+  agent: Pick<MessagesRemoteAgent, "enabled" | "online" | "textingNote">,
+): boolean => agent.online || agent.enabled || agent.textingNote === "waiting";
+
+/** What the person reads while a connected agent doesn't know that its texting changed. */
+export interface AgentTextingNote {
+  readonly title: string;
+  readonly detail: string;
+}
+
+/** Says that a connected agent wasn't told about its texting, and why. Never names its computer. */
+export function describeTextingNote(
+  agent: Pick<MessagesRemoteAgent, "enabled" | "name" | "textingNote">,
+): AgentTextingNote | null {
+  const texting = `Texting is ${agent.enabled ? "on" : "off"}`;
+  switch (agent.textingNote) {
+    case "outdated":
+      return {
+        title: `${texting}, but ${agent.name} wasn't told`,
+        detail: "Solla Code on its computer needs an update.",
+      };
+    case "waiting":
+      return {
+        title: `${texting}, but ${agent.name} hasn't been told yet`,
+        detail: "It will be told when its computer reconnects.",
+      };
+    case undefined:
+      return null;
+  }
+}
+
+/**
  * Resolves how an agent participates in Messages (Mac), supporting both local
  * agents running on a Mac host and remote agents bridged through one or more
  * connected Macs. Across multiple connected Macs, a Mac where the remote agent
- * is currently enabled takes precedence over an inactive entry.
+ * is currently enabled takes precedence, then one it still has to hear from.
  */
 export function resolveAgentMessagesToggleState(input: {
   readonly agentEnvironmentId: EnvironmentId;
@@ -77,7 +112,7 @@ export function resolveAgentMessagesToggleState(input: {
     };
   }
 
-  let firstRemoteMatch: Extract<AgentMessagesToggleState, { kind: "remote" }> | null = null;
+  let bestInactive: Extract<AgentMessagesToggleState, { kind: "remote" }> | null = null;
   for (const macEnvironmentId of macEnvironmentIds) {
     const overview = overviewByMac[macEnvironmentId];
     if (!overview || !overview.host.supported) continue;
@@ -90,16 +125,20 @@ export function resolveAgentMessagesToggleState(input: {
       macEnvironmentId,
       enabled: remoteAgent.enabled,
       bridgeConnected: overview.bridge.connected,
-      canToggle: remoteAgent.online || remoteAgent.enabled,
+      canToggle: canToggleRemoteAgent(remoteAgent),
       online: remoteAgent.online,
       remoteAgent,
       overview,
     };
     if (remoteAgent.enabled) return resolved;
-    firstRemoteMatch ??= resolved;
+    if (
+      bestInactive === null ||
+      (remoteAgent.textingNote !== undefined && bestInactive.remoteAgent.textingNote === undefined)
+    )
+      bestInactive = resolved;
   }
 
-  return firstRemoteMatch;
+  return bestInactive;
 }
 
 /**
@@ -340,7 +379,8 @@ export type AgentMessagesCommandOutcome =
   | { readonly ok: false; readonly errorMessage: string };
 
 export type AgentMessagesToggleResult =
-  | { readonly outcome: "saved" }
+  /** `note`: the setting is saved, but the connected agent wasn't told about it. */
+  | { readonly outcome: "saved"; readonly note?: AgentTextingNote }
   | { readonly outcome: "stale" }
   | { readonly outcome: "save-failed"; readonly nextEnabled: boolean; readonly message: string }
   | { readonly outcome: "connect-failed"; readonly message: string };
@@ -415,6 +455,7 @@ export async function executeAgentMessagesToggle(input: {
   }
 
   controller.commitOverview(state.macEnvironmentId, saved.overview);
+  let { overview } = saved;
 
   if (nextEnabled && !saved.overview.bridge.connected) {
     const connected = await connectBridge(state.macEnvironmentId);
@@ -423,10 +464,18 @@ export async function executeAgentMessagesToggle(input: {
     }
     if (connected.ok) {
       controller.commitOverview(state.macEnvironmentId, connected.overview);
+      overview = connected.overview;
     } else {
       return { outcome: "connect-failed", message: connected.errorMessage };
     }
   }
 
-  return { outcome: "saved" };
+  const remoteAgent =
+    state.kind === "remote"
+      ? overview.remoteAgents?.find(
+          (entry) => entry.environmentId === agentEnvironmentId && entry.vmAgentId === vmAgentId,
+        )
+      : undefined;
+  const note = remoteAgent === undefined ? null : describeTextingNote(remoteAgent);
+  return { outcome: "saved", ...(note === null ? {} : { note }) };
 }
