@@ -725,7 +725,7 @@ Pausing or retiring an item stops its owned processes, including detached tools 
 
 A Builder sometimes ends its turn before it hands in, or its turn ends in a passing provider error. Vibe then sends it one short message in the same chat: finish and hand in, or say what is in the way. The item stays **In progress** and nobody is notified. The item's notes show each of these nudges and the reason.
 
-Vibe nudges a Builder at most twice in a row. If it stops again, the item moves to **Needs you** and says that it was nudged and stopped again. The count starts over when the Builder hands in, or when you retry the item, steer it or write in its waiting chat. Restarting Solla does not change the count.
+Vibe nudges a Builder at most twice in a row. If it stops again, the item moves to **Needs you** and says that it was nudged and stopped again. The count starts over when the Builder hands in, or when you send the item on yourself: with **Retry now**, **Steer**, a reset, another Builder model, or a message in its waiting chat. Restarting Solla does not change the count.
 
 Vibe asks you right away, without a nudge, when carrying on would not help or the stop was yours to decide:
 

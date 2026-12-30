@@ -5203,7 +5203,6 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const scheduler = yield* VibeScheduler;
         const store = yield* VibeStore;
         const item = yield* startItem(world, "Long background benchmark");
-        yield* useUpNudges(item.itemId);
         const workerThreadId = item.workerThreadId!;
 
         // 1. Builder turn finishes while a shell-projected background task is running.
@@ -5245,7 +5244,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* scheduler.drain;
         assert.strictEqual((yield* getItem(item.itemId)).status, "working");
 
-        // 3. Once both background task signals end without a hand-in, no-submit fires normally.
+        // 3. Once both background task signals end without a hand-in, the stop counts as one.
         world.liveBackgroundTaskThread = undefined;
         world.shells.set(workerThreadId, {
           ...world.shells.get(workerThreadId)!,
@@ -5253,6 +5252,19 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         });
         yield* scheduler.drain;
         yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS + 10_000));
+        yield* scheduler.drain;
+        const nudged = yield* getItem(item.itemId);
+        assert.strictEqual(nudged.status, "working");
+        assert.strictEqual(nudged.builderNudges, 1);
+        assert.lengthOf(turnStarts(world), 2);
+        yield* useUpNudges(item.itemId);
+        yield* settleTurn(world, {
+          threadId: workerThreadId,
+          messageId: nudged.promptMessageId!,
+          state: "completed",
+        });
+        yield* drainSettled;
+        yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS));
         yield* scheduler.drain;
         const stalled = yield* getItem(item.itemId);
         assert.strictEqual(stalled.status, "needs-you");

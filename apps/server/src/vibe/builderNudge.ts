@@ -31,17 +31,23 @@ export const nudgeCanHelp = (error: string | null): boolean =>
     !isLowDiskErrorText(error) &&
     !REJECTED_REQUEST_PATTERN.test(error));
 
+/** A limit notice opens with the limit or says when it ends. A report about one does neither. */
+const LIMIT_NOTICE_PATTERN =
+  /^(?:⚠️?\s*)?(?:(?:api )?error\b|http \d|(?:you['’]?re |you are )?out of\b|you(?:['’]?ve| have) (?:hit|reached|exceeded)\b|(?:[\w-]+ ){0,3}(?:limit|quota|credits?|balance) (?:is |has been )?(?:reached|exceeded|exhausted|too low)\b)|\bresets?\b.{0,40}\d/iu;
+
 /**
  * Reads a last reply that is the provider's own refusal, sent as if the Builder had written it.
  * Null for the Builder's own words, also when those mention something that looks like one.
  */
 export function refusalInReply(reply: string): "usage-limit" | "other" | null {
-  const fatal = classifyAgentLoopReplyFailure(reply) === "fatal";
-  if ((fatal || isTerminalProviderRefusal(reply)) && isUsageLockedError(reply))
-    return "usage-limit";
+  const text = reply.trim();
+  const fatal = classifyAgentLoopReplyFailure(text) === "fatal";
+  if (!fatal && !isTerminalProviderRefusal(text)) return null;
+  if (isUsageLockedError(text) && LIMIT_NOTICE_PATTERN.test(text)) return "usage-limit";
   if (fatal) return "other";
-  if (!isTerminalProviderRefusal(reply)) return null;
-  // The other refusals ("is not installed") are ordinary words in a Builder's report.
-  const pause = classifyThreadPause(reply);
-  return pause === "stopped" || pause === "provider-unavailable" ? null : "other";
+  // The other refusals ("is not installed", "session limit") are ordinary words in a report.
+  const pause = classifyThreadPause(text);
+  return pause === "signed-out" || pause === "access-refused" || pause === "model-unavailable"
+    ? "other"
+    : null;
 }

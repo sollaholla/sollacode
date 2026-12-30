@@ -461,9 +461,15 @@ describe("Vibe item reset", () => {
         });
         assert.isNotNull(preview.worktreeBytes);
 
+        yield* (yield* VibeStore).saveItem({
+          ...(yield* loadItem(itemId)),
+          builderNudges: NonNegativeInt.make(2),
+        });
         const before = yield* loadItem(itemId);
         const result = yield* boards.resetItem(itemId);
 
+        assert.strictEqual(before.builderNudges, 2);
+        assert.isUndefined((yield* loadItem(itemId)).builderNudges);
         assert.isTrue(result.worktreeRemoved, result.notes.join(" "));
         assert.isNull(result.savedWorkRef);
         assert.isFalse(NodeFS.existsSync(worktreePath));

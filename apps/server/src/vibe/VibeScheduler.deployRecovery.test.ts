@@ -3918,18 +3918,29 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
         assert.strictEqual(backToBuilder.status, "working");
         assert.strictEqual(backToBuilder.activeReviewId, null);
 
-        // A Builder that stops without handing in still counts as stopped beside a warm idle CLI.
-        yield* useUpNudges(created.itemId);
-        assert.ok(backToBuilder.workerThreadId && backToBuilder.promptMessageId);
-        yield* settleTurn(world, {
-          threadId: backToBuilder.workerThreadId,
-          messageId: backToBuilder.promptMessageId,
-          state: "completed",
-          reply: "Blocked on an external requirement.",
+        // A Builder that stops without handing in still counts as stopped beside a warm idle CLI:
+        // it is told to carry on, and once its nudges are used up the item needs the person.
+        const stopBuilder = Effect.gen(function* () {
+          const { workerThreadId, promptMessageId } = yield* getItem(created.itemId);
+          assert.ok(workerThreadId && promptMessageId);
+          yield* settleTurn(world, {
+            threadId: workerThreadId,
+            messageId: promptMessageId,
+            state: "completed",
+            reply: "Blocked on an external requirement.",
+          });
+          yield* drainSettled;
+          yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS));
+          yield* scheduler.drain;
         });
-        yield* drainSettled;
-        yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS));
-        yield* scheduler.drain;
+        const prompts = turnStarts(world).length;
+        yield* stopBuilder;
+        const nudged = yield* getItem(created.itemId);
+        assert.strictEqual(nudged.status, "working");
+        assert.strictEqual(nudged.builderNudges, 1);
+        assert.lengthOf(turnStarts(world), prompts + 1);
+        yield* useUpNudges(created.itemId);
+        yield* stopBuilder;
 
         const paused = yield* getItem(created.itemId);
         assert.strictEqual(paused.status, "needs-you");

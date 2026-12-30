@@ -43,12 +43,18 @@ describe("refusalInReply", () => {
   it.each([
     ["You've hit your weekly limit · resets Dec 5 · out of usage credits", "usage-limit"],
     ["Credit balance is too low", "usage-limit"],
+    ["You’ve hit your usage limit. Visit the usage page to purchase more credits.", "usage-limit"],
+    ["Individual quota reached. Please upgrade your subscription.", "usage-limit"],
+    ["Rate limit exceeded", "usage-limit"],
+    ["API Error: 402 Payment Required", "usage-limit"],
     ["Invalid API key · Please run /login", "other"],
     ["Model not found: mock-model", "other"],
     // A Builder's own words, also when they mention something that reads like a refusal.
     ["", null],
     ["The tests are next.", null],
     ["Xcode is not installed here, so the simulator run is left.", null],
+    ["The session limit setting now saves. Next I run the tests.", null],
+    ["The checkout page shows Payment Required for an empty cart. Tests are next.", null],
     ["API Error: 503 overloaded", null],
     [`The usage limit card now says when it resets. ${"More detail. ".repeat(40)}`, null],
   ] as const)("reads %j as %j", (reply, expected) => {

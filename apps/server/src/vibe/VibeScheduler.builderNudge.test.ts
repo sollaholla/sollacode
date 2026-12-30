@@ -29,6 +29,7 @@ import {
   handInAndOpenReview,
   lastTurnStart,
   makeLayer,
+  model,
   newWorld,
   projectId,
   recordEvent,
@@ -164,6 +165,78 @@ describe("a Builder that stops without handing in", () => {
         yield* stopAgain(world, itemId);
         assert.strictEqual((yield* getItem(itemId)).builderNudges, 1);
         assert.lengthOf(nudgesSent(world), 3);
+      }),
+    ),
+  );
+
+  const otherModel = { ...model, model: "mock-model-2" };
+  for (const [label, act] of [
+    [
+      "steers the ticket",
+      (itemId: VibeItemId, world: World) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust(Duration.seconds(5));
+          yield* (yield* VibeBoards).steerItem({ itemId, message: "Go on." });
+          // The ticket is back at work once the steered turn runs.
+          world.liveBackgroundTaskThread = (yield* getItem(itemId)).workerThreadId!;
+          yield* (yield* VibeScheduler).drain;
+        }),
+    ],
+    [
+      "picks another Builder model for the ticket",
+      (itemId: VibeItemId) =>
+        Effect.flatMap(VibeBoards, (boards) =>
+          boards.updateItem({ itemId, builderModelSelection: otherModel }),
+        ),
+    ],
+    [
+      "picks another Builder model for the board",
+      () =>
+        Effect.flatMap(VibeBoards, (boards) =>
+          boards.updateBoard({ projectId, modelSelection: otherModel }),
+        ),
+    ],
+    [
+      "picked another Builder model while the ticket could not go on",
+      (itemId: VibeItemId) =>
+        Effect.gen(function* () {
+          yield* (yield* VibeStore).saveItem({
+            ...(yield* getItem(itemId)),
+            builderModelSelection: otherModel,
+          });
+          yield* (yield* VibeScheduler).drain;
+        }),
+    ],
+  ] as const) {
+    it.effect(`starts the count again once the owner ${label}`, () =>
+      scenario((world) =>
+        Effect.gen(function* () {
+          const { itemId } = yield* startItem(world);
+          yield* useUpNudges(itemId);
+          yield* stopAgain(world, itemId, { state: "error", lastError: null });
+          const waiting = yield* getItem(itemId);
+          assert.strictEqual(waiting.status, "needs-you");
+          assert.strictEqual(waiting.builderNudges, 2);
+          yield* act(itemId, world);
+          const sentOn = yield* getItem(itemId);
+          assert.notStrictEqual(sentOn.status, "needs-you");
+          assert.isUndefined(sentOn.builderNudges);
+        }),
+      ),
+    );
+  }
+
+  it.effect("starts the count again when the owner steers it right after it stopped", () =>
+    scenario((world) =>
+      Effect.gen(function* () {
+        const { itemId } = yield* startItem(world);
+        yield* useUpNudges(itemId);
+        yield* endTurn(world, itemId);
+        yield* drainSettled;
+        yield* (yield* VibeBoards).steerItem({ itemId, message: "Go on." });
+        const steered = yield* getItem(itemId);
+        assert.strictEqual(steered.status, "working");
+        assert.isUndefined(steered.builderNudges);
       }),
     ),
   );
