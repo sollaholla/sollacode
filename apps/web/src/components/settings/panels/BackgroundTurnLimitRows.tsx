@@ -1,6 +1,5 @@
 import {
   DEFAULT_SERVER_SETTINGS,
-  MAX_BACKGROUND_TURNS_GLOBAL,
   MAX_BACKGROUND_TURNS_PER_PROVIDER,
   MIN_BACKGROUND_TURN_LIMIT,
 } from "@t3tools/contracts";
@@ -19,62 +18,39 @@ import { SettingResetButton, SettingsRow } from "../settingsLayout";
 const DEFAULTS = DEFAULT_SERVER_SETTINGS.backgroundTurnLimits;
 const WHOLE_NUMBER: Intl.NumberFormatOptions = { maximumFractionDigits: 0 };
 
-/** How many automatic turns this computer runs at once. Changes apply without a restart. */
-export function BackgroundTurnLimitRows() {
-  const { perProvider, global } = usePrimarySettings((settings) => settings.backgroundTurnLimits);
-  const update = useUpdatePrimarySettings();
-  const isDefault = perProvider === DEFAULTS.perProvider && global === DEFAULTS.global;
-  // Both go in one patch: either default alone can contradict the other's saved value.
-  const reset = isDefault ? null : (
-    <SettingResetButton
-      label="both automatic turn limits"
-      onClick={() => void update({ backgroundTurnLimits: DEFAULTS })}
-    />
-  );
+const LABEL = "Automatic turns per provider in Shared Backend";
 
+export function BackgroundTurnLimitRows() {
+  const perProvider = usePrimarySettings((settings) => settings.backgroundTurnLimits.perProvider);
+  const update = useUpdatePrimarySettings();
   return (
-    <>
-      <SettingsRow
-        title="Automatic turns per provider"
-        description="How many scheduled tasks and chats continuing on their own can run at once on one provider. More wait for a free place. Messages you send never wait. Can’t be more than the total below."
-        resetAction={perProvider === DEFAULTS.perProvider ? null : reset}
-        control={
-          <TurnLimitField
-            label="Automatic turns per provider"
-            saved={perProvider}
-            min={MIN_BACKGROUND_TURN_LIMIT}
-            max={Math.min(MAX_BACKGROUND_TURNS_PER_PROVIDER, global)}
-            onSave={(next) => update({ backgroundTurnLimits: { perProvider: next } })}
+    <SettingsRow
+      title={LABEL}
+      description="Each provider has its own limit for scheduled tasks and automatic follow-ups. Your messages don’t count. Standard mode has no limit."
+      resetAction={
+        perProvider === DEFAULTS.perProvider ? null : (
+          <SettingResetButton
+            label="Shared Backend automatic turn limit"
+            onClick={() => void update({ backgroundTurnLimits: DEFAULTS })}
           />
-        }
-      />
-      <SettingsRow
-        title="Automatic turns in total"
-        description="The same limit across all providers together. Lowering a limit never stops a turn that is already running."
-        resetAction={global === DEFAULTS.global ? null : reset}
-        control={
-          <TurnLimitField
-            label="Automatic turns in total"
-            saved={global}
-            min={perProvider}
-            max={MAX_BACKGROUND_TURNS_GLOBAL}
-            onSave={(next) => update({ backgroundTurnLimits: { global: next } })}
-          />
-        }
-      />
-    </>
+        )
+      }
+      control={
+        <TurnLimitField
+          saved={perProvider}
+          onSave={(next) => update({ backgroundTurnLimits: { perProvider: next } })}
+        />
+      }
+    />
   );
 }
 
 /** Saves a finished number, not each keystroke: typing 12 must never apply 1 on the way. */
 function TurnLimitField(props: {
-  readonly label: string;
   readonly saved: number;
-  readonly min: number;
-  readonly max: number;
   readonly onSave: (next: number) => Promise<boolean>;
 }) {
-  const { label, saved, min, max } = props;
+  const { saved } = props;
   const [seen, setSeen] = useState(saved);
   const [draft, setDraft] = useState<{ value: number | null; accepted: boolean } | null>(null);
   const saving = useRef(0);
@@ -85,7 +61,10 @@ function TurnLimitField(props: {
 
   const commit = async (next: number | null) => {
     if (next === null || (next === saved && saving.current === 0)) return setDraft(null);
-    const value = Math.min(max, Math.max(min, next));
+    const value = Math.min(
+      MAX_BACKGROUND_TURNS_PER_PROVIDER,
+      Math.max(MIN_BACKGROUND_TURN_LIMIT, next),
+    );
     setDraft({ value, accepted: false });
     saving.current += 1;
     const accepted = await props.onSave(value);
@@ -99,24 +78,31 @@ function TurnLimitField(props: {
   return (
     <NumberField
       value={draft ? draft.value : saved}
-      min={min}
-      max={max}
+      min={MIN_BACKGROUND_TURN_LIMIT}
+      max={MAX_BACKGROUND_TURNS_PER_PROVIDER}
       step={1}
       format={WHOLE_NUMBER}
       size="sm"
-      className="w-32"
+      className="w-32 max-sm:min-w-32 pointer-coarse:min-w-32"
       onValueChange={(value) => setDraft({ value, accepted: false })}
       onValueCommitted={(value) => void commit(value)}
     >
       <NumberFieldGroup>
-        <NumberFieldDecrement aria-label={`Decrease ${label.toLowerCase()}`} />
+        <NumberFieldDecrement
+          className="max-sm:min-w-0 pointer-coarse:min-w-0"
+          aria-label="Decrease automatic turns per provider in Shared Backend"
+        />
         <NumberFieldInput
-          aria-label={label}
+          className="max-sm:h-8! max-sm:leading-8! pointer-coarse:h-8! pointer-coarse:leading-8!"
+          aria-label={LABEL}
           onKeyDown={(event) => {
             if (event.key === "Enter") event.currentTarget.blur();
           }}
         />
-        <NumberFieldIncrement aria-label={`Increase ${label.toLowerCase()}`} />
+        <NumberFieldIncrement
+          className="max-sm:min-w-0 pointer-coarse:min-w-0"
+          aria-label="Increase automatic turns per provider in Shared Backend"
+        />
       </NumberFieldGroup>
     </NumberField>
   );

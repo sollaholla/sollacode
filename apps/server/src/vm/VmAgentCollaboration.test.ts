@@ -8,6 +8,7 @@ import {
   type VmAgentLegacyDelegationSummary,
   VmAgent,
   VmAgentDelegationId,
+  VmAgentDelegationLimits,
   VmAgentDelegationListItem,
   VmAgentId,
   VmAgentTaskId,
@@ -164,6 +165,7 @@ for (const status of ["queued", "pending-approval"] as const) {
   });
 }
 
+const decodeDelegationLimits = Schema.decodeUnknownEffect(VmAgentDelegationLimits);
 const decodeVmAgent = Schema.decodeUnknownSync(VmAgent);
 
 it.effect("grants agent management only when the server asks for it", () => {
@@ -190,8 +192,6 @@ it.effect("grants agent management only when the server asks for it", () => {
     Layer.mock(ThreadWorkObligationRepository)({}),
     Layer.mock(VmAgentCollaborationStore)({
       getByIdempotencyKey: () => Effect.succeed(Option.none()),
-      countActiveForRoot: () =>
-        Effect.succeed({ pendingApproval: 0, queued: 0, running: 0, waitingInput: 0 }),
       create: (input) =>
         Effect.sync(() => {
           created.push(input.delegation);
@@ -226,81 +226,81 @@ it.effect("grants agent management only when the server asks for it", () => {
   }).pipe(Effect.provide(VmAgentCollaborationLive.pipe(Layer.provide(dependencies))));
 });
 
-it.effect("lifts the children ceiling only for an explicit, bounded request", () => {
-  const source = decodeVmAgent({
-    vmAgentId: "ceiling-root",
-    name: "Ceiling Root",
-    handle: "ceiling-root",
-    purpose: "Parallel work",
-    icon: null,
-    vmId: "vm-host",
-    threadId: null,
-    status: "running",
-    controlMode: "agent",
-    guestIp: null,
-    lastError: null,
-    createdAt: iso,
-    updatedAt: iso,
-  });
-  const created: VmAgentDelegation[] = [];
-  let activeCounts = { pendingApproval: 0, queued: 1, running: 2, waitingInput: 0 };
-  const dependencies = Layer.mergeAll(
-    Layer.mock(VmAgentStore)({ getById: () => Effect.succeed(Option.some(source)) }),
-    Layer.mock(ProjectionSnapshotQuery)({}),
-    Layer.mock(OrchestrationEngineService)({}),
-    Layer.mock(ThreadWorkObligationRepository)({}),
-    Layer.mock(VmAgentCollaborationStore)({
-      getByIdempotencyKey: () => Effect.succeed(Option.none()),
-      countActiveForRoot: () => Effect.succeed(activeCounts),
-      create: (input) =>
-        Effect.sync(() => {
-          created.push(input.delegation);
-          return input.delegation;
-        }),
-    }),
-  );
-  const request = (requestedMaxActiveChildren?: number) => ({
-    target: { kind: "ephemeral" as const, label: "parallel worker" },
-    title: "Parallel pass",
-    task: "Work one slice.",
-    idempotencyKey: `ceiling:${created.length}:${requestedMaxActiveChildren ?? "default"}`,
-    ...(requestedMaxActiveChildren === undefined ? {} : { requestedMaxActiveChildren }),
-  });
-  return Effect.gen(function* () {
-    const service = yield* VmAgentCollaboration;
-
-    // Three active children refuse a plain call, with the slots spelled out.
-    const refused = yield* Effect.flip(service.delegate(source.vmAgentId, request()));
-    if (refused._tag !== "VmAgentDelegationLimitError") {
-      return assert.fail(`expected a limit error, got ${refused._tag}`);
-    }
-    assert.strictEqual(refused.limit, "active-children");
-    assert.strictEqual(refused.maximum, DEFAULT_VM_AGENT_DELEGATION_LIMITS.maxChildDelegations);
-    assert.deepStrictEqual(refused.activeCounts, activeCounts);
-    assert.strictEqual(refused.raisableTo, 12);
-    assert.include(refused.message, "requestedMaxActiveChildren");
-
-    // The person's explicit request admits the same call and is recorded.
-    yield* service.delegate(source.vmAgentId, request(6));
-    assert.strictEqual(created[0]?.effectiveLimits.maxChildDelegations, 6);
-
-    // An outsized request clamps to the hard ceiling instead of erroring.
-    activeCounts = { pendingApproval: 1, queued: 5, running: 6, waitingInput: 0 };
-    const clamped = yield* Effect.flip(service.delegate(source.vmAgentId, request(50)));
-    if (clamped._tag !== "VmAgentDelegationLimitError") {
-      return assert.fail(`expected a limit error, got ${clamped._tag}`);
-    }
-    assert.strictEqual(clamped.maximum, 12);
-
-    // An under-default request never lowers the ceiling for ordinary work.
-    activeCounts = { pendingApproval: 0, queued: 0, running: 2, waitingInput: 0 };
-    yield* service.delegate(source.vmAgentId, request(1));
-    assert.strictEqual(
-      created[1]?.effectiveLimits.maxChildDelegations,
-      DEFAULT_VM_AGENT_DELEGATION_LIMITS.maxChildDelegations,
+it.effect(
+  "admits thirteen parallel workers, preserves idempotency and refuses self-delegation",
+  () => {
+    const source = decodeVmAgent({
+      vmAgentId: "ceiling-root",
+      name: "Ceiling Root",
+      handle: "ceiling-root",
+      purpose: "Parallel work",
+      icon: null,
+      vmId: "vm-host",
+      threadId: null,
+      status: "running",
+      controlMode: "agent",
+      guestIp: null,
+      lastError: null,
+      createdAt: iso,
+      updatedAt: iso,
+    });
+    const created: VmAgentDelegation[] = [];
+    const byKey = new Map<string, VmAgentDelegation>();
+    const dependencies = Layer.mergeAll(
+      Layer.mock(VmAgentStore)({ getById: () => Effect.succeed(Option.some(source)) }),
+      Layer.mock(ProjectionSnapshotQuery)({}),
+      Layer.mock(OrchestrationEngineService)({}),
+      Layer.mock(ThreadWorkObligationRepository)({}),
+      Layer.mock(VmAgentCollaborationStore)({
+        getByIdempotencyKey: (_, key) => Effect.succeed(Option.fromNullishOr(byKey.get(key))),
+        create: (input) =>
+          Effect.sync(() => {
+            created.push(input.delegation);
+            byKey.set(input.idempotencyKey, input.delegation);
+            return input.delegation;
+          }),
+      }),
     );
-  }).pipe(Effect.provide(VmAgentCollaborationLive.pipe(Layer.provide(dependencies))));
-});
+    const request = (index: number) => ({
+      target: { kind: "ephemeral" as const, label: "parallel worker" },
+      title: "Parallel pass",
+      task: "Work one slice.",
+      idempotencyKey: `parallel:${index}`,
+    });
+    return Effect.gen(function* () {
+      const service = yield* VmAgentCollaboration;
+      const receipts = yield* Effect.forEach(
+        Array.from({ length: 13 }, (_, i) => i),
+        (index) => service.delegate(source.vmAgentId, request(index)),
+        { concurrency: "unbounded" },
+      );
+      assert.lengthOf(created, 13);
+      assert.strictEqual(new Set(created.map((work) => work.workerThreadId)).size, 13);
+      for (const work of created) {
+        assert.strictEqual(work.status, "queued");
+        assert.notProperty(work.effectiveLimits, "maxChildDelegations");
+      }
+      const legacy = yield* decodeDelegationLimits({
+        ...DEFAULT_VM_AGENT_DELEGATION_LIMITS,
+        maxChildDelegations: 3,
+      });
+      byKey.set(request(0).idempotencyKey, { ...receipts[0]!.delegation, effectiveLimits: legacy });
+      const replay = yield* service.delegate(source.vmAgentId, request(0));
+      assert.strictEqual(replay.receipt.delegationId, receipts[0]!.receipt.delegationId);
+      assert.strictEqual(replay.delegation.effectiveLimits.maxChildDelegations, 3);
+      const refused = yield* Effect.flip(
+        service.delegate(source.vmAgentId, {
+          ...request(13),
+          target: { kind: "agent", vmAgentId: source.vmAgentId },
+        }),
+      );
+      assert.strictEqual(refused._tag, "VmAgentDelegationLimitError");
+      if (refused._tag === "VmAgentDelegationLimitError")
+        assert.strictEqual(refused.limit, "depth");
+      assert.lengthOf(created, 13);
+    }).pipe(Effect.provide(VmAgentCollaborationLive.pipe(Layer.provide(dependencies))));
+  },
+);
 
 it("bounds delegation snapshot fields and omits full work payloads", () => {
   const delegation = makeDelegation();

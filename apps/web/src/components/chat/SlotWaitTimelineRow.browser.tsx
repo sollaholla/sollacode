@@ -88,7 +88,9 @@ it("names the limit and the chats that fill it at phone and desktop widths, with
         await render(providerWait, dark);
         await expect.poll(() => container.querySelector("[data-slot-wait-row]")).not.toBeNull();
         const row = container.querySelector<HTMLElement>("[data-slot-wait-row]")!;
-        expect(row.textContent).toContain("Waiting for a free Claude slot · limit of 6 reached");
+        expect(row.textContent).toContain(
+          "Waiting for a free Claude slot · Shared Backend limit of 6 reached",
+        );
         expect(row.textContent).toContain("Another chat");
         expect(row.textContent).toContain("and 2 more");
         expect(row.textContent).not.toContain("(side chat)");
@@ -135,10 +137,10 @@ it("names the limit and the chats that fill it at phone and desktop widths, with
       threadId: "holder-b",
     });
 
-    // The limit every provider shares, and a server that gives no detail.
+    // Older servers may send a retired scope or omit detail.
     await render({ ...providerWait, scope: "global", limit: 12, providerInstanceId: null }, false);
-    expect(container.querySelector("[data-slot-wait-row]")!.textContent).toContain(
-      "Waiting for a free slot · limit of 12 across all providers reached",
+    expect(container.querySelector("[data-slot-wait-row]")!.textContent).toBe(
+      "Waiting for a free slot",
     );
     await render(null, false);
     expect(container.querySelector("[data-slot-wait-row]")!.textContent).toBe(

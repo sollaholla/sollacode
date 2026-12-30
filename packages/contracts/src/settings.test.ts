@@ -568,30 +568,26 @@ describe("orchestrator silence timeout", () => {
 });
 
 describe("background turn limits", () => {
-  it("defaults to 6 per provider and 12 in total", () => {
-    const defaults = { perProvider: 6, global: 12 };
-    expect(DEFAULT_SERVER_SETTINGS.backgroundTurnLimits).toEqual(defaults);
-    expect(decodeServerSettings({ backgroundTurnLimits: {} }).backgroundTurnLimits).toEqual(
-      defaults,
-    );
+  it("keeps the Shared Backend limit and unrelated preferences from older files", () => {
+    expect(DEFAULT_SERVER_SETTINGS.backgroundTurnLimits).toEqual({ perProvider: 6 });
     expect(
       decodeServerSettings({ backgroundTurnLimits: { global: 20 } }).backgroundTurnLimits,
-    ).toEqual({ perProvider: 6, global: 20 });
+    ).toEqual({ perProvider: 6 });
+    expect(
+      decodeServerSettings({
+        backgroundTurnLimits: { perProvider: 32, global: 1 },
+        agentModeAnswers: true,
+      }),
+    ).toMatchObject({ backgroundTurnLimits: { perProvider: 32 }, agentModeAnswers: true });
   });
 
   it("rejects limits below one, fractions and numbers past the maximum", () => {
-    for (const patch of [
-      { perProvider: 0 },
-      { perProvider: 1.5 },
-      { perProvider: 33 },
-      { global: 0 },
-      { global: 65 },
-    ]) {
+    for (const patch of [{ perProvider: 0 }, { perProvider: 1.5 }, { perProvider: 33 }]) {
       expect(() => decodeServerSettingsPatch({ backgroundTurnLimits: patch })).toThrow();
     }
     expect(
       decodeServerSettingsPatch({ backgroundTurnLimits: { global: 1 } }).backgroundTurnLimits,
-    ).toEqual({ global: 1 });
+    ).toEqual({});
   });
 });
 

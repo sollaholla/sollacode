@@ -46,7 +46,7 @@ export function SlotWaitTimelineRow(props: {
   const ctx = use(TimelineRowCtx);
   const navigateToChat = useNavigateToChat(useRightPanelOwnerRef(ctx.threadRef) ?? null);
   const environmentId = ctx.activeThreadEnvironmentId;
-  const holderThreadIds = props.wait?.holderThreadIds;
+  const holderThreadIds = props.wait?.scope === "provider" ? props.wait.holderThreadIds : undefined;
   const holders = useMemo(
     () =>
       (holderThreadIds ?? []).map(

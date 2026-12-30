@@ -207,7 +207,7 @@ it.each(["rejected", "disconnected", "accepted"] as const)(
   },
 );
 
-it("names the automatic turn limits in a failure only when they were all that was saved", async () => {
+it("names the Shared Backend turn limit only when that save fails on its own", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   fixture.toast.mockReset();
   fixture.environment = { environmentId: EnvironmentId.make("studio") };
@@ -224,13 +224,13 @@ it("names the automatic turn limits in a failure only when they were all that wa
   try {
     await act(async () => root.render(<Harness />));
     const { backgroundTurnLimits } = DEFAULT_SERVER_SETTINGS;
-    // Restoring every default sends the limits along with the rest.
+    // Restoring every default sends the limit along with the rest.
     expect(await updateSettings({ backgroundTurnLimits, chatMode: "standard" })).toBe(false);
     expect(fixture.toast).not.toHaveBeenCalled();
     expect(await updateSettings({ backgroundTurnLimits })).toBe(false);
     expect(fixture.toast).toHaveBeenCalledExactlyOnceWith({
       type: "error",
-      title: "Could not save the automatic turn limits",
+      title: "Could not save the Shared Backend automatic turn limit",
       description: "Host rejected this edit.",
     });
   } finally {

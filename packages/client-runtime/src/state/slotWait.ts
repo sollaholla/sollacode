@@ -7,7 +7,7 @@ import {
 import { isThreadWorking } from "./threadActivity.ts";
 
 /**
- * A chat whose next turn is held by the server's own concurrency limits. Not to
+ * A chat whose next automatic turn waits for its Shared Backend provider. Not to
  * be confused with the Shared Backend's account queue
  * (`providerMessageCapacityWait`), which has a position in a line.
  */
@@ -46,7 +46,7 @@ export function slotWaitSummary(
   providerName: string,
   wait: Pick<OrchestrationThreadSlotWait, "scope"> | null | undefined,
 ): string {
-  // A free slot on this provider would not help while all of them share a limit.
+  // Older snapshots can lack an applicable provider. Keep their label neutral.
   return wait?.scope === "global"
     ? "Waiting for a free slot"
     : `Waiting for a free ${providerName} slot`;
@@ -61,14 +61,9 @@ export function slotWaitLabel(
   wait: Pick<OrchestrationThreadSlotWait, "scope" | "limit"> | null | undefined,
 ): string {
   const summary = slotWaitSummary(providerName, wait);
-  switch (wait?.scope) {
-    case "provider":
-      return `${summary} · limit of ${wait.limit} reached`;
-    case "global":
-      return `${summary} · limit of ${wait.limit} across all providers reached`;
-    default:
-      return summary;
-  }
+  return wait?.scope === "provider"
+    ? `${summary} · Shared Backend limit of ${wait.limit} reached`
+    : summary;
 }
 
 /** How many chats hold a slot beyond the ones the server named. */

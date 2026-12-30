@@ -1,10 +1,4 @@
-import {
-  DEFAULT_BACKGROUND_TURNS_GLOBAL,
-  MessageId,
-  ProviderInstanceId,
-  ThreadId,
-  TurnId,
-} from "@t3tools/contracts";
+import { MessageId, ProviderInstanceId, ThreadId, TurnId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -13,12 +7,15 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ThreadWorkObligationRepositoryLive } from "../../persistence/Layers/ThreadWorkObligations.ts";
+import { ThreadPendingWorkSignal } from "../../persistence/Services/ThreadPendingWorkSignal.ts";
 import {
   type ThreadWorkObligation,
   ThreadWorkObligationRepository,
@@ -32,11 +29,27 @@ import { ThreadSubscriptionRegistry } from "../Services/ThreadSubscriptionRegist
 import { ThreadSubscriptionRegistryLive } from "./ThreadSubscriptionRegistry.ts";
 import { makeThreadWorkSchedulerLive } from "./ThreadWorkScheduler.ts";
 
+const codex = ProviderInstanceId.make("codex");
+const claude = ProviderInstanceId.make("claudeAgent");
+const alternate = ProviderInstanceId.make("codex-other");
+const sharedLimits = (perProvider: number) => ({
+  perProvider,
+  providers: new Map([
+    [codex, codex],
+    [claude, claude],
+    [alternate, codex],
+    ...["startup-uncapped-provider", "startup-capacity-provider", "retry-cap-provider"].map(
+      (id) => [ProviderInstanceId.make(id), ProviderInstanceId.make(id)] as const,
+    ),
+  ]),
+});
+
 const persistenceLayer = ThreadWorkObligationRepositoryLive.pipe(
   Layer.provideMerge(SqlitePersistenceMemory),
 );
 const layer = it.layer(
   makeThreadWorkSchedulerLive({
+    sharedLimits: sharedLimits(6),
     pollIntervalMs: 60_000,
     claimLeaseMs: 60_000,
     heartbeatIntervalMs: 30_000,
@@ -81,7 +94,7 @@ const findCounter = (
   );
 
 layer("ThreadWorkScheduler", (it) => {
-  it.effect("bounds global, provider, recovery, and per-thread execution", () =>
+  it.effect("keeps authentication recovery throttled separately on each provider", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const repository = yield* ThreadWorkObligationRepository;
@@ -443,7 +456,7 @@ layer("ThreadWorkScheduler", (it) => {
         const release = yield* Deferred.make<void>();
         const now = DateTime.formatIso(yield* DateTime.now);
         const providerInstanceId = ProviderInstanceId.make("startup-uncapped-provider");
-        const interrupted = DEFAULT_BACKGROUND_TURNS_GLOBAL + 2;
+        const interrupted = 14;
         yield* scheduler.registerHandler("startup-resume", () =>
           Deferred.await(release).pipe(Effect.as({ state: "completed" as const })),
         );
@@ -696,6 +709,7 @@ authMetricsLayer("ThreadWorkScheduler authentication metrics", (it) => {
 
 const phaseLayer = it.layer(
   makeThreadWorkSchedulerLive({
+    sharedLimits: sharedLimits(6),
     pollIntervalMs: 60_000,
     claimLeaseMs: 2_000,
     heartbeatIntervalMs: 250,
@@ -780,6 +794,7 @@ phaseLayer("ThreadWorkScheduler runtime observations", (it) => {
 // test's TestClock, not one captured by an earlier block's start() call.
 const cancellationLayer = it.layer(
   makeThreadWorkSchedulerLive({
+    sharedLimits: sharedLimits(6),
     pollIntervalMs: 60_000,
     claimLeaseMs: 2_000,
     heartbeatIntervalMs: 250,
@@ -1010,7 +1025,7 @@ cancellationLayer("ThreadWorkScheduler cancellation", (it) => {
 });
 
 const userDeliveryLayer = it.layer(
-  makeThreadWorkSchedulerLive({ maxGlobal: 1, maxPerProvider: 1, pollIntervalMs: 60_000 }).pipe(
+  makeThreadWorkSchedulerLive({ sharedLimits: sharedLimits(1), pollIntervalMs: 60_000 }).pipe(
     Layer.provideMerge(persistenceLayer),
     Layer.provideMerge(RuntimeLeaseRegistryLive),
     Layer.provideMerge(ThreadSubscriptionRegistryLive),
@@ -1324,7 +1339,7 @@ userDeliveryLayer("ThreadWorkScheduler user delivery", (it) => {
 });
 
 const heldTaskLayer = it.layer(
-  makeThreadWorkSchedulerLive({ maxGlobal: 1, maxPerProvider: 1, pollIntervalMs: 60_000 }).pipe(
+  makeThreadWorkSchedulerLive({ sharedLimits: sharedLimits(1), pollIntervalMs: 60_000 }).pipe(
     Layer.provideMerge(persistenceLayer),
     Layer.provideMerge(RuntimeLeaseRegistryLive),
     Layer.provideMerge(ThreadSubscriptionRegistryLive),
@@ -1335,8 +1350,7 @@ heldTaskLayer("ThreadWorkScheduler messages behind a held scheduled task", (it) 
   /**
    * One chat behind a full provider: a long background turn owns the only slot
    * and every delivery the scheduler starts is recorded, then held open until
-   * the test finishes it. With the turn on another provider, only the limit
-   * across all providers is reached.
+   * the test finishes it.
    */
   const makeFullProvider = (name: string, holderProvider = ProviderInstanceId.make("codex")) =>
     Effect.gen(function* () {
@@ -1550,29 +1564,22 @@ heldTaskLayer("ThreadWorkScheduler messages behind a held scheduled task", (it) 
     ),
   );
 
-  it.effect("lets a typed message pass a scheduled task held by the limit across providers", () =>
+  it.effect("keeps same-chat order when only another provider is full", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const chat = yield* makeFullProvider(
-          "global-limit",
-          ProviderInstanceId.make("claudeAgent"),
-        );
+        const chat = yield* makeFullProvider("independent", claude);
         yield* chat.queue("task", "vm-task:nightly");
-        yield* chat.queue("typed", "typed-global");
+        yield* chat.queue("typed", "typed-independent");
         yield* chat.scheduler.wake();
+        yield* chat.awaitStarted("task");
+        yield* chat.settlePass;
+        assert.deepEqual(yield* chat.started, ["task"]);
+        yield* chat.finish("task");
         yield* chat.awaitStarted("typed");
         yield* chat.finish("typed");
-        yield* chat.settlePass;
-        assert.deepEqual(yield* chat.started, ["typed"]);
-        assert.strictEqual(
-          (yield* chat.read("task")).blockedReason,
-          WAITING_FOR_PROVIDER_CAPACITY_REASON,
-        );
-
         yield* chat.freeSlot;
-        yield* chat.awaitStarted("task");
-        yield* chat.finish("task");
-        assert.deepEqual(yield* chat.started, ["typed", "task"]);
+        assert.deepEqual(yield* chat.started, ["task", "typed"]);
+        assert.strictEqual(yield* chat.mostAtOnce, 1);
       }),
     ),
   );
@@ -1656,10 +1663,6 @@ heldTaskLayer("ThreadWorkScheduler messages behind a held scheduled task", (it) 
   );
 });
 
-const codex = ProviderInstanceId.make("codex");
-const claude = ProviderInstanceId.make("claudeAgent");
-const grok = ProviderInstanceId.make("grok");
-
 /** Chats whose turns run until `finish(chat)`, and what a held chat is told. */
 const makeChats = (name: string) =>
   Effect.gen(function* () {
@@ -1667,11 +1670,19 @@ const makeChats = (name: string) =>
     const scheduler = yield* ThreadWorkScheduler;
     const sql = yield* SqlClient.SqlClient;
     const releases = new Map<string, Deferred.Deferred<void>>();
-    const started = yield* Ref.make<ReadonlySet<string>>(new Set());
+    const starts = new Map<string, Deferred.Deferred<void>>();
+    const changes = yield* Stream.toQueue((yield* ThreadPendingWorkSignal).changes, {
+      capacity: 1,
+      strategy: "sliding",
+    });
+    const afterChange = <E>(ready: Effect.Effect<boolean, E>) =>
+      Effect.gen(function* () {
+        while (!(yield* ready)) yield* Queue.take(changes);
+      });
     const at = DateTime.formatIso(yield* DateTime.now);
     const idOf = (chat: string) => ThreadId.make(`${name}-${chat}`);
     const run = (work: ThreadWorkObligation) =>
-      Ref.update(started, (chats) => new Set([...chats, String(work.threadId)])).pipe(
+      Deferred.succeed(starts.get(work.threadId)!, undefined).pipe(
         Effect.andThen(Deferred.await(releases.get(work.threadId)!)),
         Effect.as({ state: "completed" as const }),
       );
@@ -1686,6 +1697,7 @@ const makeChats = (name: string) =>
       messageId: string,
     ) =>
       Effect.gen(function* () {
+        starts.set(idOf(chat), yield* Deferred.make<void>());
         releases.set(idOf(chat), yield* Deferred.make<void>());
         yield* repository.insert({
           obligationId: idOf(chat),
@@ -1704,26 +1716,21 @@ const makeChats = (name: string) =>
         });
         yield* scheduler.wake();
       });
-    const awaitStarted = (chat: string) =>
-      waitUntil(
-        Ref.get(started).pipe(Effect.map((chats) => chats.has(idOf(chat)))),
-        `${chat} to start`,
-      );
+    const awaitStarted = (chat: string) => Deferred.await(starts.get(idOf(chat))!);
     const start = (chat: string, provider: ProviderInstanceId, messageId?: string) =>
       insert(
         chat,
         provider,
         messageId === undefined ? "agent-continuation" : "active-turn-recovery",
         messageId ?? `${name}-${chat}-turn`,
-      ).pipe(Effect.andThen(awaitStarted(chat)));
+      ).pipe(Effect.andThen(() => awaitStarted(chat)));
     const finish = (chat: string) =>
       Deferred.succeed(releases.get(idOf(chat))!, undefined).pipe(
         Effect.andThen(
-          waitUntil(
+          afterChange(
             repository
               .getById(idOf(chat))
               .pipe(Effect.map((row) => Option.getOrThrow(row).state === "completed")),
-            `${chat} to finish`,
           ),
         ),
       );
@@ -1738,11 +1745,11 @@ const makeChats = (name: string) =>
             : null,
         ),
       );
-    return { sql, scheduler, idOf, insert, awaitStarted, start, finish, slotWait };
+    return { sql, scheduler, idOf, insert, awaitStarted, start, finish, slotWait, afterChange };
   });
 
 const slotWaitLayer = it.layer(
-  makeThreadWorkSchedulerLive({ maxGlobal: 3, maxPerProvider: 2, pollIntervalMs: 60_000 }).pipe(
+  makeThreadWorkSchedulerLive({ sharedLimits: sharedLimits(2), pollIntervalMs: 60_000 }).pipe(
     Layer.provideMerge(persistenceLayer),
     Layer.provideMerge(RuntimeLeaseRegistryLive),
     Layer.provideMerge(ThreadSubscriptionRegistryLive),
@@ -1758,10 +1765,7 @@ slotWaitLayer("ThreadWorkScheduler slot waits", (it) => {
         yield* chats.start("first", codex);
         yield* chats.start("second", codex);
         yield* chats.insert("held", codex, "active-turn-recovery", "vm-task:nightly");
-        yield* waitUntil(
-          chats.slotWait("held").pipe(Effect.map((wait) => wait !== null)),
-          "the held task to say what it waits for",
-        );
+        yield* chats.afterChange(chats.slotWait("held").pipe(Effect.map((wait) => wait !== null)));
         const full = {
           scope: "provider",
           limit: 2,
@@ -1822,10 +1826,7 @@ slotWaitLayer("ThreadWorkScheduler slot waits", (it) => {
         yield* chats.start("first", codex);
         yield* chats.start("second", codex);
         yield* chats.insert("held", codex, "agent-continuation", "continuation-held-turn");
-        yield* waitUntil(
-          chats.slotWait("held").pipe(Effect.map((wait) => wait !== null)),
-          "the held continuation to say what it waits for",
-        );
+        yield* chats.afterChange(chats.slotWait("held").pipe(Effect.map((wait) => wait !== null)));
         assert.deepEqual(yield* chats.slotWait("held"), {
           scope: "provider",
           limit: 2,
@@ -1841,38 +1842,76 @@ slotWaitLayer("ThreadWorkScheduler slot waits", (it) => {
       }),
     ),
   );
+});
 
-  it.effect("tells a held task when the limit across providers is what it hit", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const chats = yield* makeChats("global");
-        yield* chats.start("codex", codex);
-        yield* chats.start("claude", claude);
-        yield* chats.start("grok", grok);
-        yield* chats.insert("held", codex, "active-turn-recovery", "vm-task:nightly");
-        yield* waitUntil(
-          chats.slotWait("held").pipe(Effect.map((wait) => wait !== null)),
-          "the held task to say what it waits for",
-        );
-        assert.deepEqual(yield* chats.slotWait("held"), {
-          scope: "global",
-          limit: 3,
-          holderCount: 3,
-          providerInstanceId: null,
-          holderThreadIds: ["codex", "claude", "grok"].map(chats.idOf),
-        });
-        yield* chats.finish("grok");
-        yield* chats.awaitStarted("held");
-        assert.isNull(yield* chats.slotWait("held"));
-        for (const chat of ["held", "codex", "claude"]) yield* chats.finish(chat);
-      }),
-    ),
+// A default scheduler starts in ordinary mode.
+const modeLayer = it.layer(
+  makeThreadWorkSchedulerLive({ pollIntervalMs: 60_000 }).pipe(
+    Layer.provideMerge(persistenceLayer),
+    Layer.provideMerge(RuntimeLeaseRegistryLive),
+    Layer.provideMerge(ThreadSubscriptionRegistryLive),
+  ),
+);
+
+modeLayer("ThreadWorkScheduler mode changes", (it) => {
+  it.effect(
+    "charges only shared admissions to their effective provider and releases waits once on exit",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const chats = yield* makeChats("mode");
+          const ordinary = Array.from({ length: 13 }, (_, i) => "ordinary-" + i);
+          for (const chat of ordinary) yield* chats.start(chat, codex, "vm-task:" + chat);
+          assert.strictEqual((yield* chats.scheduler.snapshot).activeByProvider.codex, 13);
+
+          yield* chats.scheduler.setConcurrencyLimits(sharedLimits(7));
+          const shared = Array.from({ length: 7 }, (_, i) => "shared-" + i);
+          for (const chat of shared) yield* chats.start(chat, alternate);
+          yield* chats.insert("codex-next", codex, "agent-continuation", "codex-next");
+          for (const chat of shared) yield* chats.start("other-" + chat, claude);
+          yield* chats.insert("claude-next", claude, "active-turn-recovery", "vm-task:next");
+          for (const [chat, provider, prefix] of [
+            ["codex-next", codex, ""],
+            ["claude-next", claude, "other-"],
+          ] as const) {
+            yield* chats.afterChange(
+              chats.slotWait(chat).pipe(Effect.map((wait) => wait !== null)),
+            );
+            assert.deepEqual(yield* chats.slotWait(chat), {
+              scope: "provider",
+              limit: 7,
+              holderCount: 7,
+              providerInstanceId: provider,
+              holderThreadIds: shared.map((id) => chats.idOf(prefix + id)),
+            });
+          }
+          assert.strictEqual((yield* chats.scheduler.snapshot).activeGlobal, 27);
+          yield* chats.scheduler.setConcurrencyLimits(null);
+          for (const chat of ["codex-next", "claude-next"]) {
+            yield* chats.awaitStarted(chat);
+            assert.isNull(yield* chats.slotWait(chat));
+          }
+          assert.strictEqual((yield* chats.scheduler.snapshot).activeGlobal, 29);
+          for (const chat of [
+            ...ordinary,
+            ...shared,
+            ...shared.map((id) => "other-" + id),
+            "codex-next",
+            "claude-next",
+          ]) {
+            yield* chats.finish(chat);
+          }
+          const rows = yield* chats.sql`SELECT attempt, state FROM thread_work_obligations`;
+          assert.lengthOf(rows, 29);
+          for (const row of rows) assert.deepEqual(row, { attempt: 1, state: "completed" });
+        }),
+      ),
   );
 });
 
 // Its own scheduler: these tests change the limits the others rely on.
 const changingLimitsLayer = it.layer(
-  makeThreadWorkSchedulerLive({ maxGlobal: 4, maxPerProvider: 2, pollIntervalMs: 60_000 }).pipe(
+  makeThreadWorkSchedulerLive({ sharedLimits: sharedLimits(2), pollIntervalMs: 60_000 }).pipe(
     Layer.provideMerge(persistenceLayer),
     Layer.provideMerge(RuntimeLeaseRegistryLive),
     Layer.provideMerge(ThreadSubscriptionRegistryLive),
@@ -1885,11 +1924,10 @@ changingLimitsLayer("ThreadWorkScheduler changing limits", (it) => {
       Effect.gen(function* () {
         const chats = yield* makeChats("limits");
         const awaitLimit = (chat: string, limit: number) =>
-          waitUntil(
+          chats.afterChange(
             chats
               .slotWait(chat)
               .pipe(Effect.map((wait) => (wait as { limit: number } | null)?.limit === limit)),
-            `${chat} to wait at a limit of ${limit}`,
           );
         yield* chats.start("first", codex);
         yield* chats.start("second", codex);
@@ -1897,14 +1935,14 @@ changingLimitsLayer("ThreadWorkScheduler changing limits", (it) => {
         yield* awaitLimit("third", 2);
 
         // Nothing finished: the new limit alone lets it start.
-        yield* chats.scheduler.setConcurrencyLimits({ perProvider: 3, global: 4 });
+        yield* chats.scheduler.setConcurrencyLimits(sharedLimits(3));
         yield* chats.awaitStarted("third");
         assert.isNull(yield* chats.slotWait("third"));
         yield* chats.insert("fourth", codex, "active-turn-recovery", "vm-task:fourth");
         yield* awaitLimit("fourth", 3);
 
         // Lowering it stops nobody, and the held chat names the new limit.
-        yield* chats.scheduler.setConcurrencyLimits({ perProvider: 1, global: 4 });
+        yield* chats.scheduler.setConcurrencyLimits(sharedLimits(1));
         yield* awaitLimit("fourth", 1);
         assert.deepEqual(yield* chats.slotWait("fourth"), {
           scope: "provider",
@@ -1918,25 +1956,17 @@ changingLimitsLayer("ThreadWorkScheduler changing limits", (it) => {
         // It starts only when the running turns are down to the new limit.
         yield* chats.finish("first");
         yield* chats.finish("second");
-        yield* waitUntil(
+        yield* chats.afterChange(
           chats
             .slotWait("fourth")
             .pipe(
               Effect.map((wait) => (wait as { holderCount: number } | null)?.holderCount === 1),
             ),
-          "the last running turn to be the only holder",
         );
         yield* chats.finish("third");
         yield* chats.awaitStarted("fourth");
 
-        // The total applies live too.
-        yield* chats.scheduler.setConcurrencyLimits({ perProvider: 1, global: 1 });
-        yield* chats.insert("fifth", claude, "active-turn-recovery", "vm-task:fifth");
-        yield* awaitLimit("fifth", 1);
-        yield* chats.scheduler.setConcurrencyLimits({ perProvider: 1, global: 2 });
-        yield* chats.awaitStarted("fifth");
         yield* chats.finish("fourth");
-        yield* chats.finish("fifth");
       }),
     ),
   );

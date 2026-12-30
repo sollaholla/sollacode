@@ -1,7 +1,5 @@
 import {
-  type BackgroundTurnLimits,
   type ServerProvider,
-  VM_AGENT_DELEGATION_MAX_CHILD_DELEGATIONS_CEILING,
   type VmAgentCollaborationAgentSummary,
   VmAgentDelegationId,
   VmAgentId,
@@ -25,7 +23,6 @@ import {
   readProviderSnapshots,
   usageLimitErrorCode,
 } from "../../../provider/usageLimitStatus.ts";
-import { ServerSettingsService } from "../../../serverSettings.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
 import { type CollaborationActor, VmAgentCollaboration } from "../../../vm/VmAgentCollaboration.ts";
 import { VmAgentTaskScheduler } from "../../../vm/VmAgentTaskScheduler.ts";
@@ -331,7 +328,6 @@ export const handleAgentCollaboration = Effect.fn("AgentCollaboration.handle")(f
         task: task.trim(),
         completionCriteria: input.completionCriteria,
         requestedCapabilities: input.requestedCapabilities,
-        requestedMaxActiveChildren: input.requestedMaxActiveChildren,
         idempotencyKey: idempotencyKey.trim(),
         ...(Option.isSome(scheduleProvenance) &&
         scheduleProvenance.value.vmAgentId === resolved.actor.vmAgentId
@@ -344,51 +340,10 @@ export const handleAgentCollaboration = Effect.fn("AgentCollaboration.handle")(f
           : {}),
       });
       yield* scheduler.wake();
-      const activeCounts = yield* store.countActiveForRoot(created.delegation.rootVmAgentId).pipe(
-        Effect.orElseSucceed(() => ({
-          pendingApproval: 0,
-          queued: 0,
-          running: 0,
-          waitingInput: 0,
-        })),
-      );
-      const settingsService = Option.getOrNull(yield* Effect.serviceOption(ServerSettingsService));
-      const turnLimits =
-        settingsService === null
-          ? Option.none<BackgroundTurnLimits>()
-          : yield* settingsService.getSettings.pipe(
-              Effect.map((value) => Option.some(value.backgroundTurnLimits)),
-              Effect.orElseSucceed(() => Option.none<BackgroundTurnLimits>()),
-            );
-      const childLimit = created.delegation.effectiveLimits.maxChildDelegations;
-      const inUse =
-        activeCounts.pendingApproval +
-        activeCounts.queued +
-        activeCounts.running +
-        activeCounts.waitingInput;
-      const bindingNote = Option.match(turnLimits, {
-        onNone: () => "",
-        onSome: (limits) =>
-          childLimit > limits.perProvider
-            ? ` This environment runs ${limits.perProvider} automatic turns per provider (${limits.global} overall) at once, so workers past that wait for a free slot.`
-            : "",
-      });
       return {
         action: input.action,
-        status: `Delegated work accepted as ${created.delegation.status}. Worker slots ${inUse} of ${childLimit} in use (${activeCounts.running} running, ${activeCounts.queued} queued, ${activeCounts.waitingInput} waiting for input, ${activeCounts.pendingApproval} pending approval).${bindingNote}`,
+        status: `Delegated work accepted as ${created.delegation.status}.`,
         receipt: created.receipt,
-        workerSlots: {
-          limit: childLimit,
-          raisableTo: VM_AGENT_DELEGATION_MAX_CHILD_DELEGATIONS_CEILING,
-          ...activeCounts,
-          ...Option.match(turnLimits, {
-            onNone: () => ({}),
-            onSome: (limits) => ({
-              providerTurnsAtOnce: limits.perProvider,
-              globalTurnsAtOnce: limits.global,
-            }),
-          }),
-        },
       };
     }
     case "read_work": {

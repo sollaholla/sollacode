@@ -64,16 +64,14 @@ describe("isThreadWaitingForSlot", () => {
 describe("slot wait wording", () => {
   it("names the provider and its limit", () => {
     expect(slotWaitLabel("Claude", wait)).toBe(
-      "Waiting for a free Claude slot · limit of 6 reached",
+      "Waiting for a free Claude slot · Shared Backend limit of 6 reached",
     );
   });
 
-  it("does not blame one provider for the limit they all share", () => {
+  it("shows a neutral wait for old global snapshots", () => {
     const shared = { scope: "global", limit: 12 };
     expect(slotWaitSummary("Claude", shared)).toBe("Waiting for a free slot");
-    expect(slotWaitLabel("Claude", shared)).toBe(
-      "Waiting for a free slot · limit of 12 across all providers reached",
-    );
+    expect(slotWaitLabel("Claude", shared)).toBe("Waiting for a free slot");
   });
 
   it("still says what it waits for when the server gives no detail", () => {

@@ -85,6 +85,7 @@ import { ProjectionTurnRepositoryLive } from "../../persistence/Layers/Projectio
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ThreadWorkObligationRepositoryLive } from "../../persistence/Layers/ThreadWorkObligations.ts";
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
+import { ThreadPendingWorkSignal } from "../../persistence/Services/ThreadPendingWorkSignal.ts";
 import {
   ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
@@ -192,6 +193,7 @@ describe("ProviderCommandReactor", () => {
     | ProjectionTurnRepository
     | ThreadWorkScheduler
     | ThreadWorkObligationRepository
+    | ThreadPendingWorkSignal
     | ActionApprovalBroker.ActionApprovalBroker
     | VibeStore
     | SqlClient.SqlClient
@@ -12961,14 +12963,30 @@ describe("ProviderCommandReactor", () => {
   /** Another chat's turn fills the provider's only slot, and `task` waits for it in `chat`. */
   const holdScheduledTaskForSlot = async () => {
     const codex = ProviderInstanceId.make("codex");
+    const alternate = ProviderInstanceId.make("codex-other");
     const chat = ThreadId.make("thread-1");
     const busyChat = ThreadId.make("thread-busy");
     const task = asMessageId("vm-task:nightly");
+    const busyTask = asMessageId("vm-task:busy");
+    const busySent = Promise.withResolvers<void>();
+    const taskSent = Promise.withResolvers<void>();
     const typed = [asMessageId("typed-1"), asMessageId("typed-2")] as const;
     const turnOf = (messageId: string) => asTurnId(`turn-for-${messageId}`);
     const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
     const harness = await createHarness({
-      serverSettings: { backgroundTurnLimits: { perProvider: 1, global: 12 } },
+      serverSettings: {
+        chatMode: "shared-backend",
+        backgroundTurnLimits: { perProvider: 1 },
+        providerInstances: { [alternate]: { driver: ProviderDriverKind.make("codex") } },
+        sharedBackend: {
+          maxActiveThreads: 4,
+          maxSubagents: 0,
+          instances: {},
+          providerSelections: {
+            [ProviderDriverKind.make("codex")]: createModelSelection(codex, "gpt-5-codex"),
+          },
+        },
+      },
       // Like a provider: a send joins the live turn, or starts one of its own.
       sendTurnEffect: (rawInput, sessions) =>
         Effect.sync(() => {
@@ -12977,6 +12995,8 @@ describe("ProviderCommandReactor", () => {
           const live = sessions[index]!;
           const turnId = live.activeTurnId ?? turnOf(String(messageId));
           sessions[index] = { ...live, status: "running", activeTurnId: turnId };
+          if (messageId === busyTask) busySent.resolve();
+          if (messageId === task) taskSent.resolve();
           return { threadId, turnId };
         }),
     });
@@ -13044,14 +13064,13 @@ describe("ProviderCommandReactor", () => {
       (await harness.readModel()).threads.find((thread) => thread.id === chat)!;
 
     // Another chat's scheduled turn holds the provider's only slot.
-    const busyTask = asMessageId("vm-task:busy");
     await harness.dispatch({
       type: "thread.create",
       commandId: CommandId.make("cmd-busy-chat"),
       threadId: busyChat,
       projectId: asProjectId("project-1"),
       title: "Busy",
-      modelSelection: { instanceId: codex, model: "gpt-5-codex" },
+      modelSelection: { instanceId: alternate, model: "gpt-5-codex" },
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
       runtimeMode: "approval-required",
       branch: null,
@@ -13059,12 +13078,25 @@ describe("ProviderCommandReactor", () => {
       createdAt: at(0),
     });
     await send(busyChat, busyTask, 1);
-    await waitFor(() => sent().includes(busyTask));
+    await busySent.promise;
     await setSession(busyChat, turnOf(busyTask), 2);
 
-    await send(chat, task, 3);
-    await waitFor(
-      async () => (await work(chat, task))?.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON,
+    await runtime!.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const changes = yield* Stream.toQueue((yield* ThreadPendingWorkSignal).changes, {
+            capacity: 1,
+            strategy: "sliding",
+          });
+          yield* Effect.promise(() => send(chat, task, 3));
+          while (
+            (yield* Effect.promise(() => work(chat, task)))?.blockedReason !==
+            WAITING_FOR_PROVIDER_CAPACITY_REASON
+          ) {
+            yield* Queue.take(changes);
+          }
+        }),
+      ),
     );
     expect((await chatShell()).pendingWork).toMatchObject({
       waitingFor: "provider-capacity",
@@ -13080,6 +13112,7 @@ describe("ProviderCommandReactor", () => {
       chat,
       busyChat,
       task,
+      taskSent: taskSent.promise,
       busyTask,
       typed,
       turnOf,
@@ -13153,12 +13186,26 @@ describe("ProviderCommandReactor", () => {
 
   effectIt.live("starts a waiting task as soon as the saved turn limit has room for it", () =>
     Effect.gen(function* () {
-      const { harness, task, busyTask, sent } = yield* Effect.promise(holdScheduledTaskForSlot);
+      const { harness, task, taskSent, busyTask, sent } =
+        yield* Effect.promise(holdScheduledTaskForSlot);
       expect(sent()).toEqual([busyTask]);
       // The other chat's turn still runs; only the setting changed.
       yield* harness.policySettings.updateSettings({ backgroundTurnLimits: { perProvider: 2 } });
-      yield* Effect.promise(() => waitFor(() => sent().includes(task)));
+      yield* Effect.promise(() => taskSent);
       expect(sent()).toEqual([busyTask, task]);
+    }),
+  );
+
+  effectIt.live("starts a waiting task once when Shared Backend is turned off", () =>
+    Effect.gen(function* () {
+      const { harness, task, taskSent, busyTask, sent, chatShell } =
+        yield* Effect.promise(holdScheduledTaskForSlot);
+      yield* harness.policySettings.updateSettings({ chatMode: "standard" });
+      yield* Effect.promise(() => taskSent);
+      yield* Effect.promise(harness.drain);
+      expect(sent()).toEqual([busyTask, task]);
+      expect((yield* Effect.promise(chatShell)).pendingWork?.waitingFor ?? null).toBeNull();
+      expect(harness.interruptTurn).not.toHaveBeenCalled();
     }),
   );
 

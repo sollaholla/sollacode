@@ -161,7 +161,7 @@ export const WorkspaceThreadSummary = Schema.Struct({
    * Work the server holds for the thread: `kind` such as agent-continuation,
    * startup-resume, or provider-retry, and `state` such as pending, sleeping,
    * executing, or blocked-authentication. `waitingFor` is `provider-capacity`
-   * while only a full provider or global turn limit holds it.
+   * while the Shared Backend provider’s automatic turn limit holds it.
    */
   pendingWork: Schema.optional(
     Schema.Struct({

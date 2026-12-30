@@ -132,23 +132,11 @@ If the builder folder disappears, retry the item from Vibe. Vibe keeps the chat,
 
 If a previously working builder exhausts two consecutive prompts without a reply, **Retry now** and **Move to end of queue** can start a fresh builder chat at the next pickup. Both respect the queue and worker limits. Vibe checks for pending work and late delivery first. The new chat gets the same checkout, unfinished changes, item brief, attachments and open review findings. The earlier chat keeps its history. If the fresh builder also fails, check its delivery error and the selected account and model before retrying.
 
-## When boards can fill the automatic turn limit
-
-Each computer runs a limited number of [automatic turns](./composer.md#automatic-turn-limits) per provider at once, 6 unless you change it. Prompts from Vibe start regardless, but when a Builder, Reviewer, Advisor or Merge chat carries on by itself afterwards, that turn takes one of those places. If the boards on a computer can run as many agents as the limit, they can take every place on a provider, and scheduled agent tasks then wait or miss their run.
-
-A warning in the board's settings says so, names the boards and shows how many agents each may run, for example **Acme Web (4), Acme API (2)**. On a computer it is at the top of **Models and board settings**. On a phone it is there too, and in the **Board menu** under the agent count.
-
-- It counts the **Concurrent agents** setting of every running board on that computer. Paused boards and boards of removed projects do not count. Snoozed ones do, because they keep working.
-- It appears when the boards together reach the limit per provider, even if they use different providers, and goes away as soon as they are below it.
-- To clear it, lower **Concurrent agents** on a board, pause a board, or select **Change the limit**. For a board on another computer, change the limit in Settings on that computer.
-
-It is only a warning. The boards keep working as before.
-
 ## When an agent takes time to start
 
 The board keeps an item in progress while its chat is starting or waiting for an automatic retry. Previously, Vibe treated a missing provider turn ID as a lost prompt after two minutes, even when the server was still delivering it. Vibe now checks delivery for that specific message before resending it.
 
-**Queued for Codex** means the server has the prompt. Vibe prompts start as soon as the chat is free: they no longer wait behind other long-running turns on the same provider (before this, six long Vibe turns on one provider kept every new Builder, Reviewer, Advisor and Merge chat on **Queued** for minutes). Builder, Reviewer, Advisor and Merge chats run only while their item holds one of the board's **Max concurrent agents** slots, so that setting is what limits their prompts. A turn one of these chats starts by itself afterwards also needs a free [automatic turn](#when-boards-can-fill-the-automatic-turn-limit). While a fresh builder waits for its first turn, the timeline keeps the queue label and hides **Working**. If the server temporarily cannot read the builder chat, it retries the same delivery up to eight total attempts. Stopping the chat cancels the delivery. A model change alone cannot restart a stopped prompt.
+**Queued for Codex** means the server has the prompt. Vibe prompts can start as soon as the chat is free. Board concurrency and device resource controls still apply. If a chat continues on its own in Shared Backend, that follow-up counts toward its provider’s [automatic turn limit](./composer.md#automatic-turn-limits). While a fresh builder waits for its first turn, the timeline keeps the queue label and hides **Working**. If the server temporarily cannot read the builder chat, it retries the same delivery up to eight total attempts. Stopping the chat cancels the delivery. A model change alone cannot restart a stopped prompt.
 
 If a resumed prompt says **Not sent**, open **Needs you** in Vibe and choose **Retry now**. Vibe checks for a late provider acknowledgement before sending another prompt. You can keep working in the same checkout without deleting any messages. Deleted messages stay deleted.
 

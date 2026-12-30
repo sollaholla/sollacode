@@ -8,7 +8,10 @@ import * as Path from "effect/Path";
 import { Tool } from "effect/unstable/ai";
 import { describe, expect } from "vite-plus/test";
 
-import { SOLLA_MCP_SERVER_INSTRUCTIONS } from "./McpServerInstructions.ts";
+import {
+  buildSollaMcpServerInstructions,
+  SOLLA_MCP_SERVER_INSTRUCTIONS,
+} from "./McpServerInstructions.ts";
 import { DEFAULT_MCP_CAPABILITIES } from "./McpSessionRegistry.ts";
 import {
   buildSollaToolMentionContext,
@@ -20,6 +23,24 @@ import {
 import { VibeBoardTool } from "./toolkits/vibe/tools.ts";
 
 describe("McpToolCatalog", () => {
+  it("tells creators to collect and archive only their finished single-use side chats", () => {
+    for (const instructions of [
+      SOLLA_MCP_SERVER_INSTRUCTIONS,
+      buildSollaMcpServerInstructions({ maxSubagents: 2 }),
+    ]) {
+      expect(instructions).toContain(
+        "For each one-off side chat you created, collect its result when done",
+      );
+      expect(instructions).toContain(
+        'then call workspace_orchestration with action="close_side_chat" and its exact threadId',
+      );
+      expect(instructions).toContain("archive it for restoration");
+      expect(instructions).toContain(
+        "Leave active, waiting, reusable, user-created and other agents’ chats alone.",
+      );
+    }
+  });
+
   it("explains Solla features and gives the agent the available tool for each", () => {
     const scope = mcpToolsForThreadScope({
       threadId: ThreadId.make("feature-mentions"),

@@ -738,24 +738,6 @@ const make = Effect.gen(function* () {
           AND delegation.status IN ('cancelled', 'expired')`,
     })(undefined).pipe(mapError("listEndedRunsWithLivePrompt"));
 
-  const countActiveForRoot: VmAgentCollaborationStoreShape["countActiveForRoot"] = (vmAgentId) =>
-    sql<{ readonly status: string; readonly count: number }>`SELECT status, COUNT(*) AS count
-      FROM vm_agent_delegations
-      WHERE root_vm_agent_id = ${vmAgentId}
-      AND status IN ('pending-approval', 'queued', 'running', 'waiting-input')
-      GROUP BY status`.pipe(
-      Effect.map((rows) => {
-        const byStatus = new Map(rows.map((row) => [row.status, row.count] as const));
-        return {
-          pendingApproval: byStatus.get("pending-approval") ?? 0,
-          queued: byStatus.get("queued") ?? 0,
-          running: byStatus.get("running") ?? 0,
-          waitingInput: byStatus.get("waiting-input") ?? 0,
-        };
-      }),
-      mapError("countActiveForRoot"),
-    );
-
   const findActiveForTarget: VmAgentCollaborationStoreShape["findActiveForTarget"] = (vmAgentId) =>
     SqlSchema.findOneOption({
       Request: AgentRef,
@@ -803,7 +785,6 @@ const make = Effect.gen(function* () {
     cancel,
     listExpired,
     listEndedRunsWithLivePrompt,
-    countActiveForRoot,
     findActiveForTarget,
     hasActiveTargetThread,
   });

@@ -97,7 +97,7 @@ export function useSettingsRestore(onRestored?: () => void) {
         settings.backgroundTurnLimits,
         DEFAULT_UNIFIED_SETTINGS.backgroundTurnLimits,
       )
-        ? ["Automatic turn limits"]
+        ? ["Automatic turns per provider in Shared Backend"]
         : []),
       ...(settings.newWorktreesStartFromOrigin !==
       DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin

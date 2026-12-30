@@ -732,13 +732,6 @@ vi.mock("./VibeItemDetailPanel", () => ({
   vibeItemCardFocusId: (itemId: string) => `vibe-item-card-${itemId}`,
 }));
 
-// Its own browser test covers when it shows and what it says.
-vi.mock("./VibeBackgroundLimitNotice", () => ({
-  VibeBackgroundLimitNotice: ({ environmentId }: { environmentId: string }) => (
-    <div hidden data-testid="background-limit-notice" data-environment-id={environmentId} />
-  ),
-}));
-
 vi.mock("./VibeReleaseDialog", () => ({
   VibeReleaseDialog: ({
     open,
@@ -2031,15 +2024,8 @@ describe("VibeBoardPage", () => {
         '[aria-label="Models and board settings"]',
       )!;
       expect(models.getAttribute("aria-expanded")).toBe("false");
-      expect(
-        openMobileMenu.querySelector('[data-testid="background-limit-notice"]'),
-      ).not.toBeNull();
+      expect(openMobileMenu.textContent).not.toContain("automatic turns per provider");
       await act(async () => models.click());
-      expect(
-        container.querySelector(
-          '#vibe-board-model-settings [data-testid="background-limit-notice"]',
-        ),
-      ).not.toBeNull();
       // Auto-dequeue, agents, and target grade are not duplicated inside the models drawer.
       expect(
         container.querySelector('#vibe-board-model-settings button[role="switch"]'),
@@ -9574,10 +9560,7 @@ describe("VibeBoardPage", () => {
       expect(toggle.getAttribute("aria-expanded")).toBe("true");
       const panel = container.querySelector("#vibe-board-model-settings")!;
       expect(panel).not.toBeNull();
-      expect(
-        panel.querySelector<HTMLElement>('[data-testid="background-limit-notice"]')?.dataset
-          .environmentId,
-      ).toBe(ENV_ID);
+      expect(panel.textContent).not.toContain("automatic turns per provider");
       const secondary = panel.querySelector('[data-slot="vibe-board-secondary-settings"]')!;
       expect(secondary).not.toBeNull();
       expect(secondary.querySelector('[aria-label="Ticket chat reuse mode"]')).not.toBeNull();

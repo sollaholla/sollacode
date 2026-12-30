@@ -365,21 +365,15 @@ A saved message is queued until the server admits its delivery. Web and desktop 
 **Queued for Codex** (or the selected provider), then **Starting Codex** only when
 startup has been admitted. A scheduled retry says **Waiting to retry Codex**.
 
-Explicit user sends and Vibe board prompts do not wait for unrelated threads to finish
-under the server's background concurrency limits. Sends within the same thread remain
-serialized. Automatic continuations, scheduled agent tasks, and recovery work keep their
-[limits](#automatic-turn-limits), and only they count towards them. Your own messages, Vibe's prompts and turns
-resumed after a restart never use up a place, but a Vibe chat that carries on by itself after
-a prompt does. When one of them is held because as many
-automatic turns are already running as Solla starts at once, the chat says which limit it hit, such as **Waiting for a free Codex slot · limit
-of 6 reached**, or **Waiting for a free slot · limit of 12 across all providers reached**.
-Below that it names the chats using the slots; select one to open it. The wait clears by
-itself when a slot frees and the turn starts. The desktop app and the web app, also on a phone, show the same. A
-message you send while a scheduled task in the same chat is held
-this way goes ahead of the task and is answered right away, and so does an incoming text or
-a message from another chat. The task keeps its place and runs once when a slot is free.
-Provider-side rate limits and connection failures can still delay a
-response.
+In Shared Backend, scheduled tasks, automatic continuations and retries can wait for a
+[provider slot](#automatic-turn-limits). A chat might say **Waiting for a free Codex slot · Shared Backend limit of 6 reached**.
+Select a chat below that line to see what’s using a slot. Your messages, Vibe prompts and
+turns resuming after a restart don’t take slots. A Vibe chat that continues on its own does.
+
+A message you send while a scheduled task in the same chat waits for a slot goes ahead of
+the task. The same applies to incoming texts and messages from another chat. The task keeps
+its place and runs once when a slot is free. In either mode, work in a chat runs in order,
+and provider quotas and connection problems can still delay a response.
 
 Claude API timeout diagnostics are failures, not completed assistant replies. Temporary upstream
 failures remain under automatic retry supervision, including failures that occur before streaming
@@ -396,20 +390,14 @@ during a provider switch is marked for this explicit recovery rather than silent
 
 ### Automatic turn limits
 
-By default, 6 automatic turns run at once on each provider and 12 across all providers
-together. To see or change the limits, open **Settings › General › Threads**:
+In **Settings › General › Threads**, **Automatic turns per provider in Shared Backend**
+sets how many automatic turns each provider can run at once. Choose 1 to 32 or use the
+reset arrow to restore 6. If all six Codex slots are busy, Claude still has its own six.
+Chats that use the same shared account count together.
 
-- **Automatic turns per provider** goes from 1 to 32, and never above the total.
-- **Automatic turns in total** goes up to 64, and never below the number per provider. To raise
-  the number per provider past the total, raise the total first.
-
-A change takes effect right away, without a restart. A higher limit starts waiting work at once.
-A lower one never stops a turn that is already running; it only holds new ones until enough have
-finished. The reset arrow restores both defaults together. Each computer keeps its own
-limits.
-
-Vibe boards can use up these places too. See
-[when boards can fill the automatic turn limit](./vibe.md#when-boards-can-fill-the-automatic-turn-limit).
+Standard mode has no automatic turn limit. Switching to Standard mode or raising the limit
+lets eligible waiting tasks start immediately. Lowering the limit lets running turns finish.
+Each computer keeps its own setting.
 
 ## Messages written while offline
 

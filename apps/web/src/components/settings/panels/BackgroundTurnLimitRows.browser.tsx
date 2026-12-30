@@ -33,8 +33,7 @@ vi.mock("../../ui/toast", () => ({ toastManager: { add: fixture.toast } }));
 import { SettingsSection } from "../settingsLayout";
 import { BackgroundTurnLimitRows } from "./BackgroundTurnLimitRows";
 
-const PER_PROVIDER = "Automatic turns per provider";
-const TOTAL = "Automatic turns in total";
+const PER_PROVIDER = "Automatic turns per provider in Shared Backend";
 
 /** The rows against a host that answers saves the way the server does. */
 async function mountRows(initial: BackgroundTurnLimits) {
@@ -49,9 +48,6 @@ async function mountRows(initial: BackgroundTurnLimits) {
   fixture.toast.mockReset();
   fixture.save.mockReset().mockImplementation(async ({ input }) => {
     const next = { ...limits, ...input.patch.backgroundTurnLimits };
-    if (next.global < next.perProvider) {
-      return { _tag: "Failure", cause: Cause.fail(new Error("The pair contradicts itself.")) };
-    }
     publish(next);
     return { _tag: "Success" };
   });
@@ -90,16 +86,19 @@ async function mountRows(initial: BackgroundTurnLimits) {
   };
 }
 
-it("shows both limits at phone and desktop widths without sideways overflow", async () => {
+it("shows only the Shared Backend limit at phone and desktop widths without sideways overflow", async () => {
   await page.viewport(320, 640);
-  const rows = await mountRows({ perProvider: 4, global: 10 });
+  const rows = await mountRows({ perProvider: 4 });
   try {
     expect(rows.field(PER_PROVIDER).value).toBe("4");
-    expect(rows.field(TOTAL).value).toBe("10");
+    expect(rows.container.textContent).not.toContain("Automatic turns in total");
+    expect(rows.container.querySelectorAll('[data-slot="number-field-input"]')).toHaveLength(1);
+    expect(rows.container.textContent).toContain("Standard mode has no limit");
     for (const dark of [false, true]) {
       document.documentElement.classList.toggle("dark", dark);
       for (const width of [320, 430, 1000]) {
         await page.viewport(width, 640);
+        expect(rows.field(PER_PROVIDER).getBoundingClientRect().height).toBeLessThan(40);
         const { scrollWidth, clientWidth } = document.documentElement;
         expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
         for (const row of rows.container.querySelectorAll<HTMLElement>(".settings-row")) {
@@ -120,31 +119,29 @@ it("shows both limits at phone and desktop widths without sideways overflow", as
 
 it("saves a typed number once it is finished, and steps with the keyboard", async () => {
   await page.viewport(1000, 640);
-  const rows = await mountRows({ perProvider: 6, global: 14 });
+  const rows = await mountRows({ perProvider: 6 });
   try {
     await rows.type(PER_PROVIDER, "12", "{Enter}");
     expect(rows.saved()).toEqual([{ perProvider: 12 }]);
     expect(rows.field(PER_PROVIDER).value).toBe("12");
 
-    // Leaving the field saves too, held to what the other limit allows.
     await rows.type(PER_PROVIDER, "99", "{Tab}");
-    expect(rows.saved().at(-1)).toEqual({ perProvider: 14 });
-    await expect.poll(() => rows.field(PER_PROVIDER).value).toBe("14");
-    await rows.type(TOTAL, "2", "{Enter}");
-    expect(rows.field(TOTAL).value).toBe("14");
+    expect(rows.saved().at(-1)).toEqual({ perProvider: 32 });
+    await expect.poll(() => rows.field(PER_PROVIDER).value).toBe("32");
+    await rows.type(PER_PROVIDER, "0", "{Enter}");
+    expect(rows.field(PER_PROVIDER).value).toBe("1");
 
-    // An emptied field goes back to the saved value.
     const before = fixture.save.mock.calls.length;
-    await rows.type(TOTAL, "{Backspace}", "{Enter}");
-    expect(rows.field(TOTAL).value).toBe("14");
+    await rows.type(PER_PROVIDER, "{Backspace}", "{Enter}");
+    expect(rows.field(PER_PROVIDER).value).toBe("1");
     expect(fixture.save).toHaveBeenCalledTimes(before);
 
-    await act(async () => userEvent.click(rows.field(TOTAL)));
+    await act(async () => userEvent.click(rows.field(PER_PROVIDER)));
     await act(async () => userEvent.keyboard("{ArrowUp}"));
-    expect(rows.saved().at(-1)).toEqual({ global: 15 });
+    expect(rows.saved().at(-1)).toEqual({ perProvider: 2 });
 
     // A change made on another device shows up.
-    await rows.publish({ perProvider: 3, global: 9 });
+    await rows.publish({ perProvider: 3 });
     await expect.poll(() => rows.field(PER_PROVIDER).value).toBe("3");
     expect(fixture.toast).not.toHaveBeenCalled();
   } finally {
@@ -154,7 +151,7 @@ it("saves a typed number once it is finished, and steps with the keyboard", asyn
 
 it("keeps a number typed while an earlier save is still on its way", async () => {
   await page.viewport(1000, 640);
-  const rows = await mountRows({ perProvider: 6, global: 12 });
+  const rows = await mountRows({ perProvider: 6 });
   try {
     let refuse = (_result: unknown) => {};
     fixture.save.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)));
@@ -170,19 +167,18 @@ it("keeps a number typed while an earlier save is still on its way", async () =>
   }
 });
 
-it("resets both limits in one save, which either default alone could contradict", async () => {
+it("resets only the per-provider number to six", async () => {
   await page.viewport(1000, 640);
-  const rows = await mountRows({ perProvider: 20, global: 30 });
+  const rows = await mountRows({ perProvider: 20 });
   try {
     await act(async () =>
       page
-        .getByRole("button", { name: "Reset both automatic turn limits to default" })
+        .getByRole("button", { name: "Reset Shared Backend automatic turn limit to default" })
         .first()
         .click(),
     );
-    expect(rows.saved()).toEqual([{ perProvider: 6, global: 12 }]);
+    expect(rows.saved()).toEqual([{ perProvider: 6 }]);
     expect(rows.field(PER_PROVIDER).value).toBe("6");
-    expect(rows.field(TOTAL).value).toBe("12");
     expect(rows.container.querySelector('[aria-label^="Reset"]')).toBeNull();
   } finally {
     await rows.unmount();
@@ -191,18 +187,18 @@ it("resets both limits in one save, which either default alone could contradict"
 
 it("says why a refused limit was not saved and shows the saved one again", async () => {
   await page.viewport(1000, 640);
-  const rows = await mountRows({ perProvider: 6, global: 12 });
+  const rows = await mountRows({ perProvider: 6 });
   try {
     fixture.save.mockResolvedValueOnce({
       _tag: "Failure",
-      cause: Cause.fail(new Error("The total limit must be at least the limit per provider.")),
+      cause: Cause.fail(new Error("Host rejected this edit.")),
     });
     await rows.type(PER_PROVIDER, "10", "{Enter}");
     await expect.poll(() => rows.field(PER_PROVIDER).value).toBe("6");
     expect(fixture.toast).toHaveBeenCalledExactlyOnceWith({
       type: "error",
-      title: "Could not save the automatic turn limits",
-      description: "The total limit must be at least the limit per provider.",
+      title: "Could not save the Shared Backend automatic turn limit",
+      description: "Host rejected this edit.",
     });
   } finally {
     await rows.unmount();

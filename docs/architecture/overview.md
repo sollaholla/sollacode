@@ -50,37 +50,32 @@ The [checkpoint reactor](../../apps/server/src/orchestration/Layers/CheckpointRe
 
 ### User delivery admission
 
-The durable work scheduler limits automatic work to twelve active turns globally and
-six per provider by default, with a separate authentication recovery throttle. Both
-limits are the server setting `backgroundTurnLimits`. The provider command reactor hands
-them to the scheduler at startup and on every change (`followBackgroundTurnLimits`), so
-they apply to the next admission without a restart, and a lowered limit never stops a
-running turn. The server refuses to save a global limit below the per-provider one; the
-schema does not check the pair, because settings that fail to decode are all lost.
-Explicit
-user-message deliveries bypass the global and provider caps and take up no place under
-them, but still acquire the thread's exclusive runtime lease and show in the active
-counts. Long-running turns in other threads therefore never delay a user send, and user
-sends never fill the caps for scheduled work. Turns a restart cut off (`startup-resume`)
-are exempt in the same way, because they were already running side by side. Vibe board
-prompts (`vibe:` message ids) are explicit deliveries too: item chats run only while
-their item holds one of its board's concurrency slots, and the rest are one-off board
-work. Scheduled VM-agent prompts and synthetic continuation prompts, including those of Vibe item chats, do
-not receive this exemption. When the cap holds one of those deliveries, the scheduler
-marks its pending obligation (`WAITING_FOR_PROVIDER_CAPACITY_REASON`), the thread shell
-reports `pendingWork.waitingFor: "provider-capacity"`, and the claim that admits it
-clears the mark. With the mark goes `pendingWork.slotWait`: which cap it hit (`provider`
-or `global`), its size, how many threads hold a slot, and the ids of at most twelve of
-them. Clients look the titles up themselves, and the scheduler writes the detail only
+Only Shared Backend limits automatic turns. At startup and on changes,
+`followBackgroundTurnLimits` resolves the shared provider for each saved assignment using
+the same selection rule as dispatch. Each provider has its own
+`backgroundTurnLimits.perProvider` slots (default six). Standard work and assignments
+without a shared route use none. Each reservation records the shared provider it charged.
+A change wakes the scheduler to reconsider pending work without reassigning or interrupting
+active turns. Parking a chat on a question gives its slot back while preserving the thread
+lease. Authentication recovery has a separate throttle in both modes.
+
+User messages, Vibe prompts and turns resuming after a restart bypass this limit. They still
+acquire the thread’s exclusive runtime lease and appear in activity counts. Board concurrency
+and device resources are independent. Scheduled agent prompts and synthetic continuations,
+including Vibe follow-ups, count when shared.
+
+When the provider fills up, the scheduler marks pending work with
+`WAITING_FOR_PROVIDER_CAPACITY_REASON`. The thread shell reports
+`pendingWork.waitingFor: "provider-capacity"`. The claim clears the mark on admission.
+`pendingWork.slotWait` names the provider, its limit, the number of holders and up to twelve
+holder IDs. Clients look up the titles. The scheduler writes the detail only
 when it changes. Work that is running, sleeping before a retry, or waiting for a person
 outranks marked work in the shell, so the mark never explains a wait it does not cause.
 `packages/client-runtime/src/state/slotWait.ts` holds the wording and the rule for when
 a thread only waits for a slot.
 
-Work in one thread runs in queue order, one piece at a time. The mark is the only
-exception: a pending delivery that carries it steps aside for the next explicit
-delivery in its thread, which is then admitted past the caps as usual. The held
+Work in one thread runs in queue order, one piece at a time. A pending delivery
+with this mark steps aside for the next explicit delivery in its thread. The held
 delivery stays queued, keeps its original position, and runs once when a slot frees.
-Only the caps set the mark, and explicit deliveries never receive it, so work waiting
-for anything else (a running turn, sign-in, an approval, an answer, or a retry) still
-holds back everything behind it.
+Only the Shared Backend automatic turn limit sets the mark. A running turn, sign-in,
+an approval, an unanswered question or a retry still holds back everything behind it.

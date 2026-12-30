@@ -271,12 +271,13 @@ than through a second composer.
 
 - A root agent can ask another named agent for help or create a short-lived ephemeral sub-agent.
   The agent's side chats act as the agent here, so they can delegate too.
-- An agent runs up to three workers at once by default. When you expressly ask for more, it can
-  raise that ceiling per request up to twelve; ordinary work keeps the default, and each reply
-  reports the slots in use (running, queued, waiting). However many workers are admitted, only as
-  many run simultaneously as the environment's
-  [automatic turn limits](./composer.md#automatic-turn-limits) allow — the rest wait for a free
-  provider slot, and a waiting worker's 30-minute wall clock keeps running.
+- Agents can delegate independent tasks in parallel without asking for more workers.
+  In Shared Backend, automatic turns share the [limit for their provider](./composer.md#automatic-turn-limits).
+  Time spent waiting counts toward the worker’s 30 minutes. The separate Shared Backend
+  subagent policy and provider quotas still apply.
+- Agents are instructed to collect the result of each one-off side chat they created and then
+  archive it. You can restore the chat. Active, waiting and reusable chats stay open, as do
+  chats you or other agents created.
 - Incoming delegated tasks run in separate worker chats, including tasks addressed to a named agent.
   The named agent's main conversation keeps its own messages and active turn. Canceling or expiring
   a delegation stops its worker; it does not stop unrelated work in the main conversation. A prompt
@@ -322,7 +323,7 @@ A user-created task is approved immediately. A custom agent can use its `agent_w
 The server scheduler is independent of an open page. When work becomes due it:
 
 1. claims one task for that agent;
-2. waits if the dedicated conversation is already running, or if every slot for its provider is in use (see [automatic turn limits](./composer.md#automatic-turn-limits));
+2. waits if the dedicated conversation is already running, or if Shared Backend has no free [automatic turn slot](./composer.md#automatic-turn-limits) for its provider;
 3. sends the saved prompt to the dedicated conversation;
 4. records the result and notification.
 

@@ -26,6 +26,7 @@ import {
   isSyntheticAgentLoopUserMessage,
 } from "../../agentModeContinuation.ts";
 import type {
+  SharedTurnLimits,
   ThreadWorkExecutionOutcome,
   ThreadWorkSchedulerShape,
 } from "../../Services/ThreadWorkScheduler.ts";
@@ -47,9 +48,7 @@ export const THREAD_WORK_KINDS: ReadonlyArray<ThreadWorkKind> = [
 ];
 
 export interface ThreadWorkSchedulerLiveOptions {
-  /** Limits until `setConcurrencyLimits` is called; by default those of a new environment. */
-  readonly maxGlobal?: number;
-  readonly maxPerProvider?: number;
+  readonly sharedLimits?: SharedTurnLimits;
   readonly maxRecoveryPerProvider?: number;
   readonly windowSize?: number;
   readonly pollIntervalMs?: number;
@@ -62,11 +61,12 @@ export interface ParkedAdmission {
   readonly reservationAttempt: number;
   readonly providerKey: string;
   readonly recovery: boolean;
-  /** Whether it takes up a place under the concurrency caps. See {@link isCapacityExempt}. */
-  readonly capped: boolean;
+  /** The shared account charged at reservation, independent of later policy changes. */
+  readonly sharedProviderId: ProviderInstanceId | null;
 }
 
 export interface AdmissionState {
+  readonly sharedLimits: SharedTurnLimits | null;
   readonly activeGlobal: number;
   readonly activeByProvider: ReadonlyMap<string, number>;
   readonly activeRecoveryByProvider: ReadonlyMap<string, number>;
@@ -105,7 +105,10 @@ export interface ActiveRuntimeObservation {
   readonly lastObservedAtMs: number;
 }
 
-export const emptyAdmissionState = (): AdmissionState => ({
+export const emptyAdmissionState = (
+  sharedLimits: SharedTurnLimits | null = null,
+): AdmissionState => ({
+  sharedLimits,
   activeGlobal: 0,
   activeByProvider: new Map(),
   activeRecoveryByProvider: new Map(),
@@ -146,11 +149,6 @@ export const isUserDelivery = (obligation: ThreadWorkObligation): boolean => {
   );
 };
 
-export interface AdmissionCaps {
-  readonly maxGlobal: number;
-  readonly maxPerProvider: number;
-}
-
 /**
  * Work the concurrency caps never hold back. Besides explicit deliveries, that
  * is every turn a restart cut off: they all ran side by side before it, and
@@ -164,58 +162,41 @@ export interface AdmissionCaps {
 export const isCapacityExempt = (obligation: ThreadWorkObligation): boolean =>
   obligation.kind === "startup-resume" || isUserDelivery(obligation);
 
-/** The admissions taking up a place under the caps. Chats parked on a question gave theirs back. */
-function* cappedAdmissions(state: AdmissionState) {
-  for (const entry of state.activeAdmissions) {
-    if (entry[1].capped && !state.parkedThreads.has(entry[0])) yield entry;
+function sharedProviderFor(state: AdmissionState, obligation: ThreadWorkObligation) {
+  if (!state.sharedLimits || isCapacityExempt(obligation)) return null;
+  return state.sharedLimits.providers.get(obligation.providerInstanceId) ?? null;
+}
+
+/** Parking returns the slot, while the thread keeps its lease. */
+function* slotHolders(state: AdmissionState, provider: ProviderInstanceId) {
+  for (const [thread, admission] of state.activeAdmissions) {
+    if (admission.sharedProviderId === provider && !state.parkedThreads.has(thread)) yield thread;
   }
 }
 
-/**
- * The concurrency cap that keeps this obligation from being admitted, or null
- * when neither does. With both reached it is the provider's: a slot freed on
- * another provider would not help.
- */
-const reachedCap = (
-  state: AdmissionState,
-  obligation: ThreadWorkObligation,
-  caps: AdmissionCaps,
-): "provider" | "global" | null => {
-  if (isCapacityExempt(obligation)) return null;
-  const holders = [...cappedAdmissions(state)];
-  const providerKey = String(obligation.providerInstanceId);
-  const heldOnProvider = holders.filter(([, admission]) => admission.providerKey === providerKey);
-  if (heldOnProvider.length >= caps.maxPerProvider) return "provider";
-  return holders.length >= caps.maxGlobal ? "global" : null;
-};
-
-/**
- * Which cap refuses this obligation and the chats filling it, for the person
- * to read; null when neither does. Admission asks the same {@link reachedCap}, so
- * the two cannot disagree. Chats parked on a question gave their slot back, so
- * they are not among the holders.
- */
 export const describeSlotWait = (
   state: AdmissionState,
   obligation: ThreadWorkObligation,
-  caps: AdmissionCaps,
 ): OrchestrationThreadSlotWait | null => {
-  const scope = reachedCap(state, obligation, caps);
-  if (scope === null) return null;
-  const providerKey = String(obligation.providerInstanceId);
-  const holders: Array<ThreadId> = [];
-  for (const [threadKey, admission] of cappedAdmissions(state)) {
-    if (threadKey === String(obligation.threadId)) continue;
-    if (scope === "provider" && admission.providerKey !== providerKey) continue;
-    holders.push(ThreadId.make(threadKey));
+  const providerInstanceId = sharedProviderFor(state, obligation);
+  if (!state.sharedLimits || !providerInstanceId) return null;
+  let holderCount = 0;
+  const holderThreadIds: ThreadId[] = [];
+  for (const thread of slotHolders(state, providerInstanceId)) {
+    if (thread === obligation.threadId) continue;
+    holderCount++;
+    if (holderThreadIds.length < SLOT_WAIT_MAX_HOLDERS) holderThreadIds.push(ThreadId.make(thread));
   }
-  return {
-    scope,
-    limit: scope === "provider" ? caps.maxPerProvider : caps.maxGlobal,
-    holderCount: holders.length,
-    providerInstanceId: scope === "provider" ? obligation.providerInstanceId : null,
-    holderThreadIds: holders.slice(0, SLOT_WAIT_MAX_HOLDERS),
-  };
+  const limit = state.sharedLimits.perProvider;
+  return holderCount < limit
+    ? null
+    : {
+        scope: "provider",
+        limit,
+        holderCount,
+        providerInstanceId,
+        holderThreadIds,
+      };
 };
 
 export const runtimePhase = (kind: ThreadWorkKind) =>
@@ -288,18 +269,26 @@ export function makeAdmissionController(deps: {
     wake,
   } = deps;
 
-  const tryReserve = (obligation: ThreadWorkObligation, caps: AdmissionCaps) =>
+  const tryReserve = (obligation: ThreadWorkObligation) =>
     Ref.modify(admissions, (current) => {
       const providerKey = String(obligation.providerInstanceId);
       const activeForProvider = current.activeByProvider.get(providerKey) ?? 0;
       const activeRecoveryForProvider = current.activeRecoveryByProvider.get(providerKey) ?? 0;
       const recovery = recoveryKind(obligation.kind);
       if (
-        reachedCap(current, obligation, caps) !== null ||
         (recovery && activeRecoveryForProvider >= maxRecoveryPerProvider) ||
         current.activeThreads.has(obligation.threadId)
       ) {
         return [Option.none<Admission>(), current] as const;
+      }
+
+      const sharedProviderId = sharedProviderFor(current, obligation);
+      if (current.sharedLimits && sharedProviderId) {
+        let count = 0;
+        for (const _thread of slotHolders(current, sharedProviderId)) {
+          if (++count >= current.sharedLimits.perProvider)
+            return [Option.none<Admission>(), current] as const;
+        }
       }
 
       const activeByProvider = new Map(current.activeByProvider);
@@ -316,7 +305,7 @@ export function makeAdmissionController(deps: {
         reservationAttempt: obligation.attempt,
         providerKey,
         recovery,
-        capped: !isCapacityExempt(obligation),
+        sharedProviderId,
       });
       return [
         Option.some({
@@ -327,6 +316,7 @@ export function makeAdmissionController(deps: {
           recovery,
         }),
         {
+          sharedLimits: current.sharedLimits,
           activeGlobal: current.activeGlobal + 1,
           activeByProvider,
           activeRecoveryByProvider,
@@ -377,6 +367,7 @@ export function makeAdmissionController(deps: {
       const activeThreads = new Set(current.activeThreads);
       activeThreads.delete(admission.threadId);
       return {
+        sharedLimits: current.sharedLimits,
         activeGlobal: Math.max(0, current.activeGlobal - 1),
         activeByProvider,
         activeRecoveryByProvider,

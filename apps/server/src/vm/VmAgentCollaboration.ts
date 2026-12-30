@@ -3,7 +3,6 @@ import {
   DEFAULT_VM_AGENT_DELEGATION_LIMITS,
   VM_AGENT_COLLABORATION_LIST_LIMIT,
   VM_AGENT_DELEGATION_DETAIL_PAGE_SIZE,
-  VM_AGENT_DELEGATION_MAX_CHILD_DELEGATIONS_CEILING,
   VM_AGENT_DELEGATION_MAX_MESSAGES,
   VM_AGENT_DELEGATION_OUTPUT_PREVIEW_MAX_LENGTH,
   VM_AGENT_DELEGATION_TASK_PREVIEW_MAX_LENGTH,
@@ -69,13 +68,6 @@ export interface DelegateVmAgentWorkInput {
   readonly task: string;
   readonly completionCriteria?: ReadonlyArray<string> | undefined;
   readonly requestedCapabilities?: ReadonlyArray<string> | undefined;
-  /**
-   * Raises the active-children ceiling for this family, only when the person
-   * expressly asked for that many simultaneous workers. Clamped between the
-   * default and {@link VM_AGENT_DELEGATION_MAX_CHILD_DELEGATIONS_CEILING};
-   * each over-default delegate call must restate it.
-   */
-  readonly requestedMaxActiveChildren?: number | undefined;
   readonly idempotencyKey: string;
   /** Server-only: grants the worker {@link VM_AGENT_MANAGE_AGENTS_CAPABILITY}. */
   readonly manageAgents?: boolean | undefined;
@@ -659,35 +651,6 @@ export const make = Effect.gen(function* () {
         maximum: DEFAULT_VM_AGENT_DELEGATION_LIMITS.maxDepth,
       });
     }
-    const activeCounts = yield* store
-      .countActiveForRoot(sourceVmAgentId)
-      .pipe(Effect.mapError(operationError("checking active delegation count")));
-    const activeChildren =
-      activeCounts.pendingApproval +
-      activeCounts.queued +
-      activeCounts.running +
-      activeCounts.waitingInput;
-    // Only an explicit, restated request raises the ceiling; it never lowers
-    // the default, so earlier families and plain calls behave as before.
-    const maxActiveChildren =
-      input.requestedMaxActiveChildren === undefined
-        ? DEFAULT_VM_AGENT_DELEGATION_LIMITS.maxChildDelegations
-        : Math.min(
-            Math.max(
-              Math.floor(input.requestedMaxActiveChildren),
-              DEFAULT_VM_AGENT_DELEGATION_LIMITS.maxChildDelegations,
-            ),
-            VM_AGENT_DELEGATION_MAX_CHILD_DELEGATIONS_CEILING,
-          );
-    if (activeChildren >= maxActiveChildren) {
-      return yield* new VmAgentDelegationLimitError({
-        limit: "active-children",
-        maximum: maxActiveChildren,
-        activeCounts,
-        raisableTo: VM_AGENT_DELEGATION_MAX_CHILD_DELEGATIONS_CEILING,
-      });
-    }
-
     let targetAgent: VmAgent | null = null;
     if (input.target.kind === "agent") {
       if (input.target.vmAgentId === sourceVmAgentId) {
@@ -750,10 +713,7 @@ export const make = Effect.gen(function* () {
       status: "queued",
       followupCount: 0,
       messageCount: 1,
-      effectiveLimits: {
-        ...DEFAULT_VM_AGENT_DELEGATION_LIMITS,
-        maxChildDelegations: maxActiveChildren,
-      },
+      effectiveLimits: DEFAULT_VM_AGENT_DELEGATION_LIMITS,
       revision: 1,
       createdAt,
       startedAt: null,

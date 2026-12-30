@@ -163,35 +163,20 @@ layer("VmAgentCollaborationStore", (it) => {
     }),
   );
 
-  it.effect("splits a root's active children by status and skips settled or foreign work", () =>
+  it.effect("reads saved delegation limits from before parallel workers were unrestricted", () =>
     Effect.gen(function* () {
       const collaboration = yield* VmAgentCollaborationStore;
-      const root = yield* insertAgent("active-counts-root");
-      const other = yield* insertAgent("active-counts-other");
-      const rows: ReadonlyArray<readonly [VmAgent, string, VmAgentDelegation["status"]]> = [
-        [root, "counts-running-1", "running"],
-        [root, "counts-running-2", "running"],
-        [root, "counts-queued", "queued"],
-        [root, "counts-waiting", "waiting-input"],
-        [root, "counts-pending", "pending-approval"],
-        [root, "counts-done", "completed"],
-        [other, "counts-foreign", "running"],
-      ];
-      for (const [agent, suffix, status] of rows) {
-        const work = makeDelegation(agent, suffix, createdAt);
-        yield* collaboration.create({
-          ...work,
-          delegation: { ...work.delegation, status },
-          schedulerVmAgentId: agent.vmAgentId,
-          idempotencyKey: suffix,
-        });
-      }
-      assert.deepStrictEqual(yield* collaboration.countActiveForRoot(root.vmAgentId), {
-        pendingApproval: 1,
-        queued: 1,
-        running: 2,
-        waitingInput: 1,
+      const root = yield* insertAgent("legacy-worker");
+      const work = makeDelegation(root, "old-limits", createdAt);
+      const effectiveLimits = { ...work.delegation.effectiveLimits, maxChildDelegations: 3 };
+      yield* collaboration.create({
+        ...work,
+        delegation: { ...work.delegation, effectiveLimits },
+        schedulerVmAgentId: root.vmAgentId,
+        idempotencyKey: "old-limits",
       });
+      const saved = Option.getOrThrow(yield* collaboration.getById(work.delegation.delegationId));
+      assert.deepStrictEqual(saved.effectiveLimits, effectiveLimits);
     }),
   );
 

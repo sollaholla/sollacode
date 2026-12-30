@@ -56,6 +56,11 @@ export interface ThreadWorkSchedulerSnapshot {
   >;
 }
 
+/** Only assignments that dispatch through Shared Backend have an entry. */
+export interface SharedTurnLimits extends BackgroundTurnLimits {
+  readonly providers: ReadonlyMap<ProviderInstanceId, ProviderInstanceId>;
+}
+
 export interface ThreadWorkSchedulerShape {
   /** Start the single coalesced scheduler loop for this server. */
   readonly start: () => Effect.Effect<void, never, Scope.Scope>;
@@ -64,11 +69,11 @@ export interface ThreadWorkSchedulerShape {
   readonly wake: (providerInstanceId?: ProviderInstanceId) => Effect.Effect<void>;
 
   /**
-   * Replace how many automatic turns run at once. Applies to the next
+   * Null disables Shared Backend admission limits. Applies to the next
    * admission: raising a limit starts held work, lowering one never stops a
    * turn that is already running.
    */
-  readonly setConcurrencyLimits: (limits: BackgroundTurnLimits) => Effect.Effect<void>;
+  readonly setConcurrencyLimits: (limits: SharedTurnLimits | null) => Effect.Effect<void>;
 
   readonly registerHandler: (
     kind: ThreadWorkKind,

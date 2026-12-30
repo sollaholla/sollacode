@@ -5,9 +5,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
  * Lets delegated-work runs execute side by side. The one-active-run-per-agent
  * invariant exists for the agent's own chat, which takes one turn at a time;
  * delegation runs (`delegation-task:` tasks) each drive their own worker
- * thread, so they are exempted from the unique index. Their simultaneity is
- * bounded by the delegation family's active-children ceiling and paced by the
- * thread work scheduler's automatic-turn caps.
+ * thread, so they are exempted from the unique index.
  */
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

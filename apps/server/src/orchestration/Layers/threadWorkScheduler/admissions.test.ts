@@ -21,7 +21,7 @@ const running = (
         reservationAttempt: 0,
         providerKey: String(provider),
         recovery: false,
-        capped: true,
+        sharedProviderId: provider,
       },
     ]),
   );
@@ -57,6 +57,10 @@ const work = (messageId: string): ThreadWorkObligation => ({
   updatedAt: "2026-12-22T09:00:00.000Z",
 });
 const task = work("vm-task:nightly");
+const withLimit = (state: AdmissionState, perProvider: number) => ({
+  ...state,
+  sharedLimits: { perProvider, providers: new Map([[codex, codex]]) },
+});
 
 describe("describeSlotWait", () => {
   it("names the provider limit and only that provider's chats, oldest first", () => {
@@ -65,7 +69,7 @@ describe("describeSlotWait", () => {
       ["chat-other", claude],
       ["chat-a", codex],
     ]);
-    expect(describeSlotWait(state, task, { maxGlobal: 12, maxPerProvider: 2 })).toEqual({
+    expect(describeSlotWait(withLimit(state, 2), task)).toEqual({
       scope: "provider",
       limit: 2,
       holderCount: 2,
@@ -74,29 +78,16 @@ describe("describeSlotWait", () => {
     });
   });
 
-  it("names the limit across providers and every chat that counts toward it", () => {
+  it("ignores ordinary work, unmapped assignments and other providers", () => {
     const state = running([
       ["chat-a", codex],
       ["chat-other", claude],
     ]);
-    expect(describeSlotWait(state, task, { maxGlobal: 2, maxPerProvider: 2 })).toEqual({
-      scope: "global",
-      limit: 2,
-      holderCount: 2,
-      providerInstanceId: null,
-      holderThreadIds: ["chat-a", "chat-other"],
-    });
-  });
-
-  it("blames the provider's limit when both are reached", () => {
-    const state = running([
-      ["chat-a", codex],
-      ["chat-other", claude],
-    ]);
-    expect(describeSlotWait(state, task, { maxGlobal: 2, maxPerProvider: 1 })).toMatchObject({
-      scope: "provider",
-      holderThreadIds: ["chat-a"],
-    });
+    expect(describeSlotWait(state, task)).toBeNull();
+    expect(
+      describeSlotWait(withLimit(state, 1), { ...task, providerInstanceId: claude }),
+    ).toBeNull();
+    expect(describeSlotWait(withLimit(state, 2), task)).toBeNull();
   });
 
   it("leaves out chats parked on a question, which gave their slot back", () => {
@@ -104,19 +95,20 @@ describe("describeSlotWait", () => {
       ["chat-parked", codex],
       ["chat-a", codex],
     ] as const;
-    const caps = { maxGlobal: 12, maxPerProvider: 1 };
-    expect(describeSlotWait(running(chats, ["chat-parked"]), task, caps)).toMatchObject({
+    expect(describeSlotWait(withLimit(running(chats, ["chat-parked"]), 1), task)).toMatchObject({
       holderCount: 1,
       holderThreadIds: ["chat-a"],
     });
-    expect(describeSlotWait(running(chats, ["chat-parked", "chat-a"]), task, caps)).toBeNull();
+    expect(
+      describeSlotWait(withLimit(running(chats, ["chat-parked", "chat-a"]), 1), task),
+    ).toBeNull();
   });
 
   it("sends at most twelve chats and still counts the rest", () => {
     const state = running(
       Array.from({ length: 15 }, (_, index) => [`chat-${index}`, codex] as const),
     );
-    const wait = describeSlotWait(state, task, { maxGlobal: 12, maxPerProvider: 6 });
+    const wait = describeSlotWait(withLimit(state, 6), task);
     expect(wait?.holderThreadIds).toHaveLength(12);
     expect(wait).toMatchObject({ limit: 6, holderCount: 15 });
   });
@@ -131,11 +123,11 @@ describe("describeSlotWait", () => {
       ...state,
       activeAdmissions: new Map([
         ...state.activeAdmissions,
-        ["chat-vibe", { ...vibe, capped: false }],
+        ["chat-vibe", { ...vibe, sharedProviderId: null }],
       ]),
     };
-    expect(describeSlotWait(exempt, task, { maxGlobal: 2, maxPerProvider: 2 })).toBeNull();
-    expect(describeSlotWait(exempt, task, { maxGlobal: 2, maxPerProvider: 1 })).toMatchObject({
+    expect(describeSlotWait(withLimit(exempt, 2), task)).toBeNull();
+    expect(describeSlotWait(withLimit(exempt, 1), task)).toMatchObject({
       holderCount: 1,
       holderThreadIds: ["chat-a"],
     });
@@ -143,9 +135,7 @@ describe("describeSlotWait", () => {
 
   it("is null for work the limits do not hold", () => {
     const state = running([["chat-a", codex]]);
-    expect(describeSlotWait(state, task, { maxGlobal: 12, maxPerProvider: 2 })).toBeNull();
-    expect(
-      describeSlotWait(state, work("typed-1"), { maxGlobal: 1, maxPerProvider: 1 }),
-    ).toBeNull();
+    expect(describeSlotWait(withLimit(state, 2), task)).toBeNull();
+    expect(describeSlotWait(withLimit(state, 1), work("typed-1"))).toBeNull();
   });
 });

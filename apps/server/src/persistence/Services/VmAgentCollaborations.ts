@@ -3,7 +3,6 @@ import type {
   MessageId,
   ThreadId,
   VmAgentDelegation,
-  VmAgentDelegationActiveCounts,
   VmAgentDelegationId,
   VmAgentDelegationListItem,
   VmAgentDelegationMessage,
@@ -158,9 +157,6 @@ export interface VmAgentCollaborationStoreShape {
     ReadonlyArray<EndedVmAgentDelegationRun>,
     ProjectionRepositoryError
   >;
-  readonly countActiveForRoot: (
-    vmAgentId: VmAgentId,
-  ) => Effect.Effect<VmAgentDelegationActiveCounts, ProjectionRepositoryError>;
   readonly findActiveForTarget: (
     vmAgentId: VmAgentId,
   ) => Effect.Effect<Option.Option<VmAgentDelegation>, ProjectionRepositoryError>;

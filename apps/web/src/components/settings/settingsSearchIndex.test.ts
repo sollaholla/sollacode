@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { SETTINGS_NAV_ITEMS } from "./SettingsSidebarNav";
-import {
-  BACKGROUND_TURNS_PER_PROVIDER_ANCHOR,
-  SETTINGS_SEARCH_INDEX,
-  searchSettings,
-  settingsRowAnchor,
-} from "./settingsSearchIndex";
+import { SETTINGS_SEARCH_INDEX, searchSettings, settingsRowAnchor } from "./settingsSearchIndex";
 
 describe("settingsSearchIndex", () => {
   it("derives stable row anchors from titles", () => {
@@ -98,14 +93,16 @@ describe("settingsSearchIndex", () => {
     ).toBe(true);
   });
 
-  it("finds the automatic turn limits by what people call them", () => {
-    for (const query of ["background limit", "concurrency", "slot"]) {
-      expect(searchSettings(query).map((entry) => entry.title)).toEqual(
-        expect.arrayContaining(["Automatic turns per provider", "Automatic turns in total"]),
-      );
+  it("finds just the Shared Backend automatic turn limit", () => {
+    const title = "Automatic turns per provider in Shared Backend";
+    for (const query of ["background limit", "concurrency", "slot", "shared backend automatic"]) {
+      expect(searchSettings(query).map((entry) => entry.title)).toContain(title);
     }
-    expect(BACKGROUND_TURNS_PER_PROVIDER_ANCHOR).toBe(
-      settingsRowAnchor(searchSettings("automatic turns per provider")[0]!.title),
+    expect(SETTINGS_SEARCH_INDEX.map((entry) => entry.title)).not.toContain(
+      "Automatic turns in total",
+    );
+    expect(searchSettings("automatic turns per provider")[0]?.anchorId).toBe(
+      settingsRowAnchor(title),
     );
   });
 

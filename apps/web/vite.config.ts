@@ -144,7 +144,6 @@ const vibeGeometryTestProject = {
       "src/components/vibe/VibeItemDetailPanelAttachmentsGeometry.browser.tsx",
       "src/components/vibe/VibeItemReset.browser.tsx",
       "src/components/vibe/VibeMergeHold.browser.tsx",
-      "src/components/vibe/VibeBackgroundLimitNotice.browser.tsx",
       "src/components/vibe/VibeLaneSearch.browser.tsx",
       "src/components/vibe/VibeSteerAttachmentStrip.browser.tsx",
       "src/components/vibe/vibeWindowedCards.browser.tsx",

@@ -16,4 +16,4 @@ The cap on simultaneous Codex subagents is Codex's own, not this app's: a sessio
 -c features.multi_agent_v2.max_concurrent_threads_per_session=8
 ```
 
-The change applies to sessions started afterwards; running chats keep their current cap until their session restarts. Codex itself warns that many concurrent subagents increase usage quickly, so raise it only as far as you mean to spend. This knob is separate from the worker limit for [custom-agent delegation](./custom-agents.md#collaboration) and from the environment's [automatic turn limits](./composer.md#automatic-turn-limits).
+The change applies to sessions started afterwards; running chats keep their current cap until their session restarts. Codex itself warns that many concurrent subagents increase usage quickly, so raise it only as far as you mean to spend. This knob is separate from [custom-agent delegation](./custom-agents.md#collaboration) and the [Shared Backend automatic turn limit](./composer.md#automatic-turn-limits).

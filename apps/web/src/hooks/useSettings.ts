@@ -501,7 +501,7 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
               : // Restoring every default sends this too, and may fail over another setting.
                 serverPatch.backgroundTurnLimits !== undefined &&
                   Object.keys(serverPatch).length === 1
-                ? "Could not save the automatic turn limits"
+                ? "Could not save the Shared Backend automatic turn limit"
                 : null;
           if (
             failureTitle !== null &&

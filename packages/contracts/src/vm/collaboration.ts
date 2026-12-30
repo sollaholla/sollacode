@@ -23,12 +23,6 @@ import { VmAgentTaskCompletionCriteria, VmAgentTaskId, VmAgentTaskRunId } from "
 // Bounded agent-to-agent collaboration
 // ---------------------------------------------------------------------------
 
-export const VM_AGENT_DELEGATION_MAX_CHILD_DELEGATIONS = 3;
-/**
- * The most simultaneous children a delegate call may ask for when the person
- * expressly requested more workers. Ordinary work keeps the default above.
- */
-export const VM_AGENT_DELEGATION_MAX_CHILD_DELEGATIONS_CEILING = 12;
 export const VM_AGENT_DELEGATION_MAX_DEPTH = 1;
 export const VM_AGENT_DELEGATION_MAX_FOLLOWUPS = 5;
 export const VM_AGENT_DELEGATION_MAX_MESSAGES = 200;
@@ -94,7 +88,8 @@ export type VmAgentCollaborationAgentSummary = typeof VmAgentCollaborationAgentS
 
 export const VmAgentDelegationLimits = Schema.Struct({
   maxDepth: PositiveInt,
-  maxChildDelegations: PositiveInt,
+  /** Saved by older servers. Ignored when admitting work. */
+  maxChildDelegations: Schema.optionalKey(NonNegativeInt),
   maxFollowups: PositiveInt,
   maxMessages: PositiveInt,
   maxWallClockMinutes: PositiveInt,
@@ -103,7 +98,6 @@ export type VmAgentDelegationLimits = typeof VmAgentDelegationLimits.Type;
 
 export const DEFAULT_VM_AGENT_DELEGATION_LIMITS: VmAgentDelegationLimits = {
   maxDepth: VM_AGENT_DELEGATION_MAX_DEPTH,
-  maxChildDelegations: VM_AGENT_DELEGATION_MAX_CHILD_DELEGATIONS,
   maxFollowups: VM_AGENT_DELEGATION_MAX_FOLLOWUPS,
   maxMessages: VM_AGENT_DELEGATION_MAX_MESSAGES,
   maxWallClockMinutes: VM_AGENT_DELEGATION_MAX_WALL_CLOCK_MINUTES,
@@ -410,35 +404,15 @@ export class VmAgentDelegationScopeError extends Schema.TaggedErrorClass<VmAgent
   }
 }
 
-/** How a root agent's active delegations split by status when a limit is checked. */
-export const VmAgentDelegationActiveCounts = Schema.Struct({
-  pendingApproval: NonNegativeInt,
-  queued: NonNegativeInt,
-  running: NonNegativeInt,
-  waitingInput: NonNegativeInt,
-});
-export type VmAgentDelegationActiveCounts = typeof VmAgentDelegationActiveCounts.Type;
-
 export class VmAgentDelegationLimitError extends Schema.TaggedErrorClass<VmAgentDelegationLimitError>()(
   "VmAgentDelegationLimitError",
   {
     limit: Schema.Literals(["active-children", "followups", "messages", "depth", "wall-clock"]),
     maximum: NonNegativeInt,
-    /** Present on 'active-children': what fills the slots right now. */
-    activeCounts: Schema.optional(VmAgentDelegationActiveCounts),
-    /** Present on 'active-children': the most a delegate call may ask for. */
-    raisableTo: Schema.optional(NonNegativeInt),
   },
 ) {
   override get message() {
-    const counts = this.activeCounts
-      ? ` Slots in use: ${this.activeCounts.running} running, ${this.activeCounts.queued} queued, ${this.activeCounts.waitingInput} waiting for input, ${this.activeCounts.pendingApproval} pending approval.`
-      : "";
-    const raise =
-      this.raisableTo !== undefined && this.raisableTo > this.maximum
-        ? ` When the person expressly asks for more simultaneous workers, repeat delegate with requestedMaxActiveChildren (up to ${this.raisableTo}).`
-        : "";
-    return `Agent collaboration limit '${this.limit}' was reached (${this.maximum}).${counts}${raise}`;
+    return `Agent collaboration limit '${this.limit}' was reached (${this.maximum}).`;
   }
 }
 

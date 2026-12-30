@@ -16,6 +16,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -29,7 +30,9 @@ import {
 } from "../../../vm/VmAgentCollaboration.ts";
 import { VmAgentTaskScheduler } from "../../../vm/VmAgentTaskScheduler.ts";
 import { handleAgentCollaboration } from "./handlers.ts";
+import { AgentCollaborationInput } from "./types.ts";
 
+const decodeCollaborationInput = Schema.decodeUnknownEffect(AgentCollaborationInput);
 const sourceAgentId = VmAgentId.make("agent-collaboration-source");
 const targetAgentId = VmAgentId.make("agent-collaboration-target");
 const sourceThreadId = ThreadId.make("thread-collaboration-source");
@@ -101,8 +104,6 @@ const makeHarness = (
     getById: (id) => Effect.succeed(id === delegationId ? Option.some(delegation) : Option.none()),
     getByWorkerThreadId: (threadId) =>
       Effect.succeed(threadId === workerThreadId ? Option.some(delegation) : Option.none()),
-    countActiveForRoot: () =>
-      Effect.succeed({ pendingApproval: 0, queued: 1, running: 1, waitingInput: 0 }),
   });
   const projection = Layer.mock(ProjectionSnapshotQuery)({
     getThreadShellById: (threadId) =>
@@ -218,32 +219,28 @@ it.effect("derives the delegation source from the credential-bound VM agent", ()
   }),
 );
 
-it.effect("passes the person's requested worker ceiling through and reports slot use", () =>
+it.effect("ignores a legacy worker request and returns the receipt without a slot estimate", () =>
   Effect.gen(function* () {
     const harness = makeHarness();
     const result = yield* run(
-      handleAgentCollaboration({
-        action: "delegate",
-        targetKind: "ephemeral",
-        workerLabel: "animation pass",
-        title: "Animate the lamp",
-        task: "Animate the lamp swinging.",
-        idempotencyKey: "animate-lamp-v1",
-        requestedMaxActiveChildren: 6,
-      }),
+      handleAgentCollaboration(
+        yield* decodeCollaborationInput({
+          action: "delegate",
+          targetKind: "ephemeral",
+          workerLabel: "animation pass",
+          title: "Animate the lamp",
+          task: "Animate the lamp swinging.",
+          idempotencyKey: "animate-lamp-v1",
+          requestedMaxActiveChildren: 6,
+        }),
+      ),
       harness.layer,
       sourceThreadId,
     );
-    assert.strictEqual(harness.delegated[0]?.input.requestedMaxActiveChildren, 6);
-    assert.deepStrictEqual(result.workerSlots, {
-      limit: DEFAULT_VM_AGENT_DELEGATION_LIMITS.maxChildDelegations,
-      raisableTo: 12,
-      pendingApproval: 0,
-      queued: 1,
-      running: 1,
-      waitingInput: 0,
-    });
-    assert.include(result.status, "Worker slots 2 of 3 in use (1 running, 1 queued");
+    assert.notProperty(harness.delegated[0]!.input, "requestedMaxActiveChildren");
+    assert.notProperty(result, "workerSlots");
+    assert.strictEqual(result.status, "Delegated work accepted as running.");
+    assert.deepStrictEqual(result.receipt, receipt);
   }),
 );
 

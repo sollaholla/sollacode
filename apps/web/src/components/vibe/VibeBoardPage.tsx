@@ -458,7 +458,6 @@ import {
   describeVibeStart,
   formatVibeSpaceWait,
 } from "./VibeWorktreeSettings";
-import { VibeBackgroundLimitNotice } from "./VibeBackgroundLimitNotice";
 import { VibeBoardStrip, VibeBoardStripActions, vibeBoardStripActionClass } from "./VibeBoardStrip";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
 import {
@@ -7343,7 +7342,6 @@ export function VibeBoardPage({
                             "w-full justify-between bg-background/80 dark:bg-background/80",
                           )}
                         </div>
-                        <VibeBackgroundLimitNotice environmentId={environmentId} />
                         <button
                           type="button"
                           role="switch"
@@ -7856,7 +7854,6 @@ export function VibeBoardPage({
                   </Button>
                 </div>
               ) : null}
-              <VibeBackgroundLimitNotice environmentId={environmentId} className="shrink-0" />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   {snapshot ? (

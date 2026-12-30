@@ -19,10 +19,9 @@ pinned above the list as you scroll. Each expanded dropdown—including **Workin
 inside its own localized scroll region. Your view mode and every dropdown's open or closed state are
 remembered across restarts.
 
-A chat marked **Waiting for slot**, with a still hourglass, has work ready but Solla is already
-running as many turns as it starts at once. It needs nothing from you: open it to see which limit
-it hit and which chats use the slots. In the grouped view it sits under **Working**. See
-[Composer](./composer.md) for which work waits this way.
+**Waiting for slot** means an automatic turn is ready and its Shared Backend provider is busy.
+Open the chat to see the [provider limit](./composer.md#automatic-turn-limits) and the chats
+using those slots. In the grouped view it sits under **Working** with a still hourglass.
 
 Use the parameters button beside the **Threads** `+` button (or **Settings › Thread list**) to
 switch between **Simple** (one chronological inbox list) and **Grouped** (**Working**, **Finished**,

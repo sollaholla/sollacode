@@ -203,9 +203,7 @@ export function makeVmAgentTasksAndRunsStore(
         AND task.next_run_at <= ${now}
         -- One turn at a time in the agent's own chat. Delegated work is
         -- exempt (same predicate as idx_vm_agent_task_runs_one_active_per_agent):
-        -- each delegation runs in its own worker thread, its simultaneity is
-        -- bounded by the family's active-children ceiling, and the thread work
-        -- scheduler's automatic-turn caps pace how many turns actually run.
+        -- each delegation runs in its own worker thread.
         AND CASE
           WHEN task.task_id LIKE 'delegation-task:%' THEN
             -- A pending follow-up re-arms the task while the worker's current

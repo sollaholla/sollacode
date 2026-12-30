@@ -30,6 +30,7 @@ import { SqlitePersistenceMemory } from "./persistence/Layers/Sqlite.ts";
 
 const decodeSettingsPatch = Schema.decodeUnknownEffect(ServerSettingsPatch);
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
+const decodeSettingsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSettings));
 const encodeSettingsJson = Schema.encodeEffect(Schema.fromJsonString(ServerSettings));
 
 const makeServerSettingsLayer = () =>
@@ -57,30 +58,15 @@ const makeFailingSecretStoreLayer = (cause: ServerSecretStore.SecretStoreError) 
   );
 
 it.layer(NodeServices.layer)("server settings", (it) => {
-  it.effect("saves a valid pair of turn limits and refuses one that contradicts itself", () =>
+  it.effect("saves the full per-provider range and ignores a legacy total-only patch", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;
-      const config = yield* ServerConfig.ServerConfig;
-      const fs = yield* FileSystem.FileSystem;
-      const limits = service.getSettings.pipe(Effect.map((next) => next.backgroundTurnLimits));
-      assert.deepEqual(yield* limits, { perProvider: 6, global: 12 });
-
-      yield* service.updateSettings({ backgroundTurnLimits: { perProvider: 8 } });
-      assert.deepEqual(yield* limits, { perProvider: 8, global: 12 });
-
-      const before = yield* fs.readFileString(config.settingsPath);
-      for (const patch of [{ global: 7 }, { perProvider: 13 }, { perProvider: 5, global: 4 }]) {
-        const refused = yield* service
-          .updateSettings({
-            backgroundTurnLimits: patch,
-            orchestrator: { openAiApiKey: "fixture-never-stored" },
-          })
-          .pipe(Effect.flip);
-        assert.include(refused.message, "must be at least the limit per provider");
+      for (const perProvider of [1, 32, 6]) {
+        yield* service.updateSettings({ backgroundTurnLimits: { perProvider } });
+        const patch = yield* decodeSettingsPatch({ backgroundTurnLimits: { global: 1 } });
+        const saved = yield* service.updateSettings(patch);
+        assert.deepEqual(saved.backgroundTurnLimits, { perProvider });
       }
-      assert.deepEqual(yield* limits, { perProvider: 8, global: 12 });
-      assert.strictEqual(yield* fs.readFileString(config.settingsPath), before);
-      assert.isFalse((yield* service.getSettings).orchestrator.openAiApiKeyConfigured);
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 
@@ -124,7 +110,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
   );
 
   it.effect(
-    "saves other settings when the settings file holds a contradictory pair of limits",
+    "preserves the per-provider limit and other preferences through a legacy file rewrite",
     () =>
       Effect.gen(function* () {
         const service = yield* ServerSettingsModule.ServerSettingsService;
@@ -137,7 +123,13 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         const saved = yield* service.updateSettings({ startChatsInAgentMode: true });
         assert.isTrue(saved.agentModeAnswers);
         assert.isTrue(saved.startChatsInAgentMode);
-        assert.deepEqual(saved.backgroundTurnLimits, { perProvider: 10, global: 4 });
+        assert.deepEqual(saved.backgroundTurnLimits, { perProvider: 10 });
+        const contents = yield* fs.readFileString(config.settingsPath);
+        const reloaded = yield* decodeSettingsJson(contents);
+        assert.deepEqual(reloaded.backgroundTurnLimits, { perProvider: 10 });
+        assert.isTrue(reloaded.agentModeAnswers);
+        assert.isTrue(reloaded.startChatsInAgentMode);
+        assert.notInclude(contents, '"global"');
       }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 
