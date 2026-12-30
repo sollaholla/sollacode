@@ -211,7 +211,7 @@ export function ChatViewComposerSection({
     removeClaudeAccount,
     manageProviderAccounts,
     onProviderModelSelect,
-    renderUsageClaudeAccounts,
+    renderUsageAccounts,
     onEnvModeChange,
     onStartFromOriginChange,
     onExpandTimelineImage,
@@ -320,7 +320,7 @@ export function ChatViewComposerSection({
                 onRefreshProvider={refreshProviderUsage}
                 onSwitchUser={requestProviderAccountSwitch}
                 onUseReset={redeemProviderUsageReset}
-                renderAccounts={renderUsageClaudeAccounts}
+                renderAccounts={renderUsageAccounts}
                 activeSwitch={providerAccountSwitch}
                 onShowAccountSwitch={showProviderAccountSwitch}
               />

@@ -5,14 +5,8 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
-import {
-  LoaderCircleIcon,
-  LogInIcon,
-  PlusIcon,
-  Settings2Icon,
-  UserRoundIcon,
-  XIcon,
-} from "lucide-react";
+import { isSingleLoginDriver } from "@t3tools/shared/providerDriver";
+import { LoaderCircleIcon, PlusIcon, Settings2Icon, UserRoundIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
@@ -25,11 +19,20 @@ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { deriveProviderUsageSummaries, ProviderUsageAccountMeters } from "./ProviderUsageBar";
 import {
   providerAccountActionSurface,
-  providerCanSwitchAccount,
+  providerAccountPlan,
   providerNeedsAccountRepair,
   type RequestProviderAccountAction,
 } from "./providerAccountActions";
-import { RedactedInlineText, RedactedSensitiveText } from "../settings/RedactedSensitiveText";
+import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
+import {
+  ACCOUNT_REMOVE_BUTTON_CLASS,
+  AccountPlanChip,
+  AccountRemovalConfirm,
+} from "./AccountRowParts";
+import {
+  ProviderAccountActionButton,
+  ProviderAccountHistoryPanel,
+} from "./ProviderAccountHistoryPanel";
 
 export interface ProviderAccountSwitcherProps {
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -109,15 +112,6 @@ export function orderClaudeAccounts(
     );
 }
 
-/** The plan Claude reports ("Claude Max"), never the email. */
-function accountPlan(provider: ServerProvider): string | null {
-  if (provider.auth.status !== "authenticated") return null;
-  const label = provider.auth.label?.trim();
-  const email = provider.auth.email?.trim();
-  if (!label || (email && label.toLowerCase() === email.toLowerCase())) return null;
-  return label;
-}
-
 function ClaudeAccountRow(props: {
   readonly provider: ServerProvider;
   readonly summary: Parameters<typeof ProviderUsageAccountMeters>[0]["summary"] | undefined;
@@ -136,7 +130,6 @@ function ClaudeAccountRow(props: {
 }) {
   const { provider } = props;
   const confirmRegionId = useId();
-  const confirmWarningId = useId();
   const rowRef = useRef<HTMLLIElement | null>(null);
   const removeButtonRef = useRef<HTMLButtonElement | null>(null);
   const cancelRemoveButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -163,7 +156,7 @@ function ClaudeAccountRow(props: {
   const signedIn = provider.auth.status === "authenticated";
   const signedOut = provider.auth.status === "unauthenticated";
   const separateFiles = separateAccountFilesText(provider.separateAccountFiles ?? []);
-  const plan = accountPlan(provider)
+  const plan = providerAccountPlan(provider)
     ?.replace(/^Claude\s+/iu, "")
     .replace(/\s+subscription$/iu, "");
   const status = props.signingIn
@@ -197,11 +190,7 @@ function ClaudeAccountRow(props: {
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="max-w-full truncate text-sm font-medium">{name}</span>
-            {plan ? (
-              <span className="rounded-full border border-border/70 px-1.5 text-micro">
-                <RedactedInlineText text={plan} />
-              </span>
-            ) : null}
+            {plan ? <AccountPlanChip plan={plan} /> : null}
           </div>
           <span className="text-caption text-muted-foreground">
             {status}
@@ -237,7 +226,7 @@ function ClaudeAccountRow(props: {
                   "aria-controls": props.confirmingRemoval ? confirmRegionId : undefined,
                 }
               : {})}
-            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:size-9"
+            className={ACCOUNT_REMOVE_BUTTON_CLASS}
             aria-label={`Remove ${name}`}
             title="Remove"
             onClick={props.onRemove}
@@ -302,51 +291,24 @@ function ClaudeAccountRow(props: {
         </Button>
       ) : null}
       {props.confirmingRemoval ? (
-        <div
+        <AccountRemovalConfirm
           id={confirmRegionId}
-          role="region"
-          aria-label={`Confirm removing ${name}`}
-          aria-describedby={confirmWarningId}
-          className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              restoreRemoveFocusRef.current = true;
-              props.onCancelRemove?.();
-            }
+          ariaLabel={`Confirm removing ${name}`}
+          confirmLabel="Remove account"
+          removing={props.removing}
+          cancelButtonRef={cancelRemoveButtonRef}
+          onCancel={() => {
+            restoreRemoveFocusRef.current = true;
+            props.onCancelRemove?.();
+          }}
+          onConfirm={() => {
+            restoreRemoveFocusRef.current = true;
+            props.onConfirmRemove?.();
           }}
         >
-          <p id={confirmWarningId} className="text-foreground">
-            Remove {name} from this environment’s provider list? Chats and Vibe roles that use it
-            will need another account.
-          </p>
-          <div className="flex items-center justify-end gap-1.5">
-            <Button
-              ref={cancelRemoveButtonRef}
-              size="xs"
-              variant="outline"
-              disabled={props.removing}
-              onClick={() => {
-                restoreRemoveFocusRef.current = true;
-                props.onCancelRemove?.();
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              size="xs"
-              variant="destructive"
-              disabled={props.removing}
-              onClick={() => {
-                restoreRemoveFocusRef.current = true;
-                props.onConfirmRemove?.();
-              }}
-            >
-              {props.removing ? "Removing…" : "Remove account"}
-            </Button>
-          </div>
-        </div>
+          Remove {name} from this environment’s provider list? Chats and Vibe roles that use it will
+          need another account.
+        </AccountRemovalConfirm>
       ) : null}
     </li>
   );
@@ -618,6 +580,8 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
     props.activeSwitch?.instanceId === props.activeInstanceId &&
     activeSwitchStatuses.has(props.activeSwitch.status);
   const isClaude = providerAccountActionSurface(activeProvider, "choose") === "claude";
+  const hasAccountList = isClaude || isSingleLoginDriver(activeProvider.driver);
+  const close = () => setOpen(false);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -655,14 +619,16 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
         side={props.side ?? "top"}
         className={cn(
           "w-[min(21rem,calc(100vw-1rem))]",
-          isClaude &&
+          hasAccountList &&
             "border border-gold-500/30 shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),0_0_0_1px_color-mix(in_srgb,var(--gold-500)_6%,transparent)]",
         )}
         viewportClassName="max-h-[min(36rem,calc(100dvh-2rem),var(--available-height,100dvh))] p-3"
         aria-label="Provider account"
       >
         {isClaude ? (
-          <ClaudeAccountsPanel {...props} close={() => setOpen(false)} />
+          <ClaudeAccountsPanel {...props} close={close} />
+        ) : isSingleLoginDriver(activeProvider.driver) ? (
+          <ProviderAccountHistoryPanel {...props} provider={activeProvider} close={close} />
         ) : (
           <div className="flex flex-col gap-3" data-provider-account-layout>
             <div className="flex items-center gap-3 rounded-lg bg-muted/45 px-3 py-3">
@@ -695,72 +661,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
               </div>
             </div>
 
-            {(() => {
-              const canSwitch = providerCanSwitchAccount(activeProvider);
-              if (!canSwitch) {
-                return (
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    In-app account switching is not supported for this provider.
-                  </p>
-                );
-              }
-              const needsRepair = providerNeedsAccountRepair(activeProvider);
-              const signedOut = activeProvider.auth.status === "unauthenticated";
-              const isDeepCode = activeProvider.driver === "deepcode";
-              const canResumeFlow = isSwitching && props.onShowAccountSwitch !== undefined;
-              const actionIntent = needsRepair
-                ? "reauthenticate"
-                : signedOut
-                  ? "sign-in"
-                  : "choose";
-              const actionLabel = canResumeFlow
-                ? "Finish signing in"
-                : isSwitching
-                  ? needsRepair
-                    ? "Repairing sign-in…"
-                    : signedOut
-                      ? "Signing in…"
-                      : "Switching user…"
-                  : isDeepCode
-                    ? "Switch account"
-                    : needsRepair
-                      ? "Repair sign-in"
-                      : signedOut
-                        ? "Sign in"
-                        : "Switch user";
-              const helperCopy = canResumeFlow
-                ? "Sign-in is in progress on the host. Reopen the panel to finish."
-                : isDeepCode
-                  ? "Choose a saved API key for new work. Running work keeps its current account."
-                  : needsRepair
-                    ? "Confirm replacing the saved credential before signing in again."
-                    : signedOut
-                      ? "Start sign-in for this provider on the current host."
-                      : "Review the provider instance and host before replacing this login.";
-              return (
-                <>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="w-full justify-start"
-                    disabled={isSwitching && !canResumeFlow}
-                    onClick={() => {
-                      if (canResumeFlow) {
-                        props.onShowAccountSwitch?.();
-                      } else {
-                        props.onSwitchUser(activeProvider.instanceId, actionIntent);
-                      }
-                      setOpen(false);
-                    }}
-                  >
-                    <LogInIcon className="size-4" aria-hidden="true" />
-                    {actionLabel}
-                  </Button>
-                  <p className="text-xs leading-relaxed text-muted-foreground">{helperCopy}</p>
-                </>
-              );
-            })()}
+            <ProviderAccountActionButton {...props} provider={activeProvider} close={close} />
           </div>
         )}
       </PopoverPopup>

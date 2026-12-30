@@ -34,6 +34,7 @@ import { useListedProjects } from "../../state/entities";
 import { usePrimaryEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { RedactedInlineText } from "./RedactedSensitiveText";
+import { ProviderAccountHistoryList } from "../chat/ProviderAccountHistoryPanel";
 import { ClaudeAccountsPanel } from "../chat/ProviderAccountSwitcher";
 import {
   useChatProviderAccountSwitch,
@@ -87,6 +88,22 @@ export function ProviderSettingsSignIn(props: {
       {...props}
       environment={environment}
     />
+  );
+}
+
+/** A single-login provider's account and the ones used before it, with its sign-in below. */
+export function ProviderSettingsAccounts(props: {
+  readonly provider: ServerProvider;
+  readonly children: ReactNode;
+}) {
+  const environment = usePrimaryEnvironment();
+  return (
+    <ProviderAccountHistoryList
+      provider={props.provider}
+      environmentId={environment?.environmentId}
+    >
+      {props.children}
+    </ProviderAccountHistoryList>
   );
 }
 

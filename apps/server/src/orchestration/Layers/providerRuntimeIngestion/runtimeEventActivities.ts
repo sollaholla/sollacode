@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { isGitRepository } from "../../../git/Utils.ts";
+import { usageReportPredatesAccount } from "../../../provider/providerAccountHistory.ts";
 import { sanitizeProviderFailureText } from "../../../provider/providerFailureMessage.ts";
 import { extractRuntimeEventFullOutput } from "../../activityFullOutput.ts";
 import { storeSnapshotImages } from "../../snapshotImageAttachments.ts";
@@ -205,8 +206,25 @@ export function makeRuntimeEventActivityProcessor(ctx: ProviderRuntimeIngestionC
         }
       }
 
+      // Some providers send usage without a turn id, so the thread's latest turn
+      // stands for the one reporting: none that is still reporting began later.
+      const reportingTurnStartedAt =
+        thread.latestTurn?.startedAt ?? thread.latestTurn?.requestedAt ?? undefined;
+      const usageInstanceId =
+        event.providerInstanceId ?? defaultInstanceIdForDriver(event.provider);
+      // The account was replaced while this turn ran; its usage is the old one's.
+      const isPreviousAccountUsage =
+        event.type === "account.rate-limits.updated" &&
+        usageReportPredatesAccount(
+          (yield* providerRegistry.getProviders).find(
+            (provider) => provider.instanceId === usageInstanceId,
+          )?.accountSince,
+          reportingTurnStartedAt,
+        );
+
       const activities =
         runtimeErrorIsDeferredRecovery ||
+        isPreviousAccountUsage ||
         (event.type === "runtime.error" && lifecycle.isLateSupersededTurnEvent)
           ? []
           : runtimeEventToActivities(event, taskTitle);
@@ -317,14 +335,13 @@ export function makeRuntimeEventActivityProcessor(ctx: ProviderRuntimeIngestionC
         );
       }
 
-      if (event.type === "account.rate-limits.updated") {
-        const usageInstanceId =
-          event.providerInstanceId ?? defaultInstanceIdForDriver(event.provider);
+      if (event.type === "account.rate-limits.updated" && !isPreviousAccountUsage) {
         yield* providerRegistry.recordAccountUsage({
           instanceId: usageInstanceId,
           driver: event.provider,
           accountUsage: event.payload.rateLimits,
           reportedAt: event.createdAt,
+          turnStartedAt: reportingTurnStartedAt,
         });
       }
     });

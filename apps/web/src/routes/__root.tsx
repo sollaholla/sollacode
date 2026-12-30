@@ -31,6 +31,7 @@ import { PendingResponseApprovalNotificationHost } from "../components/chat/Pend
 import { UsageLimitNotificationHost } from "../components/chat/UsageLimitNotificationHost";
 import { CodexResetTweetNotificationHost } from "../components/CodexResetTweetNotification";
 import { ClaudeAccountFilesNotificationHost } from "../components/ClaudeAccountFilesNotification";
+import { ProviderAccountHistoryImportHost } from "../components/ProviderAccountHistoryImportHost";
 import { ProviderNewModelsNotificationHost } from "../components/ProviderNewModelsNotification";
 import { VibeNotificationHost } from "../components/vibe/VibeNotificationHost";
 import {
@@ -307,6 +308,7 @@ function RootRouteView() {
           {primaryEnvironmentAuthenticated ? <CodexResetTweetNotificationHost /> : null}
           {primaryEnvironmentAuthenticated ? <ProviderNewModelsNotificationHost /> : null}
           {primaryEnvironmentAuthenticated ? <ClaudeAccountFilesNotificationHost /> : null}
+          {primaryEnvironmentAuthenticated ? <ProviderAccountHistoryImportHost /> : null}
           {primaryEnvironmentAuthenticated ? <VibeNotificationHost /> : null}
           {appShell}
         </DesktopPermissionsGate>

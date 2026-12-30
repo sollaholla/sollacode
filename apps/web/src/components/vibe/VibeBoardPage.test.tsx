@@ -4548,7 +4548,7 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("opens ClaudeAccountsPanel from ProviderUsageBar for Claude and falls back to environment-scoped confirmation for Codex", async () => {
+  it("opens each provider's account list from ProviderUsageBar, with an environment-scoped confirmation for Codex", async () => {
     const claudePrimary: ServerProvider = {
       instanceId: ProviderInstanceId.make("claudeAgent"),
       driver: ProviderDriverKind.make("claudeAgent"),
@@ -4586,6 +4586,15 @@ describe("VibeBoardPage", () => {
       models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
       slashCommands: [],
       skills: [],
+      pastAccounts: [
+        {
+          id: "past-1",
+          email: "old@example.com",
+          windows: [],
+          usageReportedAt: null,
+          lastSignedInAt: "2026-12-01T12:00:00.000Z",
+        },
+      ],
     };
 
     const deepCode: ServerProvider = {
@@ -4698,12 +4707,16 @@ describe("VibeBoardPage", () => {
       expect(closeKeys).not.toBeNull();
       await act(async () => closeKeys!.click());
 
-      // The Codex fallback stays on the board environment when connected peers exist.
+      // Codex holds one login: its list adds the past ones, and replacing the
+      // current one is confirmed for this board's environment, not a peer's.
       const codexTrigger = container.querySelector<HTMLButtonElement>(
         '[data-provider-usage-compact-driver="codex"]',
       );
       expect(codexTrigger).not.toBeNull();
       await act(async () => codexTrigger!.click());
+      await clickByText("Switch account");
+      expect(document.querySelectorAll("[data-provider-past-account]")).toHaveLength(1);
+      expect(document.body.textContent).not.toContain("old@example.com");
       await clickByText("Switch user");
 
       expect(document.body.textContent).toContain("Sign out and switch provider account?");
@@ -4728,6 +4741,7 @@ describe("VibeBoardPage", () => {
       );
       expect(remoteCodexTrigger).not.toBeNull();
       await act(async () => remoteCodexTrigger!.click());
+      await clickByText("Switch account");
       await clickByText("Switch user");
       expect(document.body.textContent).toContain("Remote Workstation");
       await clickByText("Sign out and continue");

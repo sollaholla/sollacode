@@ -20,6 +20,15 @@ export function providerNeedsAccountRepair(
   );
 }
 
+/** The plan the signed-in account reports ("Claude Max"), never its email. */
+export function providerAccountPlan(provider: Pick<ServerProvider, "auth">): string | null {
+  if (provider.auth.status !== "authenticated") return null;
+  const label = provider.auth.label?.trim();
+  const email = provider.auth.email?.trim();
+  if (!label || (email && label.toLowerCase() === email.toLowerCase())) return null;
+  return label;
+}
+
 export function providerCanSwitchAccount(
   provider: Pick<ServerProvider, "driver" | "supportsAccountSwitch"> | undefined,
 ): boolean {

@@ -440,6 +440,8 @@ export function deriveProviderUsageReports(
         ? matchingDriverProviders[0]
         : undefined;
     if (!provider) continue;
+    // Read under the login before this one: it is that account's usage.
+    if (provider.accountSince && activity.createdAt < provider.accountSince) continue;
     record(provider, payload.rateLimits, activity.createdAt);
   }
 

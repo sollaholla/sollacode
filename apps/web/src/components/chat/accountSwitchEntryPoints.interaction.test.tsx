@@ -79,13 +79,14 @@ it("shows the Claude account list in place of usage, with a way back", async () 
   expect(document.querySelector("[data-provider-usage-card]")).not.toBeNull();
 });
 
-it("falls back to direct onSwitchUser for providers without multi-account switcher", async () => {
-  const codex: ServerProvider = {
-    ...claude,
-    instanceId: ProviderInstanceId.make("codex"),
-    driver: ProviderDriverKind.make("codex"),
-    displayName: "Codex",
-  };
+const codex: ServerProvider = {
+  ...claude,
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: ProviderDriverKind.make("codex"),
+  displayName: "Codex",
+};
+
+it("shows a single-login provider's account list in place of usage, named after it", async () => {
   const [summary] = deriveProviderUsageSummaries([codex], [], {}, Date.now());
   const onSwitchUser = vi.fn();
   await act(async () =>
@@ -97,8 +98,91 @@ it("falls back to direct onSwitchUser for providers without multi-account switch
       />,
     ),
   );
+  await click("Switch account");
+  expect(document.querySelector("[data-test-accounts]")?.textContent).toBe("codex");
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Codex accounts");
+  expect(onSwitchUser).not.toHaveBeenCalled();
+});
+
+it("offers the list without promising a switch when the app can't sign the provider in", async () => {
+  const [summary] = deriveProviderUsageSummaries(
+    [{ ...codex, supportsAccountSwitch: false }],
+    [],
+    {},
+    Date.now(),
+  );
+  await act(async () =>
+    root.render(
+      <ProviderUsageBadgeDetails
+        summary={summary!}
+        renderAccounts={(provider) => <div data-test-accounts>{provider.instanceId}</div>}
+      />,
+    ),
+  );
+  await click("Accounts");
+  expect(document.querySelector("[data-test-accounts]")).not.toBeNull();
+});
+
+it("keeps the direct action where no account list is offered, and for Deep Code's keys", async () => {
+  const onSwitchUser = vi.fn();
+  const deepCode: ServerProvider = {
+    ...codex,
+    instanceId: ProviderInstanceId.make("deepcode"),
+    driver: ProviderDriverKind.make("deepcode"),
+    displayName: "Deep Code",
+  };
+  const [codexSummary, deepCodeSummary] = deriveProviderUsageSummaries(
+    [codex, deepCode],
+    [],
+    {},
+    Date.now(),
+  );
+  await act(async () =>
+    root.render(<ProviderUsageBadgeDetails summary={codexSummary!} onSwitchUser={onSwitchUser} />),
+  );
   await click("Switch user");
-  expect(onSwitchUser).toHaveBeenCalledWith(codex.instanceId);
+  expect(onSwitchUser).toHaveBeenLastCalledWith(codex.instanceId);
+
+  await act(async () =>
+    root.render(
+      <ProviderUsageBadgeDetails
+        summary={deepCodeSummary!}
+        onSwitchUser={onSwitchUser}
+        renderAccounts={(provider) => <div data-test-accounts>{provider.instanceId}</div>}
+      />,
+    ),
+  );
+  await click("Switch account");
+  expect(onSwitchUser).toHaveBeenLastCalledWith(deepCode.instanceId);
+  expect(document.querySelector("[data-test-accounts]")).toBeNull();
+});
+
+it("goes straight back to a single-login provider's sign-in while it runs", async () => {
+  const [summary] = deriveProviderUsageSummaries([codex], [], {}, Date.now());
+  const onShowAccountSwitch = vi.fn();
+  await act(async () =>
+    root.render(
+      <ProviderUsageBadgeDetails
+        summary={summary!}
+        renderAccounts={(provider) => <div data-test-accounts>{provider.instanceId}</div>}
+        activeSwitch={{
+          id: "switch-1",
+          instanceId: codex.instanceId,
+          driver: codex.driver,
+          status: "waiting_for_authentication",
+          authUrl: null,
+          message: null,
+          previousAccountLabel: null,
+          currentAccountLabel: null,
+          startedAt: codex.checkedAt,
+          updatedAt: codex.checkedAt,
+        }}
+        onShowAccountSwitch={onShowAccountSwitch}
+      />,
+    ),
+  );
+  await click("Finish signing in");
+  expect(onShowAccountSwitch).toHaveBeenCalledOnce();
   expect(document.querySelector("[data-test-accounts]")).toBeNull();
 });
 

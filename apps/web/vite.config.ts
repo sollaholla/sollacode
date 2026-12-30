@@ -163,6 +163,7 @@ const vibeGeometryTestProject = {
       "src/components/TypographyAndIcons.browser.tsx",
       "src/components/chat/RightPanelControls.browser.tsx",
       "src/components/chat/ModelPickerContent.browser.tsx",
+      "src/components/chat/ProviderAccountHistoryPanel.browser.tsx",
       "src/components/chat/WorkingTimelineRow.browser.tsx",
       "src/components/chat/SlotWaitTimelineRow.browser.tsx",
       "src/components/chat/TextingNudgeChip.browser.tsx",

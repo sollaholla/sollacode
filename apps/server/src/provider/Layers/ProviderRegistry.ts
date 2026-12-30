@@ -24,6 +24,8 @@
  */
 import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
+  ProviderAccountHistoryError,
+  type ProviderAccountHistoryImportEntry,
   ProviderDriverKind,
   ProviderUsageResetError,
   type ProviderInstanceId,
@@ -61,6 +63,18 @@ import {
   resolveProviderStatusCachePath,
   writeProviderStatusCache,
 } from "../providerStatusCache.ts";
+import {
+  forgetPastAccount,
+  importPastAccounts,
+  noteLiveAccountUsage,
+  observeCachedProviderAccount,
+  observeProviderAccount,
+  type ProviderAccountHistory,
+  readProviderAccountHistory,
+  usageReportPredatesAccount,
+  withProviderAccountHistory,
+  writeProviderAccountHistory,
+} from "../providerAccountHistory.ts";
 import type { ProviderInstance } from "../ProviderDriver.ts";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "../providerMaintenance.ts";
 import { withProviderSignInCommand } from "../providerSignIn.ts";
@@ -388,6 +402,15 @@ const buildSnapshotSource = (instance: ProviderInstance): ProviderSnapshotSource
   };
 };
 
+/**
+ * One value, so the two can only change together: a snapshot never shows an
+ * account as both signed in and past.
+ */
+interface RegistryState {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly accountHistory: ProviderAccountHistory;
+}
+
 export const ProviderRegistryLive = Layer.effect(
   ProviderRegistry,
   Effect.gen(function* () {
@@ -403,10 +426,10 @@ export const ProviderRegistryLive = Layer.effect(
       PubSub.shutdown,
     );
 
-    // Boot-only: hydrate `providersRef` from the on-disk per-instance
+    // Boot-only: hydrate `registryStateRef` from the on-disk per-instance
     // cache so the UI has something to render during the first refresh.
     // Instances added post-boot skip this path; their first entry in
-    // `providersRef` comes from the reactive `syncLiveSources` pass
+    // `registryStateRef` comes from the reactive `syncLiveSources` pass
     // below.
     const bootInstances = yield* instanceRegistry.listInstances;
     const bootSources = bootInstances.map(buildSnapshotSource);
@@ -470,7 +493,24 @@ export const ProviderRegistryLive = Layer.effect(
         ),
       ),
     );
-    const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>(cachedProviders);
+    const accountHistoryPath = path.join(config.stateDir, "provider-account-history.json");
+    const bootAccountHistory = yield* readProviderAccountHistory(accountHistoryPath).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+    );
+    const savedAccountHistoryRef = yield* Ref.make(bootAccountHistory);
+    const caughtUpAccountHistory = cachedProviders.reduce(
+      observeCachedProviderAccount,
+      bootAccountHistory,
+    );
+    const registryStateRef = yield* Ref.make<RegistryState>({
+      providers: cachedProviders.map((provider) =>
+        withProviderAccountHistory(caughtUpAccountHistory, provider),
+      ),
+      accountHistory: caughtUpAccountHistory,
+    });
+    const getProviders = Ref.get(registryStateRef).pipe(Effect.map((state) => state.providers));
+    // Writes one history at a time, so an older one can't land last.
+    const accountHistorySaveLock = yield* Semaphore.make(1);
     // The last usage reset for each instance: used here, on a connected
     // computer, or noticed from the account's own reads. Usage may fall only
     // across one of these. The evidence for the next one sits in the same Ref,
@@ -520,11 +560,12 @@ export const ProviderRegistryLive = Layer.effect(
         );
       });
 
-    const applyProviderUpdateState = Effect.fn("applyProviderUpdateState")(function* (
+    const withMaintenanceActionStates = (
       provider: ServerProvider,
-    ) {
-      const maintenanceActionStates = yield* Ref.get(maintenanceActionStatesRef);
-      const actions = maintenanceActionStates.get(provider.instanceId);
+      actions:
+        | Partial<Record<ProviderMaintenanceActionKind, ServerProviderUpdateState>>
+        | undefined,
+    ): ServerProvider => {
       const {
         updateState: _updateState,
         installState: _installState,
@@ -537,7 +578,7 @@ export const ProviderRegistryLive = Layer.effect(
         ...(actions?.install ? { installState: actions.install } : {}),
         ...(actions?.uninstall ? { uninstallState: actions.uninstall } : {}),
       };
-    });
+    };
 
     /**
      * Re-attach the guard reading after a refresh. Provider snapshots are
@@ -560,63 +601,66 @@ export const ProviderRegistryLive = Layer.effect(
     const applyVolatileProviderState = Effect.fn("applyVolatileProviderState")(function* (
       provider: ServerProvider,
     ) {
+      const actions = (yield* Ref.get(maintenanceActionStatesRef)).get(provider.instanceId);
       return withProviderSignInCommand(
-        yield* applyAccountSwitchSupport(yield* applyProviderUpdateState(provider)),
+        yield* applyAccountSwitchSupport(withMaintenanceActionStates(provider, actions)),
       );
     });
 
-    const upsertProviders = Effect.fn("upsertProviders")(function* (
-      nextProviders: ReadonlyArray<ServerProvider>,
+    const saveAccountHistory = accountHistorySaveLock
+      .withPermits(1)(
+        Effect.gen(function* () {
+          const { accountHistory } = yield* Ref.get(registryStateRef);
+          if (accountHistory === (yield* Ref.get(savedAccountHistoryRef))) return;
+          yield* writeProviderAccountHistory(accountHistoryPath, accountHistory);
+          yield* Ref.set(savedAccountHistoryRef, accountHistory);
+        }),
+      )
+      .pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.catch((error) =>
+          Effect.logWarning("provider account history could not be saved", { error }),
+        ),
+      );
+
+    /**
+     * Applies one change to the current providers, then persists and publishes
+     * what came out of it. `change` sees the state as it is at that moment, so
+     * it can't write back a provider that has moved on since it was read.
+     */
+    const commitProviders = Effect.fn("commitProviders")(function* (
+      change: (state: RegistryState) => {
+        readonly updated: ReadonlyArray<ServerProvider>;
+        readonly accountHistory: ProviderAccountHistory;
+      },
       options?: {
         readonly publish?: boolean;
         readonly persist?: boolean;
-        readonly replace?: boolean;
       },
     ) {
-      const nextProvidersWithUpdateState = yield* Effect.forEach(
-        nextProviders,
-        applyVolatileProviderState,
-        {
-          concurrency: "unbounded",
-        },
-      );
-      const usageTracks = yield* Ref.get(usageTracksRef);
       const [previousProviders, providers, providersToPersist] = yield* Ref.modify(
-        providersRef,
-        (previousProviders) => {
-          const mergedProviders = new Map(
-            previousProviders.map((provider) => [snapshotInstanceKey(provider), provider] as const),
+        registryStateRef,
+        (state) => {
+          const { updated, accountHistory } = change(state);
+          const byInstance = new Map(
+            state.providers.map((provider) => [snapshotInstanceKey(provider), provider] as const),
           );
-          const updatedKeys = new Set<ProviderInstanceId>();
-
-          for (const provider of nextProvidersWithUpdateState) {
-            const key = snapshotInstanceKey(provider);
-            updatedKeys.add(key);
-            const previous = mergedProviders.get(key);
-            const reset = usageTracks.get(key)?.reset;
-            const windowsJustReset = isFirstReadingAfterReset(
-              reset?.at,
-              previous?.accountUsageReportedAt,
-              provider.accountUsageReportedAt,
-            )
-              ? reset?.windows
-              : undefined;
-            mergedProviders.set(
-              key,
-              options?.replace === true
-                ? provider
-                : mergeProviderSnapshot(previous, provider, {
-                    claudeUsage:
-                      windowsJustReset === "all" ? "replace" : (windowsJustReset ?? "higher"),
-                  }),
+          const updatedKeys = new Set(updated.map(snapshotInstanceKey));
+          for (const provider of updated) {
+            byInstance.set(
+              snapshotInstanceKey(provider),
+              withProviderAccountHistory(accountHistory, provider),
             );
           }
-
-          const providers = orderProviderSnapshots([...mergedProviders.values()]);
+          const providers = orderProviderSnapshots([...byInstance.values()]);
           const providersToPersist = providers.filter((provider) =>
             updatedKeys.has(snapshotInstanceKey(provider)),
           );
-          return [[previousProviders, providers, providersToPersist] as const, providers];
+          return [
+            [state.providers, providers, providersToPersist] as const,
+            { providers, accountHistory },
+          ];
         },
       );
 
@@ -635,6 +679,59 @@ export const ProviderRegistryLive = Layer.effect(
       return providers;
     });
 
+    const mergeUsageAwareSnapshot = (
+      previous: ServerProvider | undefined,
+      provider: ServerProvider,
+      usageTracks: ReadonlyMap<ProviderInstanceId, ClaudeUsageTrack>,
+    ): ServerProvider => {
+      const reset = usageTracks.get(snapshotInstanceKey(provider))?.reset;
+      const windowsJustReset = isFirstReadingAfterReset(
+        reset?.at,
+        previous?.accountUsageReportedAt,
+        provider.accountUsageReportedAt,
+      )
+        ? reset?.windows
+        : undefined;
+      return mergeProviderSnapshot(previous, provider, {
+        claudeUsage: windowsJustReset === "all" ? "replace" : (windowsJustReset ?? "higher"),
+      });
+    };
+
+    const upsertProviders = Effect.fn("upsertProviders")(function* (
+      nextProviders: ReadonlyArray<ServerProvider>,
+      options?: {
+        readonly publish?: boolean;
+        readonly persist?: boolean;
+        readonly replace?: boolean;
+        /** These come from the providers' own checks, which say who is signed in. */
+        readonly checked?: boolean;
+      },
+    ) {
+      const nextProvidersWithUpdateState = yield* Effect.forEach(
+        nextProviders,
+        applyVolatileProviderState,
+        {
+          concurrency: "unbounded",
+        },
+      );
+      const usageTracks = yield* Ref.get(usageTracksRef);
+      return yield* commitProviders((state) => {
+        let accountHistory = state.accountHistory;
+        const updated = nextProvidersWithUpdateState.map((provider) => {
+          if (options?.replace === true) return provider;
+          const previous = state.providers.find(
+            (candidate) => candidate.instanceId === provider.instanceId,
+          );
+          const merged = mergeUsageAwareSnapshot(previous, provider, usageTracks);
+          if (options?.checked === true) {
+            accountHistory = observeProviderAccount(accountHistory, provider, merged);
+          }
+          return merged;
+        });
+        return { updated, accountHistory };
+      }, options);
+    });
+
     /**
      * Checks a Claude driver's own reading for a reset that was used outside
      * Solla Code. Driver snapshots carry full reads only; running turns report
@@ -644,7 +741,7 @@ export const ProviderRegistryLive = Layer.effect(
       if (provider.driver !== ProviderDriverKind.make("claudeAgent")) return;
       const readAt = Date.parse(provider.accountUsageReportedAt ?? "");
       if (provider.accountUsage === undefined || !Number.isFinite(readAt)) return;
-      const shown = (yield* Ref.get(providersRef)).find(
+      const shown = (yield* getProviders).find(
         (candidate) => candidate.instanceId === provider.instanceId,
       );
       if (shown?.accountUsage === undefined) return;
@@ -669,7 +766,9 @@ export const ProviderRegistryLive = Layer.effect(
       },
     ) {
       yield* trackUsageRead(provider);
-      return yield* upsertProviders([provider], options);
+      const providers = yield* upsertProviders([provider], { ...options, checked: true });
+      yield* saveAccountHistory;
+      return providers;
     });
 
     const setProviderMaintenanceActionState = Effect.fn("setProviderMaintenanceActionState")(
@@ -696,18 +795,16 @@ export const ProviderRegistryLive = Layer.effect(
           return next;
         });
 
-        const existingProviders = yield* Ref.get(providersRef);
-        const matchingProvider = existingProviders.find(
-          (candidate) => candidate.instanceId === input.instanceId,
+        const actions = (yield* Ref.get(maintenanceActionStatesRef)).get(input.instanceId);
+        return yield* commitProviders(
+          (state) => ({
+            updated: state.providers
+              .filter((provider) => provider.instanceId === input.instanceId)
+              .map((provider) => withMaintenanceActionStates(provider, actions)),
+            accountHistory: state.accountHistory,
+          }),
+          { persist: false },
         );
-        if (!matchingProvider) {
-          return existingProviders;
-        }
-
-        const nextProvider = yield* applyProviderUpdateState(matchingProvider);
-        return yield* upsertProviders([nextProvider], {
-          persist: false,
-        });
       },
     );
 
@@ -728,7 +825,7 @@ export const ProviderRegistryLive = Layer.effect(
       return yield* Effect.forEach(sources, (source) => refreshOneSource(source), {
         concurrency: "unbounded",
         discard: true,
-      }).pipe(Effect.andThen(Ref.get(providersRef)));
+      }).pipe(Effect.andThen(getProviders));
     });
 
     const refresh = Effect.fn("refresh")(function* (provider?: ProviderDriverKind) {
@@ -742,7 +839,7 @@ export const ProviderRegistryLive = Layer.effect(
         (candidate) => candidate.instanceId === defaultInstanceId,
       );
       if (!providerSource) {
-        return yield* Ref.get(providersRef);
+        return yield* getProviders;
       }
       return yield* refreshOneSource(providerSource);
     });
@@ -765,7 +862,7 @@ export const ProviderRegistryLive = Layer.effect(
     });
     const refreshStale = Effect.fn("refreshStale")(function* (maxAgeMs: number, onConnect = false) {
       const nowMs = yield* Clock.currentTimeMillis;
-      const providers = yield* Ref.get(providersRef);
+      const providers = yield* getProviders;
       const sources = yield* getLiveSources;
       const stale = sources.filter((source) => {
         const provider = providers.find((candidate) => candidate.instanceId === source.instanceId);
@@ -785,7 +882,7 @@ export const ProviderRegistryLive = Layer.effect(
         concurrency: "unbounded",
         discard: true,
       });
-      return yield* Ref.get(providersRef);
+      return yield* getProviders;
     });
 
     const refreshInstance = Effect.fn("refreshInstance")(function* (
@@ -794,7 +891,7 @@ export const ProviderRegistryLive = Layer.effect(
       const sources = yield* getLiveSources;
       const providerSource = sources.find((candidate) => candidate.instanceId === instanceId);
       if (!providerSource) {
-        return yield* Ref.get(providersRef);
+        return yield* getProviders;
       }
       return yield* refreshOneSource(providerSource);
     });
@@ -848,7 +945,7 @@ export const ProviderRegistryLive = Layer.effect(
       readonly email: string | null;
     }) {
       const email = input.email?.trim().toLocaleLowerCase() || null;
-      const matching = (yield* Ref.get(providersRef)).filter(
+      const matching = (yield* getProviders).filter(
         (provider) =>
           provider.enabled &&
           provider.driver === input.driver &&
@@ -871,13 +968,8 @@ export const ProviderRegistryLive = Layer.effect(
       readonly driver: ProviderDriverKind;
       readonly accountUsage: unknown;
       readonly reportedAt: string;
+      readonly turnStartedAt?: string | undefined;
     }) {
-      const providers = yield* Ref.get(providersRef);
-      const provider = providers.find((candidate) => candidate.instanceId === input.instanceId);
-      if (!provider || provider.driver !== input.driver) {
-        return providers;
-      }
-
       // Codex emits both account-wide and model-specific rate-limit events.
       // The provider card is account-wide state; recording a model bucket here
       // overwrites that state until the next health refresh and makes usage
@@ -886,10 +978,11 @@ export const ProviderRegistryLive = Layer.effect(
         input.driver === ProviderDriverKind.make("codex") &&
         isCodexModelScopedUsage(input.accountUsage)
       ) {
-        return providers;
+        return yield* getProviders;
       }
 
-      const reset = (yield* Ref.get(usageTracksRef)).get(input.instanceId)?.reset;
+      const usageTracks = yield* Ref.get(usageTracksRef);
+      const reset = usageTracks.get(input.instanceId)?.reset;
       const reportedAtMs = Date.parse(input.reportedAt);
       // Just after a reset, a turn that started before it can still report the
       // old figure, so for a short while a live report may only lower the
@@ -902,18 +995,82 @@ export const ProviderRegistryLive = Layer.effect(
             ? "lower"
             : reset.windows
           : "higher";
-      return yield* upsertProviders([
-        {
-          ...provider,
-          accountUsage: mergeClaudeLiveUsage(
-            input.driver,
-            provider.accountUsage,
-            input.accountUsage,
-            hold,
+      return yield* commitProviders((state) => {
+        const provider = state.providers.find(
+          (candidate) => candidate.instanceId === input.instanceId,
+        );
+        if (
+          provider?.driver !== input.driver ||
+          usageReportPredatesAccount(provider.accountSince, input.turnStartedAt)
+        ) {
+          return { updated: [], accountHistory: state.accountHistory };
+        }
+        const merged = mergeUsageAwareSnapshot(
+          provider,
+          {
+            ...provider,
+            accountUsage: mergeClaudeLiveUsage(
+              input.driver,
+              provider.accountUsage,
+              input.accountUsage,
+              hold,
+            ),
+            accountUsageReportedAt: input.reportedAt,
+          },
+          usageTracks,
+        );
+        return {
+          updated: [merged],
+          accountHistory: noteLiveAccountUsage(state.accountHistory, merged, input.turnStartedAt),
+        };
+      });
+    });
+
+    /**
+     * Changes the saved past accounts. The file is written first, so a change
+     * that can't be saved is refused instead of undoing itself at a restart.
+     */
+    const changeAccountHistory = Effect.fn("changeAccountHistory")(
+      function* (change: (state: RegistryState) => ProviderAccountHistory) {
+        const state = yield* Ref.get(registryStateRef);
+        const planned = change(state);
+        if (planned === state.accountHistory) return;
+        yield* writeProviderAccountHistory(accountHistoryPath, planned).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.mapError(
+            (cause) =>
+              new ProviderAccountHistoryError({
+                reason: "The account history could not be saved on this computer.",
+                cause,
+              }),
           ),
-          accountUsageReportedAt: input.reportedAt,
-        },
-      ]);
+        );
+        yield* Ref.set(savedAccountHistoryRef, planned);
+        yield* commitProviders(
+          (latest) => ({ updated: latest.providers, accountHistory: change(latest) }),
+          { persist: false },
+        );
+      },
+      accountHistorySaveLock.withPermits(1),
+      Effect.uninterruptible,
+    );
+
+    const forgetAccount = (input: {
+      readonly instanceId: ProviderInstanceId;
+      readonly accountId: string;
+    }) =>
+      changeAccountHistory((state) =>
+        forgetPastAccount(state.accountHistory, input.instanceId, input.accountId),
+      );
+
+    const importAccountHistory = Effect.fn("importAccountHistory")(function* (
+      accounts: ReadonlyArray<ProviderAccountHistoryImportEntry>,
+    ) {
+      const now = yield* DateTime.now;
+      yield* changeAccountHistory((state) =>
+        importPastAccounts(state.accountHistory, accounts, state.providers, now),
+      );
     });
 
     const getProviderMaintenanceCapabilitiesForInstance = Effect.fn(
@@ -935,11 +1092,11 @@ export const ProviderRegistryLive = Layer.effect(
      * `ProviderInstanceRegistry` and:
      *   - subscribe to each newly-added or rebuilt instance's
      *     `streamChanges` (so periodic + enrichment refreshes land in
-     *     `providersRef`);
+     *     `registryStateRef`);
      *   - read each newly-added/rebuilt instance's current snapshot after
      *     subscribing, closing the race with its independently-running
      *     background startup probe;
-     *   - prune `providersRef` of instances that no longer exist.
+     *   - prune `registryStateRef` of instances that no longer exist.
      *
      * Provider refreshes are owned by each managed provider and never run
      * on this layer's construction path. Consumers see cached or pending
@@ -1026,17 +1183,14 @@ export const ProviderRegistryLive = Layer.effect(
 
         // Drop aggregator state for instances that have disappeared —
         // otherwise the UI would keep rendering ghosts.
-        const [previousProviders, providers] = yield* Ref.modify(
-          providersRef,
-          (previousProviders) => {
-            const providers = orderProviderSnapshots(
-              previousProviders.filter((provider) =>
-                knownInstanceIds.has(snapshotInstanceKey(provider)),
-              ),
-            );
-            return [[previousProviders, providers] as const, providers];
-          },
-        );
+        const [previousProviders, providers] = yield* Ref.modify(registryStateRef, (state) => {
+          const providers = orderProviderSnapshots(
+            state.providers.filter((provider) =>
+              knownInstanceIds.has(snapshotInstanceKey(provider)),
+            ),
+          );
+          return [[state.providers, providers] as const, { ...state, providers }];
+        });
         if (haveProvidersChanged(previousProviders, providers)) {
           yield* PubSub.publish(changesPubSub, providers);
         }
@@ -1065,10 +1219,13 @@ export const ProviderRegistryLive = Layer.effect(
       }),
     );
 
-    // Seed `providersRef` with the boot-time fallback snapshots so
+    // The status cache is about to be overwritten with pending snapshots, which
+    // don't say who was signed in.
+    yield* saveAccountHistory;
+    // Seed `registryStateRef` with the boot-time fallback snapshots so
     // consumers calling `getProviders` immediately after layer build see
     // a populated list — even before the first `syncLiveSources` refresh
-    // resolves. Cached snapshots (already in `providersRef`) merge with
+    // resolves. Cached snapshots (already in `registryStateRef`) merge with
     // these via `upsertProviders` so on-disk state wins where present
     // and pending fallbacks fill the gaps.
     yield* upsertProviders(fallbackProviders, { publish: false });
@@ -1084,7 +1241,7 @@ export const ProviderRegistryLive = Layer.effect(
     // and `forkScoped` only schedules the fibre — so a reconcile that
     // published between "fibre scheduled" and "fibre starts running"
     // was dropped, which made any settings change that replaced an
-    // instance never propagate to the aggregator's `providersRef`.)
+    // instance never propagate to the aggregator's `registryStateRef`.)
     // Subscribe to registry mutations BEFORE running the initial sync.
     // `subscribeChanges` acquires the `PubSub.Subscription` synchronously
     // in this fibre; the subscription is registered with the PubSub the
@@ -1099,7 +1256,7 @@ export const ProviderRegistryLive = Layer.effect(
     // schedules the consumer fibre — so a reconcile that published
     // between "fibre scheduled" and "fibre starts running + subscribes"
     // was dropped, which made any settings change that replaced an
-    // instance never propagate to the aggregator's `providersRef`.)
+    // instance never propagate to the aggregator's `registryStateRef`.)
     const instanceChanges = yield* instanceRegistry.subscribeChanges;
     // Initial sync attaches subscriptions and snapshots current state for
     // every instance present at boot. Provider probes are already running in
@@ -1123,11 +1280,11 @@ export const ProviderRegistryLive = Layer.effect(
       yield* Effect.logError("provider registry refresh failed; preserving cached providers", {
         cause: Cause.pretty(cause),
       });
-      return yield* Ref.get(providersRef);
+      return yield* getProviders;
     });
 
     return {
-      getProviders: Ref.get(providersRef),
+      getProviders,
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
@@ -1137,6 +1294,8 @@ export const ProviderRegistryLive = Layer.effect(
       consumeUsageReset,
       applyUsageResetNotice,
       recordAccountUsage,
+      forgetPastAccount: forgetAccount,
+      importAccountHistory,
       getProviderMaintenanceCapabilitiesForInstance,
       setProviderMaintenanceActionState,
       get streamChanges() {

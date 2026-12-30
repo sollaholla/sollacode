@@ -212,7 +212,7 @@ export function ChatViewTimelinePane({
   } = rightPanel;
   const {
     onImplementTimelinePlan,
-    renderUsageClaudeAccounts,
+    renderUsageAccounts,
     onExpandTimelineImage,
     onTimelineCompactAndContinue,
     onTimelineResumeIncompleteTurn,
@@ -275,7 +275,7 @@ export function ChatViewTimelinePane({
             onRefreshProvider={refreshProviderUsage}
             onSwitchUser={requestProviderAccountSwitch}
             onUseReset={redeemProviderUsageReset}
-            renderAccounts={renderUsageClaudeAccounts}
+            renderAccounts={renderUsageAccounts}
             activeSwitch={providerAccountSwitch}
             onShowAccountSwitch={showProviderAccountSwitch}
           />

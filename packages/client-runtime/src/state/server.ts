@@ -532,6 +532,20 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => `${environmentId}:${input.instanceId}`,
       },
     }),
+    forgetProviderPastAccount: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:forget-provider-past-account",
+      tag: WS_METHODS.serverForgetProviderPastAccount,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          `${environmentId}:${input.instanceId}:${input.accountId}`,
+      },
+    }),
+    importProviderAccountHistory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:import-provider-account-history",
+      tag: WS_METHODS.serverImportProviderAccountHistory,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     startProviderAccountSwitch: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:start-provider-account-switch",
       tag: WS_METHODS.serverStartProviderAccountSwitch,

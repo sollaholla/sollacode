@@ -101,7 +101,7 @@ export function ChatViewPaneOverlays({
     setPendingUsageLockedSwitch,
     resumeUsageLockedChoices,
     applySimilarConfigChoices,
-    renderUsageClaudeAccounts,
+    renderUsageAccounts,
     onExpandTimelineImage,
   } = actions;
 
@@ -218,7 +218,7 @@ export function ChatViewPaneOverlays({
         authenticationPaused={activeProviderAuthenticationPaused}
         onClose={clearPendingProviderAccountSwitch}
         onConfirm={confirmProviderAccountSwitch}
-        renderClaudeAccounts={renderUsageClaudeAccounts}
+        renderClaudeAccounts={renderUsageAccounts}
       />
 
       <SwitchUsageLockedThreadsDialog

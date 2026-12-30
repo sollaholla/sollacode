@@ -2593,6 +2593,40 @@ describe("provider usage summaries", () => {
   });
 });
 
+describe("usage read before the current account signed in", () => {
+  it("is never counted as the current account's", () => {
+    const provider: ServerProvider = {
+      ...makeProvider("codex", "codex", "new@example.com"),
+      accountSince: "2026-07-29T15:00:00.000Z",
+      pastAccounts: [
+        {
+          id: "past-1",
+          email: "old@example.com",
+          windows: [{ key: "weekly", label: "Weekly", usedPercent: 97, resetAt: null }],
+          usageReportedAt: "2026-07-29T14:50:00.000Z",
+          lastSignedInAt: "2026-07-29T14:55:00.000Z",
+        },
+      ],
+    };
+    const weekly = (usedPercent: number) => ({
+      rateLimits: { secondary: { usedPercent, windowDurationMins: 10_080 } },
+    });
+    const before = usageActivity(
+      "before",
+      "codex",
+      "codex",
+      weekly(97),
+      "2026-07-29T14:50:00.000Z",
+    );
+    const after = usageActivity("after", "codex", "codex", weekly(4), "2026-07-29T15:10:00.000Z");
+    expect(deriveProviderUsageReports([provider], [before])).toEqual({});
+    const [unread] = deriveProviderUsageSummaries([provider], [before], {});
+    expect(unread?.windows).toEqual([]);
+    const [summary] = deriveProviderUsageSummaries([provider], [before, after], {});
+    expect(summary?.windows).toEqual([expect.objectContaining({ key: "weekly", usedPercent: 4 })]);
+  });
+});
+
 describe("resolveUsageWindowElapsedPercent", () => {
   const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
   // A window that started at t=0 and resets five hours later.
