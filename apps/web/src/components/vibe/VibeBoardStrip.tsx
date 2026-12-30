@@ -45,7 +45,9 @@ export function vibeBoardStripActionClass(tone: VibeBoardStripTone): string {
  * One of the full-width strips stacked at the top of the Vibe board: steering, a stuck
  * scheduler, a queue hold, items needing attention, and work ready to ship.
  *
- * The detail sits beside the title where there is room and below it otherwise.
+ * The detail sits beside the title only when each of its sentences fits there on one line, and
+ * below it otherwise. A detail that may be cut short stays beside the title down to 18rem.
+ * The actions drop below the text rather than take more than half the strip from it.
  */
 export function VibeBoardStrip({
   tone,
@@ -84,7 +86,7 @@ export function VibeBoardStrip({
         className,
       )}
     >
-      <div className="flex min-w-0 max-w-full flex-[1_1_14rem] flex-col gap-1.5">
+      <div className="flex min-w-0 max-w-full flex-[1_1_max(14rem,50%)] flex-col gap-1.5">
         <div
           className="flex min-w-0 items-start gap-2"
           {...(statusLabel === undefined ? {} : { role: "status", "aria-label": statusLabel })}
@@ -106,8 +108,10 @@ export function VibeBoardStrip({
                 data-slot="vibe-board-strip-detail"
                 title={detailFullText}
                 className={cn(
-                  "min-w-0 flex-[1_1_18rem] wrap-anywhere",
-                  detailFullText !== undefined && "line-clamp-2 md:line-clamp-1",
+                  "min-w-0 wrap-anywhere",
+                  detailFullText === undefined
+                    ? "flex-auto"
+                    : "line-clamp-2 flex-[1_1_18rem] md:line-clamp-1",
                   colors.detail,
                 )}
               >
