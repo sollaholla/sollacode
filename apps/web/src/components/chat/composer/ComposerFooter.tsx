@@ -539,7 +539,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
     >
       <div
         inert={!!props.lockMessage}
-        className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 max-md:mx-0 max-md:-my-1 max-md:min-h-8 max-md:gap-1 max-md:px-0 max-md:py-1 pointer-coarse:mx-0 pointer-coarse:-my-1 pointer-coarse:min-h-8 pointer-coarse:gap-1 pointer-coarse:px-0 pointer-coarse:py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="-m-1 flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain p-1 max-md:mx-0 max-md:-my-1 max-md:min-h-8 max-md:gap-1 max-md:px-0 max-md:py-1 pointer-coarse:mx-0 pointer-coarse:-my-1 pointer-coarse:min-h-8 pointer-coarse:gap-1 pointer-coarse:px-0 pointer-coarse:py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {!props.canOpenProviderModelPicker ? (
           <Button
