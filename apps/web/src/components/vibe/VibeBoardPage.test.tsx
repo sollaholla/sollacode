@@ -5297,6 +5297,144 @@ describe("VibeBoardPage", () => {
     },
   );
 
+  defineTest.runIf(inBrowser)(
+    "browser geometry gives the text of the hold and stuck banners a comfortable width however long the ticket title is",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const capture = import.meta.env.VITE_CAPTURE_BOARD_STRIPS as string | undefined;
+      // Long enough to leave the detail a narrow column beside it at 1548px.
+      const longTitle =
+        "Invoice export · A report that crashes or is closed early loses its last pages and locks the file; save it twice";
+      const longestTitle = `${longTitle}, keep every line item in the order it was added, and check page breaks before sending`;
+      const blockerWith = (title: string): VibeItem => ({
+        ...stoppedPriorityMerge(),
+        title,
+        attention: {
+          kind: "merge-blocked",
+          message: "The release check of 3 tickets failed.",
+          at: "2026-12-16T11:00:00.000Z",
+        },
+      });
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const wasDark = document.documentElement.classList.contains("dark");
+      const { render, unmount } = renderBoard(container);
+      const oneLine = 17;
+      const problems: string[] = [];
+      try {
+        for (const width of [1548, 1280, 900, 800, 768, 430, 375, 320]) {
+          await act(async () => page.viewport(width, 700));
+          for (const length of [20, 50, 70, 90, longTitle.length, 140, longestTitle.length]) {
+            const blocker = blockerWith(longestTitle.slice(0, length).trim());
+            fixture.boardResult = AsyncResult.success({
+              ...makeSnapshot({ items: [blocker, makeItem("waiting", "queued")] }),
+              schedulerStall: {
+                since: "2026-12-10T08:03:25.000Z",
+                phase: "item" as const,
+                itemId: blocker.itemId,
+                itemStatus: "working" as const,
+              },
+            });
+            await render();
+            if (capture && length === longTitle.length && [1548, 800, 375].includes(width)) {
+              for (const theme of ["light", "dark"]) {
+                document.documentElement.classList.toggle("dark", theme === "dark");
+                await page.screenshot({
+                  element: container.querySelector('[data-testid="vibe-board-alerts"]')!,
+                  path: `../../../../../.solla-cache/board-strips/${capture}/long-title-${width}-${theme}.png`,
+                });
+              }
+            }
+
+            for (const name of ["queue-hold", "scheduler-stall"]) {
+              const strip = container.querySelector<HTMLElement>(
+                `[data-testid="vibe-${name}-banner"]`,
+              )!;
+              const slot = (key: string) =>
+                strip.querySelector<HTMLElement>(`[data-slot="vibe-board-strip-${key}"]`);
+              const check = (ok: boolean, problem: string) => {
+                if (!ok) problems.push(`${name} at ${width}px, ${length} characters: ${problem}`);
+              };
+              const title = slot("title")!;
+              const detail = slot("detail")!;
+              const titleBox = title.getBoundingClientRect();
+              const detailBox = detail.getBoundingClientRect();
+              const stripBox = strip.getBoundingClientRect();
+              const padding = Number.parseFloat(getComputedStyle(strip).paddingRight);
+              const innerRight = stripBox.right - padding;
+
+              // Beside the title only when each sentence fits on one line, otherwise under it.
+              const beside = detailBox.top < titleBox.bottom - 0.5;
+              const sentences = detail.children.length > 0 ? [...detail.children] : [detail];
+              const tallest = Math.max(
+                ...sentences.map((sentence) => sentence.getBoundingClientRect().height),
+              );
+              check(
+                !beside || (tallest <= oneLine && detailBox.left >= titleBox.right),
+                `the detail is squeezed to ${Math.round(detailBox.width)}px beside the title`,
+              );
+              // A short title still shares its row when there is room.
+              if (length === 20 && width === 1548) check(beside, "the detail left the title's row");
+
+              // The buttons never take more than half the strip from the text.
+              const column = strip.firstElementChild!.getBoundingClientRect();
+              check(
+                width < 768 || column.width >= (stripBox.width - 2 * padding) / 2 - 1,
+                `the text is squeezed to ${Math.round(column.width)}px beside the buttons`,
+              );
+
+              // Nothing spills out, and nothing is cut off without a way to read it.
+              for (const element of [document.documentElement, strip, detail, ...sentences]) {
+                check(
+                  element.scrollWidth <= element.clientWidth + 1 &&
+                    (element === document.documentElement ||
+                      element.scrollHeight <= element.clientHeight + 1),
+                  `${element.getAttribute("data-testid") ?? element.tagName} spills out`,
+                );
+              }
+              if (name === "queue-hold") {
+                check(titleBox.height <= 2 * oneLine, "the title takes more than two lines");
+                check(
+                  title.title === `Priority merge blocker · ${blocker.title}`,
+                  "the whole title is not shown on hover",
+                );
+              } else {
+                check(title.scrollHeight <= title.clientHeight + 1, "the title is cut off");
+              }
+
+              const buttons = [...(slot("actions")?.querySelectorAll("button") ?? [])].map(
+                (button) => button.getBoundingClientRect(),
+              );
+              check(buttons.length === (name === "queue-hold" ? 4 : 0), "buttons are missing");
+              for (const [index, box] of buttons.entries()) {
+                check(
+                  box.left >= stripBox.left + padding - 1 &&
+                    box.right <= innerRight + 1 &&
+                    box.top >= stripBox.top &&
+                    box.bottom <= stripBox.bottom,
+                  "a button leaves the strip",
+                );
+                const next = buttons[index + 1];
+                check(
+                  (next !== undefined && next.top === box.top) ||
+                    Math.abs(box.right - innerRight) <= 1,
+                  "a row of buttons does not end at the strip's right edge",
+                );
+              }
+            }
+          }
+        }
+        expect(problems).toEqual([]);
+      } finally {
+        document.documentElement.classList.toggle("dark", wasDark);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
   it("renders a single unified rose hold banner for working and merging priority merge blockers", async () => {
     const priorityBlocker: VibeItem = {
       ...makeItem("merge-blocker", "working"),
@@ -5334,7 +5472,9 @@ describe("VibeBoardPage", () => {
         const heading = holdRegion.querySelector(".font-semibold");
         expect(heading?.className).toContain("line-clamp-2");
         expect(heading?.className).toContain("wrap-anywhere");
-        expect(heading?.getAttribute("title")).toBeNull();
+        expect(heading?.getAttribute("title")).toBe(
+          "Priority merge blocker · Fix release conflict",
+        );
         expect(holdRegion.textContent).not.toContain("deploy blocker");
         expect(container.textContent).not.toContain("Inspect blocker");
 
