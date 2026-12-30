@@ -61,6 +61,16 @@ const signedIn = (minutes: number, email: string, usedPercent: number): ServerPr
   accountUsage: weekly(usedPercent),
   accountUsageReportedAt: at(minutes),
 });
+const withAuth = (minutes: number, auth: ServerProvider["auth"]): ServerProvider => ({
+  ...pending,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth,
+  checkedAt: at(minutes),
+});
+/** Codex names no account for an API key and reports no limits for it. */
+const API_KEY = { status: "authenticated", type: "apiKey", label: "OpenAI API Key" } as const;
 
 /** The real registry over one Codex login whose checks the test scripts. */
 const startRegistry = Effect.fn("startRegistry")(function* (baseDir: string) {
@@ -210,6 +220,46 @@ it.layer(NodeServices.layer)("ProviderRegistry account history", (it) => {
 
         yield* liveUsage(17, 6, at(16));
         assert.deepStrictEqual((yield* provider).accountUsage, weekly(6));
+      }),
+    ),
+  );
+
+  for (const signedOutFirst of [true, false]) {
+    it.effect(
+      `keeps a past account's usage away from an API key that replaced it${signedOutFirst ? " after a sign-out" : ""}`,
+      () =>
+        withBaseDir((baseDir) =>
+          Effect.gen(function* () {
+            const { check, liveUsage, provider } = yield* startRegistry(baseDir);
+            yield* check(signedIn(1, HOME, 90));
+            yield* check(signedIn(10, HOME, 95));
+            if (signedOutFirst) yield* check(withAuth(15, { status: "unauthenticated" }));
+            yield* check(withAuth(16, API_KEY));
+
+            // The turn that used up the account reports once more.
+            yield* liveUsage(17, 100, at(8));
+            const shown = yield* provider;
+            assert.deepStrictEqual(past(shown), [[HOME, 95]]);
+            assert.isUndefined(shown.accountUsage);
+            assert.isNull(
+              findProviderUsageLimit({ instanceId: codexId }, [shown], START + 17 * 60_000),
+            );
+          }),
+        ),
+    );
+  }
+
+  it.effect("keeps an API key's usage away from the account that replaced it", () =>
+    withBaseDir((baseDir) =>
+      Effect.gen(function* () {
+        const { check, liveUsage, provider } = yield* startRegistry(baseDir);
+        yield* check(withAuth(1, API_KEY));
+        yield* check(signedIn(10, HOME, 5));
+        yield* liveUsage(12, 100, at(8));
+        assert.deepStrictEqual((yield* provider).accountUsage, weekly(5));
+        // Nor is it saved as that account's last known usage.
+        yield* check(signedIn(15, WORK, 3));
+        assert.deepStrictEqual(past(yield* provider), [[HOME, 5]]);
       }),
     ),
   );

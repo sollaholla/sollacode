@@ -195,15 +195,17 @@ export function ProviderUsageBadgeDetails(props: {
           switchAccountLabel={
             canFinishSignIn && !renderAccounts
               ? "Finish signing in"
-              : provider.driver === "deepcode" || renderAccounts
-                ? isSingleLogin && !canSwitchThisProvider
+              : provider.driver === "deepcode" || (renderAccounts && !isSingleLogin)
+                ? "Switch account"
+                : renderAccounts && !canSwitchThisProvider
                   ? "Accounts"
-                  : "Switch account"
-                : providerNeedsAccountRepair(provider)
-                  ? "Repair sign-in"
-                  : provider.auth.status === "unauthenticated"
-                    ? "Sign in"
-                    : "Switch user"
+                  : providerNeedsAccountRepair(provider)
+                    ? "Repair sign-in"
+                    : provider.auth.status === "unauthenticated"
+                      ? "Sign in"
+                      : renderAccounts
+                        ? "Switch account"
+                        : "Switch user"
           }
           externalUsageLink={providerUsageExternalLink(provider.driver)}
           isRefreshing={isRefreshing}

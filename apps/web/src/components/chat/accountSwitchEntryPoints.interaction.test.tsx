@@ -104,6 +104,23 @@ it("shows a single-login provider's account list in place of usage, named after 
   expect(onSwitchUser).not.toHaveBeenCalled();
 });
 
+it.each([
+  { auth: { status: "unauthenticated" }, label: "Sign in" },
+  { auth: { status: "unknown", recovery: "repair-required" }, label: "Repair sign-in" },
+] as const)("says $label on the way to the list when that is what's needed", async (state) => {
+  const [summary] = deriveProviderUsageSummaries([{ ...codex, auth: state.auth }], [], {});
+  await act(async () =>
+    root.render(
+      <ProviderUsageBadgeDetails
+        summary={summary!}
+        renderAccounts={(provider) => <div data-test-accounts>{provider.instanceId}</div>}
+      />,
+    ),
+  );
+  await click(state.label);
+  expect(document.querySelector("[data-test-accounts]")?.textContent).toBe("codex");
+});
+
 it("offers the list without promising a switch when the app can't sign the provider in", async () => {
   const [summary] = deriveProviderUsageSummaries(
     [{ ...codex, supportsAccountSwitch: false }],

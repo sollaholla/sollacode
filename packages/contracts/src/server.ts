@@ -356,8 +356,9 @@ export const ServerProvider = Schema.Struct({
    */
   pastAccounts: Schema.optionalKey(Schema.Array(ServerProviderPastAccount)),
   /**
-   * When the current account was first seen after replacing a different one.
-   * Usage reported by work that began earlier belongs to the previous account.
+   * When another login's time here ended: the current one was first seen then,
+   * or one without an email signed out. Set for logins without an email too.
+   * Usage reported by work that began earlier belongs to the previous login.
    */
   accountSince: Schema.optionalKey(IsoDateTime),
 });

@@ -42,8 +42,18 @@ const InstanceAccountHistory = Schema.Struct({
   driver: ProviderDriverKind,
   /** The account the provider last named, until it signs out or is replaced. */
   current: Schema.NullOr(ServerProviderPastAccount),
-  /** Outlives `current`, so a sign-in after a sign-out is known to be a different account. */
-  lastAccountId: Schema.NullOr(Schema.String),
+  /**
+   * The login last seen, to tell when another one takes over. A named one
+   * outlives its sign-out: its email says whether it is the one coming back.
+   */
+  lastLogin: Schema.NullOr(
+    Schema.Struct({
+      /** Null for a login the provider gives no email for, such as an API key. */
+      accountId: Schema.NullOr(Schema.String),
+      /** The provider's word for the kind of login, such as `chatgpt` or `apiKey`. */
+      type: Schema.NullOr(Schema.String),
+    }),
+  ),
   accountSince: Schema.NullOr(IsoDateTime),
   past: Schema.Array(ServerProviderPastAccount),
   /** Ids the person removed. An import from another browser must not restore them. */
@@ -99,12 +109,17 @@ const entryFor = (
     : {
         driver: provider.driver,
         current: null,
-        lastAccountId: null,
+        lastLogin: null,
         accountSince: null,
         past: [],
         forgotten: [],
       };
 };
+
+const withCurrentInPast = (entry: InstanceAccountHistory): InstanceAccountHistory =>
+  entry.current === null
+    ? entry
+    : { ...entry, current: null, past: mostRecentFirst([entry.current, ...entry.past]) };
 
 interface UsageReading {
   readonly windows: ReadonlyArray<ServerProviderPastAccountWindow>;
@@ -157,7 +172,8 @@ const withUsage = (
  *
  * `checked` is the check itself and `merged` the provider as shown after it.
  * Only the check says who is signed in: `merged` can carry an earlier account
- * through a failed check. Anything the check doesn't settle changes nothing.
+ * through a failed check. A failed or unclear check changes nothing. A login
+ * without an email is never listed, but still ends the one before it.
  */
 export const observeProviderAccount = (
   history: ProviderAccountHistory,
@@ -166,20 +182,38 @@ export const observeProviderAccount = (
 ): ProviderAccountHistory => {
   if (!isSingleLoginDriver(checked.driver) || !checked.enabled) return history;
   const entry = entryFor(history, checked);
+  const { lastLogin } = entry;
 
-  if (checked.auth.status === "unauthenticated" && checked.installed && entry.current !== null) {
+  if (checked.auth.status === "unauthenticated") {
+    const unnamed = lastLogin?.accountId === null;
+    if (!checked.installed || (entry.current === null && !unnamed)) return history;
     return {
       ...history,
       [checked.instanceId]: {
-        ...entry,
-        current: null,
-        past: mostRecentFirst([entry.current, ...entry.past]),
+        ...withCurrentInPast(entry),
+        // Nothing would tell this login from the next one, so it ends here.
+        ...(unnamed ? { lastLogin: null, accountSince: checked.checkedAt } : {}),
       },
     };
   }
+  if (checked.auth.status !== "authenticated") return history;
 
-  const email = checked.auth.status === "authenticated" ? accountEmail(checked.auth.email) : null;
-  if (email === null) return history;
+  const type = boundedText(checked.auth.type) ?? null;
+  const email = accountEmail(checked.auth.email);
+  if (email === null) {
+    const sameType = lastLogin?.type === type;
+    if (sameType && lastLogin?.accountId === null) return history;
+    return {
+      ...history,
+      [checked.instanceId]: {
+        // Of the same type, it may be the named account with its email missing:
+        // not one to list as past, but not one to credit with its usage either.
+        ...(sameType ? entry : withCurrentInPast(entry)),
+        lastLogin: { accountId: null, type },
+        accountSince: lastLogin === null ? entry.accountSince : checked.checkedAt,
+      },
+    };
+  }
 
   const id = providerPastAccountId(checked.instanceId, email);
   const known =
@@ -203,11 +237,9 @@ export const observeProviderAccount = (
     [checked.instanceId]: {
       ...entry,
       current,
-      lastAccountId: id,
+      lastLogin: { accountId: id, type },
       accountSince:
-        entry.lastAccountId === null || entry.lastAccountId === id
-          ? entry.accountSince
-          : checked.checkedAt,
+        lastLogin === null || lastLogin.accountId === id ? entry.accountSince : checked.checkedAt,
       past: mostRecentFirst([...replaced, ...entry.past].filter((account) => account.id !== id)),
       forgotten: entry.forgotten.filter((forgotten) => forgotten !== id),
     },
@@ -223,8 +255,9 @@ export const observeCachedProviderAccount = (
   cached: ServerProvider,
 ): ProviderAccountHistory => {
   const checkedMs = Date.parse(cached.checkedAt);
-  const { current } = entryFor(history, cached);
-  if (current !== null && checkedMs < Date.parse(current.lastSignedInAt)) return history;
+  const { accountSince, current } = entryFor(history, cached);
+  const isOlderThan = (seen: string | null | undefined) => checkedMs < Date.parse(seen ?? "");
+  if (isOlderThan(current?.lastSignedInAt) || isOlderThan(accountSince)) return history;
   // Usage newer than the check came from a turn, and the login may have been
   // changed outside the app in between.
   const { accountUsage: _accountUsage, ...withoutUsage } = cached;
@@ -233,8 +266,8 @@ export const observeCachedProviderAccount = (
 };
 
 /**
- * Whether a usage report came from work that began before the current account
- * replaced a different one. Such a report is about the previous account.
+ * Whether a usage report came from work that began before the current login
+ * replaced another one. Such a report is about the previous login.
  */
 export const usageReportPredatesAccount = (
   accountSince: string | null | undefined,

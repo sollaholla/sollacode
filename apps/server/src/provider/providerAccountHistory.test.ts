@@ -73,6 +73,8 @@ const check = (
 });
 const signedIn = (email: string, label = "ChatGPT Plus") =>
   ({ status: "authenticated", type: "chatgpt", label, email }) as const;
+/** Codex names no account for an API key. */
+const API_KEY = { status: "authenticated", type: "apiKey", label: "OpenAI API Key" } as const;
 const SIGNED_OUT = { status: "unauthenticated" } as const;
 const UNKNOWN = { status: "unknown" } as const;
 
@@ -132,10 +134,6 @@ describe("observeProviderAccount", () => {
     const before = observe([check(0, signedIn(HOME), 40)]);
     assert.strictEqual(observe([check(5, UNKNOWN)], before), before);
     assert.strictEqual(
-      observe([check(5, { status: "authenticated", type: "apiKey" })], before),
-      before,
-    );
-    assert.strictEqual(
       observe([check(5, SIGNED_OUT, undefined, { enabled: false })], before),
       before,
     );
@@ -149,6 +147,51 @@ describe("observeProviderAccount", () => {
         (account) => [account.email, account.lastSignedInAt],
       ),
       [[HOME, at(0)]],
+    );
+  });
+
+  it("ends an account's time when a login without an email replaces it, and lists only the account", () => {
+    const home = check(0, signedIn(HOME), 40);
+    const emails = (history: ProviderAccountHistory) =>
+      listed(history).past?.map((account) => account.email);
+    const onKey = observe([home, check(5, API_KEY)]);
+    assert.strictEqual(listed(onKey).since, at(5));
+    assert.deepStrictEqual(emails(onKey), [HOME]);
+    // The same kind of login, still there, or a check that can't say.
+    assert.strictEqual(observe([check(6, API_KEY), check(7, UNKNOWN)], onKey), onKey);
+
+    const backHome = observe([check(10, signedIn(HOME), 41)], onKey);
+    assert.deepStrictEqual(listed(backHome), { since: at(10), past: [] });
+
+    const afterSignOut = observe([home, check(5, SIGNED_OUT), check(6, API_KEY)]);
+    assert.strictEqual(listed(afterSignOut).since, at(6));
+    assert.deepStrictEqual(emails(afterSignOut), [HOME]);
+  });
+
+  it("doesn't take one login without an email for the next", () => {
+    const first = observe([check(0, API_KEY)]);
+    assert.deepStrictEqual(listed(first), { since: undefined, past: [] });
+    const signedOut = observe([check(5, SIGNED_OUT)], first);
+    assert.strictEqual(observe([check(6, SIGNED_OUT)], signedOut), signedOut);
+    assert.deepStrictEqual(listed(observe([check(10, API_KEY)], signedOut)), {
+      since: at(5),
+      past: [],
+    });
+    assert.strictEqual(
+      listed(observe([check(5, { status: "authenticated", type: "amazonBedrock" })], first)).since,
+      at(5),
+    );
+    assert.strictEqual(listed(observe([check(5, signedIn(HOME))], first)).since, at(5));
+  });
+
+  it("doesn't call an account past when its email may just be missing", () => {
+    const { email: _email, ...nameless } = signedIn(HOME);
+    const missing = observe([check(0, signedIn(HOME), 40), check(5, nameless)]);
+    assert.deepStrictEqual(listed(missing), { since: at(5), past: [] });
+    assert.deepStrictEqual(listed(observe([check(10, signedIn(HOME), 41)], missing)).past, []);
+    assert.deepStrictEqual(
+      listed(observe([check(10, API_KEY)], missing)).past?.map((account) => account.email),
+      [HOME],
     );
   });
 
@@ -200,8 +243,7 @@ describe("observeProviderAccount", () => {
       check(5, { status: "authenticated", type: "chatgpt" }),
       check(10, signedIn("Alex Doe")),
     ]);
-    assert.strictEqual(history, EMPTY_PROVIDER_ACCOUNT_HISTORY);
-    assert.deepStrictEqual(listed(history).past, []);
+    assert.deepStrictEqual(listed(history), { since: undefined, past: [] });
   });
 
   it("never keeps what one session spent as an account's usage", () => {
@@ -268,6 +310,8 @@ describe("observeCachedProviderAccount", () => {
       observeCachedProviderAccount(history, check(5, signedIn(HOME), 41)),
       history,
     );
+    const onKey = observe([check(20, API_KEY)], history);
+    assert.strictEqual(observeCachedProviderAccount(onKey, check(15, signedIn(WORK), 4)), onKey);
     // A turn reported 97% after the last check, by which time anyone could be signed in.
     const unconfirmed = observeCachedProviderAccount(
       history,

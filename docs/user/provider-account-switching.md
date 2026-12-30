@@ -76,7 +76,8 @@ account in use, with no second entry.
   doesn't sign anyone out. The account is listed again only if you sign in to it later and then
   switch away.
 - An account is listed only if the provider said whose it was, by its email. With an API key, or a
-  provider that doesn't name the account, there is nothing to list later.
+  provider that doesn't name the account, there is nothing to list later. Accounts used before you
+  moved to an API key stay listed.
 - Muse and OpenCode report what one session cost, not an account's limits, so their past accounts
   say **No usage saved**.
 - In **Settings → Providers**, the list is on the provider's card while that provider is turned on.

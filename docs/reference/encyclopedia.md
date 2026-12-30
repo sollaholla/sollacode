@@ -147,7 +147,7 @@ A provider instance's quota reading (`ServerProvider.accountUsage`), refreshed b
 
 #### Past account
 
-An account a single-login provider was signed in to before its current one, with its plan, last usage reading and last sign-in (`ServerProvider.pastAccounts`). It is history only: it can't be selected, and its reading never enters `accountUsage`, warnings or pacing. `accountSince` marks when the current account replaced a different one, so usage from work begun earlier isn't credited to it. Kept per provider instance in `provider-account-history.json` by [providerAccountHistory.ts](../../apps/server/src/provider/providerAccountHistory.ts), and never holds credentials. See [provider-account-switching.md](../user/provider-account-switching.md#providers-with-one-login).
+An account a single-login provider was signed in to before its current one, with its plan, last usage reading and last sign-in (`ServerProvider.pastAccounts`). It is history only: it can't be selected, and its reading never enters `accountUsage`, warnings or pacing. `accountSince` marks when the current login replaced another one, also when either gives no email (such as an API key), so usage from work begun earlier isn't credited to it. Kept per provider instance in `provider-account-history.json` by [providerAccountHistory.ts](../../apps/server/src/provider/providerAccountHistory.ts), and never holds credentials. See [provider-account-switching.md](../user/provider-account-switching.md#providers-with-one-login).
 
 #### First-run setup
 

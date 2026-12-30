@@ -344,6 +344,23 @@ function normalizeIdentityPart(value: string): string {
   return value.trim().toLocaleLowerCase().replace(/\s+/g, " ");
 }
 
+/** Sets off, in the key of a login without an email, when that login took over. */
+const LOGIN_SINCE = ":since:";
+
+/** Drops what earlier logins without an email left here: their keys never come back. */
+function withoutEarlierLogins(
+  entries: Readonly<Record<string, PersistedProviderUsageEntry>>,
+  accountKey: string,
+): Readonly<Record<string, PersistedProviderUsageEntry>> {
+  const loginOf = (key: string) => key.split(LOGIN_SINCE, 1)[0];
+  if (!accountKey.includes(LOGIN_SINCE)) return entries;
+  return Object.fromEntries(
+    Object.entries(entries).filter(
+      ([key]) => key === accountKey || loginOf(key) !== loginOf(accountKey),
+    ),
+  );
+}
+
 /**
  * Uses public account metadata or a server-generated opaque fingerprint.
  * Raw credentials, home paths and cookies are never persisted here.
@@ -366,10 +383,12 @@ export function providerUsageAccountKey(
   } else {
     // Labels describe plans/auth methods and can be shared by many accounts.
     // Without a provider-reported email, keep usage isolated to the configured
-    // instance because a cross-instance account match cannot be proven.
+    // instance because a cross-instance account match cannot be proven, and to
+    // this login, because the next one of its kind may be another account.
+    const since = provider.accountSince ? `${LOGIN_SINCE}${provider.accountSince}` : "";
     accountKey = `${provider.driver}:instance:${provider.instanceId}:type:${normalizeIdentityPart(
       provider.auth.type ?? "authenticated",
-    )}`;
+    )}${since}`;
   }
   // Provider accounts and instance IDs are not globally unique across hosts.
   // Scope persisted usage to its authoritative environment so a remote tab can
@@ -626,8 +645,9 @@ export const useProviderUsageStore = create<ProviderUsageState>((set) => ({
   byAccountKey: parseStoredEntries(),
   record: (entry) =>
     set((state) => {
-      const byAccountKey = mergeProviderUsageEntry(state.byAccountKey, entry);
-      if (byAccountKey === state.byAccountKey) return state;
+      const merged = mergeProviderUsageEntry(state.byAccountKey, entry);
+      if (merged === state.byAccountKey) return state;
+      const byAccountKey = withoutEarlierLogins(merged, entry.accountKey);
       persistEntries(byAccountKey);
       return { byAccountKey };
     }),
