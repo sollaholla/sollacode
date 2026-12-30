@@ -466,6 +466,48 @@ describe("MessagesTimeline mounted scroll ownership", () => {
     expect(toggle?.parentElement?.querySelector("[data-work-log-images]")).toBeNull();
   });
 
+  it("keeps the open work gallery stable while streaming and opens against the latest conversation", async () => {
+    const bounds = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(DOMRect.fromRect({ width: 390, height: 52 }));
+    onTestFinished(() => bounds.mockRestore());
+    const entries = Array.from({ length: 43 }, (_, index) => ({
+      id: `work-${index}`,
+      kind: "work",
+      createdAt,
+      entry: {
+        id: `image-${index}`,
+        createdAt,
+        label: "Image view",
+        tone: "tool",
+        readImagePath: `/workspace/frame-${index}.png`,
+      },
+    }));
+    const onImageExpand = vi.fn();
+    const props = buildProps({ onImageExpand, timelineEntries: entries.slice(0, 42) });
+    await renderTimeline(props);
+    const more = container.querySelector<HTMLButtonElement>('[aria-label="View all 41 images"]');
+    await act(async () => more!.click());
+    const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]')!;
+    const grid = dialog.querySelector<HTMLElement>(".grid")!;
+    expect(grid.querySelectorAll("img")).toHaveLength(24);
+    expect(dialog.classList.contains("sm:max-w-2xl")).toBe(true);
+    expect(grid.classList.contains("grid-cols-2")).toBe(true);
+    expect(grid.classList.contains("sm:grid-cols-3")).toBe(true);
+    const tile = grid.querySelector<HTMLButtonElement>('[aria-label="Open image: frame-7.png"]')!;
+    await act(async () => tile.querySelector("img")!.dispatchEvent(new Event("load")));
+    await renderTimeline(buildProps({ ...props, timelineEntries: entries }));
+    expect(container.querySelector('[aria-label="View all 42 images"]')).not.toBeNull();
+    expect(tile.isConnected).toBe(true);
+    expect(tile.disabled).toBe(false);
+    await act(async () => tile.click());
+    expect(onImageExpand).toHaveBeenCalledOnce();
+    expect(onImageExpand).toHaveBeenCalledWith({
+      index: 7,
+      images: expect.arrayContaining([expect.objectContaining({ name: "frame-42.png" })]),
+    });
+  });
+
   it("keeps one working timer ticking through disconnect and settles it on reconnect", async () => {
     vi.setSystemTime(new Date("2026-10-01T22:00:10Z"));
     const active = buildProps({ isWorking: true, activeTurnStartedAt: "2026-10-01T22:00:00Z" });

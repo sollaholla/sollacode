@@ -881,13 +881,7 @@ function WorkGroupToggleTimelineRow({
     <div className="min-w-0 py-0.5">
       {/* Images the earlier calls viewed sit above them, before the newest calls. */}
       {!row.expanded && row.images.length > 0 ? (
-        <CollapsedWorkLogImages
-          images={row.images}
-          environmentId={ctx.activeThreadEnvironmentId}
-          threadId={ctx.threadRef?.threadId ?? null}
-          onImageOpen={ctx.onOpenTimelineImage}
-          onImageUnavailable={ctx.onMarkImageUnavailable}
-        />
+        <CollapsedWorkLogImages images={row.images} />
       ) : null}
       {/* Plain inline text, like a link: the row is a quiet way back into the log. */}
       <button

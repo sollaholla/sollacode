@@ -697,6 +697,45 @@ describe("syncAriaHiddenInert", () => {
     expect(toastPortal.inert).toBe(false);
   });
 
+  it("notices a dialog revealed by an ancestor inside an isolated background", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const app = document.createElement("div");
+    app.id = "root";
+    const wrapper = document.createElement("div");
+    wrapper.hidden = true;
+    const inline = document.createElement("div");
+    const sheet = document.createElement("div");
+    for (const dialog of [inline, sheet]) {
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.append(document.createElement("button"));
+      makeVisible(dialog);
+    }
+    wrapper.append(inline);
+    app.append(wrapper);
+    document.body.append(app, sheet);
+    function Hook() {
+      useModalInertBackground();
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Hook)));
+      expect(app.inert).toBe(true);
+      wrapper.hidden = false;
+      await Promise.resolve();
+      expect(app.inert).toBe(false);
+      expect(sheet.inert).toBe(true);
+      wrapper.hidden = true;
+      await Promise.resolve();
+      expect(sheet.inert).toBe(false);
+      expect(app.inert).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("releases #root and marks a Base UI data-closed/data-ending-style sheet inert so off-screen buttons cannot deadlock the app", () => {
     const appRoot = document.createElement("div");
     appRoot.id = "root";

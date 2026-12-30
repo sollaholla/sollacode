@@ -111,7 +111,14 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
     events,
   };
   const persist = () => {
-    const serialized = JSON.stringify(page);
+    let serialized = JSON.stringify(page);
+    // Traversals carry more fields than ordinary events. Keep the newest
+    // evidence readable even if a full history would exceed the read limit.
+    while (serialized.length > MAX_CHECKPOINT_LENGTH && events.length > 0) {
+      events.shift();
+      serialized = JSON.stringify(page);
+    }
+    if (serialized.length > MAX_CHECKPOINT_LENGTH) return;
     writeCheckpoint(getSessionStorage, serialized);
     if (standalone) writeCheckpoint(getLocalStorage, serialized);
   };
@@ -136,6 +143,11 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
       splashDismissed = true;
     }
     if (events.at(-1)?.kind === kind) return;
+    if (kind === "visible" || kind === "hidden" || kind === "pagehide" || kind === "cached") {
+      page.lastPageState = kind;
+    } else if (kind === "restored") {
+      page.lastPageState = document.visibilityState === "hidden" ? "hidden" : "visible";
+    }
     append({ kind, elapsedMs: elapsedMs() });
   };
   recordCurrentPage = record;

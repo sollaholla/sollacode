@@ -93,8 +93,10 @@ retries in place.
 When a paired iPhone or iPad starts a new web app page, it reports how the browser started
 the page and the previous page's most recent lifecycle events to the Solla Code host. This
 helps support distinguish a Solla reload from a browser restart. The report includes
-the app version, timing, and event categories. It contains no chat content, page URLs, or
-error messages.
+the app version, timing, and event categories, including when **Images viewed** opened or closed.
+It also records whether the previous page was last seen on screen, hidden, leaving, or in the
+browser cache. A page last seen on screen may have stopped responding, but the report alone
+cannot establish why. It contains no chat content, page URLs, or error messages.
 
 If the client reports a timeout, the server may still be finishing the update. Wait a minute, then
 reconnect or open **Settings** → **Connections** again. If the warning remains:

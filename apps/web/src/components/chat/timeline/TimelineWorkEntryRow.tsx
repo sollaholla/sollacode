@@ -584,13 +584,7 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
         ) : null}
         {!expanded && images.length > 0 ? (
           <div className="ms-7 min-w-0">
-            <CollapsedWorkLogImages
-              images={images}
-              environmentId={ctx.activeThreadEnvironmentId}
-              threadId={ctx.threadRef?.threadId ?? null}
-              onImageOpen={ctx.onOpenTimelineImage}
-              onImageUnavailable={ctx.onMarkImageUnavailable}
-            />
+            <CollapsedWorkLogImages images={images} />
           </div>
         ) : null}
         {expanded ? (

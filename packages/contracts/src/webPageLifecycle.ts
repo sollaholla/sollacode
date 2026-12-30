@@ -17,6 +17,8 @@ export const WebPageLifecycleEvent = Schema.Literals([
   "history-edge-touchcancel",
   "history-back-image",
   "image-open",
+  "image-gallery-open",
+  "image-gallery-close",
   "sidebar-open",
   "thread-open",
   "thread-ready",
@@ -62,6 +64,8 @@ export const WebPageCheckpoint = Schema.Struct({
   version: Schema.String.check(Schema.isPattern(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/u)),
   startedAt: Schema.Int.check(Schema.isGreaterThan(0)),
   navigationApi: Schema.optionalKey(Schema.Boolean),
+  /** Last observed state, even after the transition leaves the recent events. */
+  lastPageState: Schema.optionalKey(Schema.Literals(["visible", "hidden", "pagehide", "cached"])),
   events: Schema.Array(
     Schema.Union([
       Schema.Struct({ kind: WebPageLifecycleEvent, elapsedMs: EventElapsedMs }),

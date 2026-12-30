@@ -455,6 +455,23 @@ export function useModalInertBackground(): void {
           ) {
             continue;
           }
+          // Streaming rows can change disclosure and accessibility attributes
+          // behind a sheet. They are already isolated. Still detect a dialog
+          // opening there, including through an ancestor becoming visible.
+          const target = mutation.target;
+          if (inertManagedElements.size > 0 && target instanceof Element) {
+            const background = target.parentElement?.closest<HTMLElement>("[inert]");
+            if (
+              background &&
+              inertManagedElements.has(background) &&
+              mutation.attributeName !== "role" &&
+              mutation.attributeName !== "aria-modal" &&
+              !target.matches(MODAL_DIALOG_SELECTOR) &&
+              !target.querySelector(MODAL_DIALOG_SELECTOR)
+            ) {
+              continue;
+            }
+          }
           if (
             mutation.attributeName === "data-closed" ||
             mutation.attributeName === "data-ending-style" ||

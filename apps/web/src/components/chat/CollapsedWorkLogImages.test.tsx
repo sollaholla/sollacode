@@ -1,11 +1,16 @@
 // @vitest-environment happy-dom
-import { act, useState } from "react";
+import { act, type ReactNode, useCallback, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId, type AssetResource } from "@t3tools/contracts";
 import { workLogThreadImage } from "@t3tools/client-runtime/state/thread-images";
 import { collectWorkLogImages } from "@t3tools/client-runtime/state/work-log-images";
-import { CollapsedWorkLogImages, WORK_LOG_TILE_RETRY_DELAYS_MS } from "./CollapsedWorkLogImages";
+import * as lifecycle from "../../browser/webPageLifecycle";
+import {
+  CollapsedWorkLogImages,
+  WorkLogImagesProvider,
+  WORK_LOG_TILE_RETRY_DELAYS_MS,
+} from "./CollapsedWorkLogImages";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { expandedImageItem } from "./timelineImageGallery";
@@ -105,12 +110,38 @@ describe("collapsed image index", () => {
       }
     });
   };
+  function Timeline({
+    children,
+    onImageOpen = openImage,
+  }: {
+    children: ReactNode;
+    onImageOpen?: (imageId: string, fallback: ExpandedImagePreview) => void;
+  }) {
+    const [unavailable, setUnavailable] = useState<ReadonlySet<string>>(() => new Set());
+    const onUnavailable = useCallback(
+      (id: string) =>
+        setUnavailable((previous) => (previous.has(id) ? previous : new Set(previous).add(id))),
+      [],
+    );
+    return (
+      <WorkLogImagesProvider
+        {...ctx}
+        onImageOpen={onImageOpen}
+        unavailableImageIds={unavailable}
+        onUnavailable={onUnavailable}
+      >
+        {children}
+      </WorkLogImagesProvider>
+    );
+  }
   const render = async (selected = images) =>
     act(async () =>
       root.render(
-        <div onClick={toggleLog} onKeyDown={toggleLog}>
-          <CollapsedWorkLogImages images={selected} {...ctx} />
-        </div>,
+        <Timeline>
+          <div onClick={toggleLog} onKeyDown={toggleLog}>
+            <CollapsedWorkLogImages images={selected} />
+          </div>
+        </Timeline>,
       ),
     );
   const click = async (label: string) => {
@@ -120,6 +151,23 @@ describe("collapsed image index", () => {
     if (!button) throw new Error(`Missing button: ${label}`);
     await act(async () => button.click());
   };
+  function observeLoadButton() {
+    const disconnect = vi.fn();
+    let notify: (visible: boolean) => void;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe(target: Element) {
+          if (target.textContent === "Load more images") {
+            notify = (visible) => this.callback([{ isIntersecting: visible }]);
+          }
+        }
+        disconnect = disconnect;
+      },
+    );
+    return { intersect: (visible: boolean) => act(async () => notify(visible)), disconnect };
+  }
 
   it("loads only one bounded row and reflows its count without changing row height", async () => {
     await render();
@@ -168,6 +216,51 @@ describe("collapsed image index", () => {
       index: 0,
     });
     expect(toggleLog).not.toHaveBeenCalled();
+  });
+
+  it("loads just one batch while the load button stays in view", async () => {
+    const scroll = observeLoadButton();
+    await render();
+    await click("View all 50 images");
+    const tiles = () => document.querySelectorAll('[role="dialog"] img').length;
+    expect(tiles()).toBe(24);
+    await scroll.intersect(true);
+    expect(tiles()).toBe(48);
+    // A new observer would immediately receive another positive initial entry.
+    await scroll.intersect(true);
+    expect(tiles()).toBe(48);
+    await scroll.intersect(false);
+    await scroll.intersect(true);
+    expect(tiles()).toBe(50);
+    expect(scroll.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("does not pull in the next gallery batch to replace missing tiles", async () => {
+    await render();
+    assets.state = (resource) => {
+      const path = resource._tag === "workspace-file" ? resource.path : "";
+      return /^image-[0-4]\.png$/u.test(path)
+        ? { _tag: "Success", url: `https://host.example/${path}` }
+        : { _tag: "Failure", notFound: true };
+    };
+    await click("View all 50 images");
+    expect(assets.paths.size).toBe(24);
+    expect(document.querySelectorAll('[role="dialog"] img')).toHaveLength(5);
+    await click("Load more images");
+    expect(assets.paths.size).toBe(48);
+  });
+
+  it("bounds replacement loads in the row behind a gallery when every file disappears", async () => {
+    await render();
+    assets.state = () => ({ _tag: "Failure", notFound: true });
+    await click("View all 50 images");
+    expect(assets.paths.size).toBe(24);
+    await click("Load more images");
+    expect(assets.paths.size).toBe(48);
+    await click("Load more images");
+    expect(assets.paths.size).toBe(50);
+    expect(container.querySelector("[data-work-log-images]")).toBeNull();
+    expect(document.querySelector('[role="dialog"] img')).toBeNull();
   });
 
   it("draws a small copy of the file, and opens the whole image", async () => {
@@ -340,29 +433,39 @@ describe("collapsed image index", () => {
     expect(document.querySelectorAll('[role="dialog"] img')).toHaveLength(24);
   });
 
-  function ViewerHarness(props: { readonly mobile: boolean }) {
+  function ViewerHarness(props: {
+    readonly mobile: boolean;
+    readonly stream?: number;
+    readonly removeRow?: boolean;
+  }) {
     const [preview, setPreview] = useState<ExpandedImagePreview | null>(null);
+    const open = useCallback((imageId: string, fallback: ExpandedImagePreview) => {
+      // As the timeline does: open on the image among all of them.
+      const index = images.findIndex((image) => image.id === imageId);
+      setPreview(
+        index < 0
+          ? fallback
+          : {
+              images: images.flatMap((image) => {
+                const item = workLogThreadImage(image, ctx.threadId);
+                return item ? [expandedImageItem(item, ctx.environmentId)] : [];
+              }),
+              index,
+            },
+      );
+    }, []);
     return (
       <>
-        <CollapsedWorkLogImages
-          images={images}
-          {...ctx}
-          onImageOpen={(imageId, fallback) => {
-            // As the timeline does: open on the image among all of them.
-            const index = images.findIndex((image) => image.id === imageId);
-            setPreview(
-              index < 0
-                ? fallback
-                : {
-                    images: images.flatMap((image) => {
-                      const item = workLogThreadImage(image, ctx.threadId);
-                      return item ? [expandedImageItem(item, ctx.environmentId)] : [];
-                    }),
-                    index,
-                  },
-            );
-          }}
-        />
+        <Timeline onImageOpen={open}>
+          {!props.removeRow && (
+            <CollapsedWorkLogImages
+              images={props.stream === undefined ? images : images.slice(0, 41 + props.stream)}
+            />
+          )}
+          {Array.from({ length: props.stream ?? 0 }, (_, index) => (
+            <CollapsedWorkLogImages key={index} images={images.slice(0, 1)} />
+          ))}
+        </Timeline>
         {preview ? (
           <ExpandedImageDialog
             preview={preview}
@@ -376,6 +479,85 @@ describe("collapsed image index", () => {
   const viewer = () => document.querySelector('[aria-label="Expanded image preview"]');
   const shownImage = () =>
     viewer()?.querySelector<HTMLImageElement>("[data-zoomable-image] img")?.src;
+  const frame = () =>
+    act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+
+  it("keeps tile loads and streaming rows from repeatedly scanning dialogs", async () => {
+    await act(async () => root.render(<ViewerHarness mobile stream={0} />));
+    await click("View all 41 images");
+    const sheet = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    await frame();
+    await frame();
+    const query = vi.spyOn(document, "querySelectorAll");
+    await drawImages(sheet);
+    await act(async () => root.render(<ViewerHarness mobile stream={6} />));
+    const status = document.createElement("span");
+    container.append(status);
+    status.setAttribute("aria-hidden", "true");
+    status.setAttribute("data-open", "");
+    await frame();
+    await frame();
+    expect(
+      query.mock.calls.filter(([selector]) => selector.includes('[role="dialog"]')),
+    ).toHaveLength(0);
+    expect(sheet.querySelectorAll("img")).toHaveLength(24);
+    expect(container.inert).toBe(true);
+    expect(sheet.inert).toBe(false);
+  });
+
+  it("keeps the sheet and selection through streaming and removal of its timeline row", async () => {
+    const scroll = observeLoadButton();
+    const record = vi.spyOn(lifecycle, "recordWebPageLifecycleEvent");
+    const push = vi.spyOn(window.history, "pushState");
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    await act(async () => root.render(<ViewerHarness mobile stream={0} />));
+    await click("View all 41 images");
+    const sheet = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(sheet.querySelectorAll("img")).toHaveLength(24);
+    await scroll.intersect(true);
+    expect(sheet.querySelectorAll("img")).toHaveLength(41);
+    await act(async () => root.render(<ViewerHarness mobile stream={1} />));
+    await act(async () => root.render(<ViewerHarness mobile stream={2} removeRow />));
+    expect(sheet.isConnected).toBe(true);
+    expect(sheet.querySelectorAll("img")).toHaveLength(41);
+    expect(push).not.toHaveBeenCalled();
+    await drawImages(sheet);
+    await click("Open image: image-40.png");
+    await frame();
+    expect(shownImage()).toBe("https://host.example/image-40.png?thumbnail=1024");
+    expect(viewer()?.closest("[inert]")).toBeNull();
+    expect(push).toHaveBeenCalledOnce();
+    await click("Back from image preview");
+    expect(back).toHaveBeenCalledOnce();
+    await act(async () => window.dispatchEvent(new PopStateEvent("popstate")));
+    expect(viewer()).toBeNull();
+    await act(async () => root.render(<ViewerHarness mobile stream={2} />));
+    await click("View all 43 images");
+    await click("Close");
+    await frame();
+    expect(container.inert).toBe(false);
+    expect(document.querySelector('[role="dialog"] img')).toBeNull();
+    expect(record.mock.calls.map(([event]) => event)).toEqual([
+      "image-gallery-open",
+      "image-gallery-close",
+      "image-open",
+      "history-back-image",
+      "image-gallery-open",
+      "image-gallery-close",
+    ]);
+  });
+
+  it("records one close when leaving the timeline with the gallery open", async () => {
+    const record = vi.spyOn(lifecycle, "recordWebPageLifecycleEvent");
+    await render();
+    await click("View all 50 images");
+    await act(async () => root.render(null));
+    expect(record.mock.calls).toEqual([["image-gallery-open"], ["image-gallery-close"]]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.inert).toBe(false);
+  });
   const drag = async (
     path: readonly number[],
     options: { readonly pointerType?: string; readonly pointerId?: number } = {},

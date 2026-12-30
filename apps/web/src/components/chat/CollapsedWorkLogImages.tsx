@@ -1,5 +1,16 @@
 import { useAtomRefresh } from "@effect/atom-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  type ReactNode,
+  use,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ImageOffIcon } from "lucide-react";
 import { EventId, type AssetResource, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { withLoadAttempt } from "@t3tools/client-runtime/state/assets";
@@ -13,6 +24,7 @@ import {
   useAssetUrlState,
   withAssetRevision,
 } from "../../assets/assetUrls";
+import { recordWebPageLifecycleEvent } from "../../browser/webPageLifecycle";
 import { assetEnvironment } from "../../state/assets";
 import { useReleaseImageOnUnmount } from "../../lib/useReleaseImageOnUnmount";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog";
@@ -328,22 +340,33 @@ function ImageTileFrame({
   );
 }
 
-function ImageGallery({ images, ...ctx }: TileContext & { images: readonly WorkLogImage[] }) {
-  const [limit, setLimit] = useState(24);
+const GALLERY_BATCH_SIZE = 24;
+
+function ImageGallery({
+  images,
+  unavailableImageIds,
+  ...ctx
+}: TileContext & { images: readonly WorkLogImage[]; unavailableImageIds: ReadonlySet<string> }) {
+  const [limit, setLimit] = useState(GALLERY_BATCH_SIZE);
   const scroller = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const hasMore = limit < images.length;
   useEffect(() => {
     if (!hasMore || !more.current || typeof IntersectionObserver === "undefined") return;
+    // Reobserving after each batch would deliver a fresh initial intersection
+    // even if the button never left the viewport.
+    let inView = false;
     const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry?.isIntersecting) setLimit((value) => value + 24);
+      (entries) => {
+        const visible = entries.at(-1)?.isIntersecting === true;
+        if (visible && !inView) setLimit((value) => value + GALLERY_BATCH_SIZE);
+        inView = visible;
       },
       { root: scroller.current, rootMargin: "120px" },
     );
     observer.observe(more.current);
     return () => observer.disconnect();
-  }, [hasMore, limit]);
+  }, [hasMore]);
   return (
     <div
       ref={scroller}
@@ -351,16 +374,22 @@ function ImageGallery({ images, ...ctx }: TileContext & { images: readonly WorkL
       style={{ scrollbarGutter: "stable" }}
     >
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        {images.slice(0, limit).map((image) => (
-          <ImageTile key={image.id} image={image} gallery {...ctx} />
-        ))}
+        {/* Keep failed tiles inside the batch budget. Filling each hole from
+            the next page would fetch the whole log if files are missing. */}
+        {images
+          .slice(0, limit)
+          .map((image) =>
+            unavailableImageIds.has(image.id) ? null : (
+              <ImageTile key={image.id} image={image} gallery {...ctx} />
+            ),
+          )}
       </div>
       {hasMore ? (
         <button
           ref={more}
           type="button"
           className="mt-4 w-full rounded-md border border-border py-2 text-sm text-muted-foreground hover:bg-surface-hover"
-          onClick={() => setLimit((value) => value + 24)}
+          onClick={() => setLimit((value) => value + GALLERY_BATCH_SIZE)}
         >
           Load more images
         </button>
@@ -369,6 +398,102 @@ function ImageGallery({ images, ...ctx }: TileContext & { images: readonly WorkL
   );
 }
 
+type WorkLogImagesContextValue = TileContext & {
+  unavailableImageIds: ReadonlySet<string>;
+  setGallery: (images: readonly WorkLogImage[] | null) => void;
+};
+
+const WorkLogImagesContext = createContext<WorkLogImagesContextValue | null>(null);
+
+function useWorkLogImages() {
+  const context = use(WorkLogImagesContext);
+  if (!context) throw new Error("Work log images require a timeline provider");
+  return context;
+}
+
+/**
+ * One sheet per timeline. Keep the set the person opened even if streaming
+ * regroups the work log or the list scrolls its row out of the render window.
+ */
+export function WorkLogImagesProvider({
+  children,
+  environmentId,
+  threadId,
+  onImageOpen,
+  onUnavailable,
+  unavailableImageIds,
+}: TileContext & { children: ReactNode; unavailableImageIds: ReadonlySet<string> }) {
+  const [gallery, setGallery] = useState<readonly WorkLogImage[] | null>(null);
+  const value = useMemo(
+    () => ({
+      environmentId,
+      threadId,
+      onImageOpen,
+      onUnavailable,
+      unavailableImageIds,
+      setGallery,
+    }),
+    [environmentId, threadId, onImageOpen, onUnavailable, unavailableImageIds],
+  );
+  return (
+    <WorkLogImagesContext value={value}>
+      {children}
+      <WorkLogImageDialog images={gallery} />
+    </WorkLogImagesContext>
+  );
+}
+
+const WorkLogImageDialog = memo(function WorkLogImageDialog({
+  images,
+}: {
+  images: readonly WorkLogImage[] | null;
+}) {
+  const { setGallery, unavailableImageIds, ...ctx } = useWorkLogImages();
+  const count =
+    images?.reduce((n, image) => (unavailableImageIds.has(image.id) ? n : n + 1), 0) ?? 0;
+  const open = count > 0;
+  useEffect(() => {
+    if (!open) {
+      if (images) setGallery(null);
+      return;
+    }
+    recordWebPageLifecycleEvent("image-gallery-open");
+    return () => recordWebPageLifecycleEvent("image-gallery-close");
+  }, [images, open, setGallery]);
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) setGallery(null);
+      }}
+    >
+      <DialogContent
+        className="flex max-h-[min(80dvh,640px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
+        bottomStickOnMobile={false}
+      >
+        <DialogHeader className="shrink-0 p-5 pr-12">
+          <DialogTitle>Images viewed</DialogTitle>
+          <DialogDescription>
+            {count} images from this work log. Select an image to open it.
+          </DialogDescription>
+        </DialogHeader>
+        {open && images ? (
+          <ImageGallery
+            images={images}
+            unavailableImageIds={unavailableImageIds}
+            {...ctx}
+            onImageOpen={(imageId, fallback) => {
+              setGallery(null);
+              ctx.onImageOpen(imageId, fallback);
+            }}
+          />
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+});
+
 /**
  * Fixed geometry keeps image loads from changing the timeline's height. An
  * image that turns out to be gone or undecodable drops out of the row, and a
@@ -376,33 +501,25 @@ function ImageGallery({ images, ...ctx }: TileContext & { images: readonly WorkL
  */
 export const CollapsedWorkLogImages = memo(function CollapsedWorkLogImages({
   images: allImages,
-  onImageUnavailable,
-  ...imageContext
-}: ImageContext & {
+}: {
   images: readonly WorkLogImage[];
-  onImageUnavailable?: ((imageId: string) => void) | undefined;
 }) {
+  const { setGallery, unavailableImageIds, ...ctx } = useWorkLogImages();
   const container = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(126);
-  const [open, setOpen] = useState(false);
-  // Images found to be gone or undecodable, which this row stops showing.
-  const [unavailable, setUnavailable] = useState<ReadonlySet<string>>(() => new Set());
-  const onUnavailable = useCallback(
-    (imageId: string) => {
-      setUnavailable((previous) =>
-        previous.has(imageId) ? previous : new Set(previous).add(imageId),
-      );
-      onImageUnavailable?.(imageId);
-    },
-    [onImageUnavailable],
-  );
-  const ctx: TileContext = { ...imageContext, onUnavailable };
-  const images = useMemo(
-    () => allImages.filter((image) => !unavailable.has(image.id)),
-    [allImages, unavailable],
-  );
+  const images = useMemo(() => {
+    if (unavailableImageIds.size === 0) return allImages;
+    return allImages.filter((image) => !unavailableImageIds.has(image.id));
+  }, [allImages, unavailableImageIds]);
   const hasImages = images.length > 0;
-  const { visible, remaining } = workLogImageLayout(images.length, width);
+  const { visible } = workLogImageLayout(images.length, width);
+  // The strip stays mounted behind the sheet. Don't let it work through an
+  // entire missing directory looking for a replacement for the first tile.
+  const thumbnails = allImages
+    .slice(0, GALLERY_BATCH_SIZE)
+    .filter((image) => !unavailableImageIds.has(image.id))
+    .slice(0, visible);
+  const remaining = images.length - thumbnails.length;
   useLayoutEffect(() => {
     const element = container.current;
     if (!element) return;
@@ -427,7 +544,7 @@ export const CollapsedWorkLogImages = memo(function CollapsedWorkLogImages({
         className="flex h-[52px] items-center gap-1.5 overflow-hidden"
         aria-label={`${images.length} ${images.length === 1 ? "image" : "images"} viewed`}
       >
-        {images.slice(0, visible).map((image) => (
+        {thumbnails.map((image) => (
           <ImageTile key={image.id} image={image} {...ctx} />
         ))}
         {remaining > 0 ? (
@@ -435,35 +552,12 @@ export const CollapsedWorkLogImages = memo(function CollapsedWorkLogImages({
             type="button"
             className="h-11 w-[76px] min-w-0 shrink rounded-md border border-[var(--line)] bg-surface-tile px-1 text-caption font-medium tabular-nums text-muted-foreground hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             aria-label={`View all ${images.length} images`}
-            onClick={() => setOpen(true)}
+            onClick={() => setGallery(images)}
           >
             +{remaining} more
           </button>
         ) : null}
       </div>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent
-          className="flex max-h-[min(80dvh,640px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
-          bottomStickOnMobile={false}
-        >
-          <DialogHeader className="shrink-0 p-5 pr-12">
-            <DialogTitle>Images viewed</DialogTitle>
-            <DialogDescription>
-              {images.length} images from this work log. Select an image to open it.
-            </DialogDescription>
-          </DialogHeader>
-          {open ? (
-            <ImageGallery
-              images={images}
-              {...ctx}
-              onImageOpen={(imageId, fallback) => {
-                setOpen(false);
-                ctx.onImageOpen(imageId, fallback);
-              }}
-            />
-          ) : null}
-        </DialogContent>
-      </Dialog>
     </div>
   );
 });

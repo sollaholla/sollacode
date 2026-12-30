@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
+  WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
   WEB_PAGE_LIFECYCLE_MAX_EVENTS,
   WEB_PAGE_LIFECYCLE_PATH,
   WebPageLifecycleReport,
@@ -40,6 +41,52 @@ afterEach(() => {
 });
 
 describe("iOS web page lifecycle diagnostics", () => {
+  it.each(["visible", "hidden", "pagehide", "cached"] as const)(
+    "keeps the last page state (%s) after the transition leaves the event window",
+    (state) => {
+      vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+      dispose = installWebPageLifecycle(window, "0.1.1017");
+      if (state === "hidden") {
+        vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+      } else if (state !== "visible") {
+        window.dispatchEvent(
+          Object.assign(new Event("pagehide"), { persisted: state === "cached" }),
+        );
+      }
+      for (let i = 0; i < WEB_PAGE_LIFECYCLE_MAX_EVENTS; i++) {
+        recordWebPageLifecycleEvent(i % 2 ? "online" : "offline");
+      }
+      recordWebPageLifecycleEvent("image-gallery-open");
+      if (state !== "visible") recordWebPageLifecycleEvent("image-gallery-close");
+      dispose();
+      sessionStorage.clear();
+      dispose = installWebPageLifecycle(window, "0.1.1018");
+      const previous = decodeReport(String(fetchReport.mock.calls.at(-1)?.[1]?.body)).previous;
+      expect(previous?.lastPageState).toBe(state);
+      expect(previous?.events.map(({ kind }) => kind)).not.toContain(state);
+      expect(previous?.events.at(-1)?.kind).toBe(
+        state === "visible" ? "image-gallery-open" : "image-gallery-close",
+      );
+      expect(previous?.memory?.last.elapsedMs).toBeGreaterThanOrEqual(
+        previous!.events.at(-1)!.elapsedMs,
+      );
+    },
+  );
+
+  it("accepts a legacy checkpoint with no last page state", () => {
+    const legacy = {
+      version: "0.1.1017",
+      startedAt: 123,
+      events: [{ kind: "image-open", elapsedMs: 42 }],
+    };
+    sessionStorage.setItem("solla:web-page-lifecycle:v1", JSON.stringify(legacy));
+    dispose = installWebPageLifecycle(window, "0.1.1018");
+    const report = decodeReport(String(fetchReport.mock.calls[0]?.[1]?.body));
+    expect(report.previous).toEqual(legacy);
+    expect(report.page.lastPageState).toBe("visible");
+  });
+
   it("reports the previous document and keeps error text out of the payload", () => {
     dispose = installWebPageLifecycle(window, "0.1.969");
     expect(fetchReport).toHaveBeenCalledOnce();
@@ -193,6 +240,39 @@ describe("iOS web page lifecycle diagnostics", () => {
     }
   });
 
+  it("preserves the newest evidence under the size cap even with long traversal records", () => {
+    const navigation = Object.assign(new EventTarget(), { currentEntry: { index: 4 } });
+    vi.stubGlobal("navigation", navigation);
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    dispose = installWebPageLifecycle(window, "100000.100000.100000");
+    recordWebPageThreadReady({
+      messages: Number.MAX_SAFE_INTEGER,
+      activities: Number.MAX_SAFE_INTEGER,
+    });
+    now.mockReturnValue(Number.MAX_SAFE_INTEGER);
+    for (let i = 0; i < WEB_PAGE_LIFECYCLE_MAX_EVENTS; i++) {
+      navigation.dispatchEvent(
+        Object.assign(new Event("navigate"), {
+          navigationType: "traverse",
+          userInitiated: false,
+          destination: { index: -1, sameDocument: false },
+        }),
+      );
+    }
+    const stored = sessionStorage.getItem("solla:web-page-lifecycle:v1")!;
+    expect(stored.length).toBeLessThanOrEqual(2_048);
+    dispose();
+    dispose = installWebPageLifecycle(window, "0.1.1018");
+    const body = String(fetchReport.mock.calls.at(-1)?.[1]?.body);
+    expect(new TextEncoder().encode(body).byteLength).toBeLessThanOrEqual(
+      WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
+    );
+    const report = decodeReport(body);
+    expect(report.previous?.events.at(-1)?.kind).toBe("history-traverse");
+    expect(report.previous?.lastPageState).toBe("visible");
+    expect(report.previous?.memory?.last.threadActivities).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
   it("ignores benign Safari ResizeObserver loop errors while recording real script errors", () => {
     dispose = installWebPageLifecycle(window, "0.1.1012");
     window.dispatchEvent(
@@ -244,7 +324,7 @@ describe("iOS web page lifecycle diagnostics", () => {
     ]);
     expect(decodeReport(String(fetchReport.mock.calls[2]?.[1]?.body))).toMatchObject({
       phase: "cache-restore",
-      page: { startedAt: departure.page.startedAt },
+      page: { startedAt: departure.page.startedAt, lastPageState: "visible" },
     });
   });
 

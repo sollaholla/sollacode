@@ -23,6 +23,7 @@ import { type TurnDiffSummary } from "../../types";
 import { type DiffThemeName } from "../../lib/diffRendering";
 import { FastForwardIcon, LoaderCircleIcon } from "lucide-react";
 import { ExpandedImagePreview } from "./ExpandedImagePreview";
+import { WorkLogImagesProvider } from "./CollapsedWorkLogImages";
 import { timelineImagePreview } from "./timelineImageGallery";
 import { type ProposedPlanImplementTarget } from "./ProposedPlanCard";
 import type { ProposedPlanStatus } from "@t3tools/shared/proposedPlans";
@@ -810,7 +811,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     );
   }
 
-  return (
+  const timeline = (
     <TimelineRowCtx value={sharedState}>
       <TimelineRowActivityCtx value={activityState}>
         <TimelineHighlightedMessageCtx value={highlightedMessageId}>
@@ -938,5 +939,17 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         </TimelineHighlightedMessageCtx>
       </TimelineRowActivityCtx>
     </TimelineRowCtx>
+  );
+  return (
+    <WorkLogImagesProvider
+      key={routeThreadKey}
+      environmentId={activeThreadEnvironmentId}
+      threadId={threadRef?.threadId ?? null}
+      onImageOpen={onOpenTimelineImage}
+      onUnavailable={onMarkImageUnavailable}
+      unavailableImageIds={unavailableImageIds}
+    >
+      {timeline}
+    </WorkLogImagesProvider>
   );
 });
