@@ -15,6 +15,10 @@ import {
   type VibeFastModeChoice,
 } from "@t3tools/client-runtime/state/vibe-fast-mode";
 import {
+  describeVibePausedRoles,
+  isVibeUsagePaused,
+} from "@t3tools/client-runtime/state/vibe-model-switch";
+import {
   createDefaultVibeScheduleDraft,
   draftToVibeSchedule,
   type VibeScheduleDraft,
@@ -41,7 +45,6 @@ import { useIsomorphicLayoutEffect } from "../../hooks/useLatestRef";
 import { cn } from "../../lib/utils";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vibeEnvironment } from "../../state/vibe";
-import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -79,8 +82,15 @@ import {
   ResetUnsavedWorkNotes,
   ResetUnsavedWorkSummary,
 } from "./VibeItemReset";
+import type { VibeItemRoleModelConfig } from "./VibeItemRoleModelChip";
 import { useVibeLaneSearchView } from "./VibeLaneSearch";
 import { VibeScheduleEditor } from "./VibeScheduleEditor";
+import {
+  useVibeSwitchDraft,
+  VibeSwitchModelButton,
+  VibeSwitchModelFields,
+} from "./VibeSwitchModelDialog";
+import { VibeTicketFailures, VibeTicketTitles } from "./VibeTicketLists";
 import { vibeBulkToggleId, vibeCommandFailure, type VibeBulkSelect } from "./useVibeBulkSelect";
 import {
   runVibeBulk,
@@ -152,7 +162,7 @@ function sharedValue<T>(items: ReadonlyArray<VibeItem>, read: (item: VibeItem) =
 
 const NO_VALUE = "none";
 
-type BulkDialog = "tags" | "schedule" | "reset" | "delete";
+type BulkDialog = "switch-model" | "tags" | "schedule" | "reset" | "delete";
 
 /**
  * The bar under a lane's header while its tickets are being selected: how many are selected, the
@@ -165,6 +175,7 @@ export function VibeBulkBar({
   lists,
   environmentId,
   board,
+  switchModelConfig,
 }: {
   readonly bulk: VibeBulkSelect;
   readonly lane: VibeBulkLane;
@@ -172,6 +183,8 @@ export function VibeBulkBar({
   readonly lists: ReadonlyArray<ReadonlyArray<VibeItem>>;
   readonly environmentId: EnvironmentId;
   readonly board: VibeBoard | null | undefined;
+  /** Left out when the server cannot switch the role a ticket ran out of usage on. */
+  readonly switchModelConfig?: VibeItemRoleModelConfig | undefined;
 }) {
   const { selectedItems, laneItems, progress, failures, setSearchView } = bulk;
   const [dialog, setDialog] = useState<BulkDialog | null>(null);
@@ -268,6 +281,18 @@ export function VibeBulkBar({
                 To bottom
               </MenuItem>
             </>,
+          )
+        : null}
+      {lane === "needs-you" && switchModelConfig
+        ? action(
+            partLabel("Switch model or account", "switch-model", true),
+            (trigger) => openDialog("switch-model", trigger),
+            {
+              unavailable:
+                eligibleCount("switch-model") === 0
+                  ? "None of these tickets is out of usage"
+                  : undefined,
+            },
           )
         : null}
       {lane === "needs-you"
@@ -510,16 +535,7 @@ export function VibeBulkBar({
               {ticketCount(failures.length)} failed and {failures.length === 1 ? "is" : "are"} still
               selected
             </p>
-            <ul className="mt-1 max-h-28 space-y-1 overflow-y-auto overscroll-contain">
-              {failures.map((failure) => (
-                <li key={failure.itemId} className="wrap-anywhere">
-                  <span className="font-medium">
-                    <RedactedInlineText text={failure.title} />
-                  </span>
-                  : <RedactedInlineText text={failure.message} />
-                </li>
-              ))}
-            </ul>
+            <VibeTicketFailures failures={failures} />
           </div>
           <Button
             type="button"
@@ -534,6 +550,20 @@ export function VibeBulkBar({
         </div>
       ) : null}
 
+      {switchModelConfig ? (
+        <Dialog
+          open={dialog === "switch-model"}
+          onOpenChange={(open) => setDialog(open ? "switch-model" : null)}
+        >
+          <DialogPopup className="max-w-lg" finalFocus={returnFocus}>
+            <BulkSwitchModelForm
+              bulk={bulk}
+              config={switchModelConfig}
+              onDone={() => setDialog(null)}
+            />
+          </DialogPopup>
+        </Dialog>
+      ) : null}
       <Dialog open={dialog === "tags"} onOpenChange={(open) => setDialog(open ? "tags" : null)}>
         <DialogPopup className="max-w-md" finalFocus={returnFocus}>
           <BulkTagsForm bulk={bulk} board={board} onDone={() => setDialog(null)} />
@@ -570,6 +600,55 @@ export function VibeBulkBar({
 interface BulkFormProps {
   readonly bulk: VibeBulkSelect;
   readonly onDone: () => void;
+}
+
+/** One account and model for every selected ticket that ran out of usage. */
+function BulkSwitchModelForm({
+  bulk,
+  config,
+  onDone,
+}: BulkFormProps & { readonly config: VibeItemRoleModelConfig }) {
+  const { selectedItems } = bulk;
+  const targets = useMemo(() => selectedItems.filter(isVibeUsagePaused), [selectedItems]);
+  const leftAlone = selectedItems.length - targets.length;
+  const draft = useVibeSwitchDraft(config, targets);
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle className="text-base">
+          Switch {ticketCount(targets.length)} to another model or account
+        </DialogTitle>
+        <DialogDescription className="text-xs leading-relaxed">
+          {targets.length === 0
+            ? "None of the selected tickets is out of usage any more."
+            : `Out of usage: ${describeVibePausedRoles(targets)}. Only that role changes on each ticket, and they go on as slots allow.`}
+          {leftAlone > 0 && targets.length > 0
+            ? ` ${ticketCount(leftAlone)} of your selection ${leftAlone === 1 ? "is" : "are"} not out of usage and ${leftAlone === 1 ? "stays as it is" : "stay as they are"}.`
+            : ""}
+        </DialogDescription>
+      </DialogHeader>
+      <DialogPanel className="flex flex-col gap-3">
+        <VibeSwitchModelFields draft={draft} disabled={targets.length === 0} />
+        {targets.length > 0 ? <VibeTicketTitles items={targets} /> : null}
+      </DialogPanel>
+      <DialogFooter>
+        <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
+        <VibeSwitchModelButton
+          draft={draft}
+          label={`Switch ${ticketCount(targets.length)}`}
+          disabled={targets.length === 0}
+          onClick={() => {
+            onDone();
+            void bulk.run({
+              kind: "switch-model",
+              modelSelection: draft.selection,
+              label: draft.label,
+            });
+          }}
+        />
+      </DialogFooter>
+    </>
+  );
 }
 
 const TAG_STATE_LABEL: Readonly<Record<VibeBulkTagState, "true" | "mixed" | "false">> = {
@@ -750,21 +829,6 @@ function BulkScheduleForm({ bulk, onDone }: BulkFormProps) {
   );
 }
 
-function TicketTitles({ items }: { readonly items: ReadonlyArray<VibeItem> }) {
-  return (
-    <ul
-      aria-label="Tickets"
-      className="max-h-40 list-disc space-y-1 overflow-y-auto overscroll-contain rounded-lg border border-border/70 bg-muted/30 py-2 pr-3 pl-7 text-xs marker:text-muted-foreground"
-    >
-      {items.map((item) => (
-        <li key={item.itemId} className="wrap-anywhere">
-          <RedactedInlineText text={item.title} />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 function BulkDeleteForm({ bulk, onDone }: BulkFormProps) {
   const targets = bulk.eligible("delete");
   const leftAlone = bulk.selectedItems.length - targets.length;
@@ -780,7 +844,7 @@ function BulkDeleteForm({ bulk, onDone }: BulkFormProps) {
         </AlertDialogDescription>
       </AlertDialogHeader>
       <div className="space-y-3 overflow-y-auto px-6 pb-5 text-sm leading-relaxed">
-        <TicketTitles items={targets} />
+        <VibeTicketTitles items={targets} />
         {removed > 0 ? (
           <p className="flex items-start gap-2">
             <TriangleAlertIcon
@@ -928,7 +992,7 @@ function BulkResetForm({
         ) : null}
         {ready.length > 0 ? (
           <>
-            <TicketTitles items={ready.map(({ item }) => item)} />
+            <VibeTicketTitles items={ready.map(({ item }) => item)} />
             {kept > 0 ? (
               <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.06] p-3">
                 <TriangleAlertIcon
@@ -974,16 +1038,13 @@ function BulkResetForm({
               {ticketCount(check.refused.length)} cannot be reset now and{" "}
               {check.refused.length === 1 ? "stays as it is" : "stay as they are"}
             </p>
-            <ul className="mt-1 max-h-28 space-y-1 overflow-y-auto overscroll-contain">
-              {check.refused.map(({ item, message }) => (
-                <li key={item.itemId} className="wrap-anywhere">
-                  <span className="font-medium">
-                    <RedactedInlineText text={item.title} />
-                  </span>
-                  : <RedactedInlineText text={message} />
-                </li>
-              ))}
-            </ul>
+            <VibeTicketFailures
+              failures={check.refused.map(({ item, message }) => ({
+                itemId: item.itemId,
+                title: item.title,
+                message,
+              }))}
+            />
           </div>
         ) : null}
         {leftAlone > 0 ? (

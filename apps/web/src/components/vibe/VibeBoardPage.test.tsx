@@ -90,6 +90,7 @@ const fixture = vi.hoisted(() => ({
       readonly vibeMergeAfter?: boolean;
       readonly vibeMergeGroups?: boolean;
       readonly vibeMergeAnyway?: boolean;
+      readonly vibeSwitchPausedModel?: boolean;
     }
   >(),
   providerInstances: {} as Record<string, ProviderInstanceConfig>,
@@ -301,6 +302,9 @@ const fixture = vi.hoisted(() => ({
   })),
   updateItem: vi.fn<(args?: unknown) => Promise<unknown>>(async () => ({ _tag: "Success" })),
   requeueItem: vi.fn<(args?: unknown) => Promise<unknown>>(async () => ({ _tag: "Success" })),
+  switchPausedModel: vi.fn<(args?: unknown) => Promise<unknown>>(async () => ({
+    _tag: "Success",
+  })),
   deleteItem: vi.fn<(args?: unknown) => Promise<unknown>>(async () => ({ _tag: "Success" })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   navigate: vi.fn(),
@@ -647,6 +651,7 @@ vi.mock("../../state/vibe", () => ({
     resetItem: { _tag: "resetItem" },
     updateItem: { _tag: "updateItem" },
     requeueItem: { _tag: "requeueItem" },
+    switchPausedModel: { _tag: "switchPausedModel" },
     deleteItem: { _tag: "deleteItem" },
   },
 }));
@@ -685,6 +690,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "resetItem") return fixture.resetItem;
     if (cmd?._tag === "updateItem") return fixture.updateItem;
     if (cmd?._tag === "requeueItem") return fixture.requeueItem;
+    if (cmd?._tag === "switchPausedModel") return fixture.switchPausedModel;
     if (cmd?._tag === "deleteItem") return fixture.deleteItem;
     if (cmd?._tag === "updateProject") return fixture.updateProject;
     if (cmd?._tag === "terminalOpen") return fixture.terminalOpen;
@@ -9828,7 +9834,7 @@ describe("VibeBoardPage", () => {
         for (const [message, sentence] of [
           [
             "The reviewer hit a usage or credit limit. Check the account limits or switch accounts. Then choose Retry now.",
-            "The Reviewer reached its usage limit, so switch its model or account, then retry.",
+            "The Reviewer reached its usage limit, so switch its model or account.",
           ],
           [
             "The reviewer is waiting for authentication. Sign in to the selected provider account. Then choose Retry now.",
@@ -20800,6 +20806,473 @@ describe("VibeBoardPage", () => {
       } finally {
         await ui.close();
       }
+    });
+
+    describe("tickets that ran out of usage", () => {
+      const PAUSED_AT = "2026-12-10T11:00:00.000Z";
+      const account = (id: string) => ProviderInstanceId.make(id);
+      const models = (...slugs: ReadonlyArray<string>) =>
+        slugs.map((slug) => ({
+          slug,
+          name: `${slug[0]!.toUpperCase()}${slug.slice(1)}`,
+          isCustom: false,
+          capabilities: null,
+        }));
+      const claudeUsage = (utilization: number, reportedAt = PAUSED_AT) => ({
+        accountUsage: { rate_limits: { five_hour: { utilization, resets_at: null } } },
+        accountUsageReportedAt: reportedAt,
+      });
+      const provider = (id: string, driver: string, fields: object = {}) =>
+        ({
+          instanceId: account(id),
+          driver: ProviderDriverKind.make(driver),
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: PAUSED_AT,
+          models: models("opus", "sonnet"),
+          slashCommands: [],
+          skills: [],
+          ...fields,
+        }) as unknown as ServerProvider;
+      const opus = (id: string): ModelSelection => ({ instanceId: account(id), model: "opus" });
+      const paused = (
+        itemId: string,
+        role: NonNullable<VibeItem["usagePause"]>["role"],
+        fields: Partial<VibeItem> = {},
+      ): VibeItem => ({
+        ...makeItem(itemId, "needs-you"),
+        builderModelSelection: null,
+        reviewerModelSelection: null,
+        advisorModelSelection: null,
+        releaseModelSelection: null,
+        attention: { kind: "usage-limit", message: "Out of usage.", at: PAUSED_AT },
+        usagePause: { role, instanceId: account("claudeAgent"), model: "opus" },
+        ...fields,
+      });
+      const sent = () => inputs(fixture.switchPausedModel);
+      const switchTo = (itemId: string, id: string) => ({
+        itemId,
+        attentionAt: PAUSED_AT,
+        modelSelection: opus(id),
+      });
+      const board = { ...makeSnapshot({ builder: opus("claudeAgent") }).board };
+
+      beforeEach(() => {
+        fixture.switchPausedModel.mockReset();
+        fixture.switchPausedModel.mockResolvedValue({ _tag: "Success" });
+        fixture.updateBoard.mockClear();
+        fixture.retryItem.mockClear();
+        fixture.configs = new Map([
+          [
+            ENV_ID,
+            {
+              providers: [
+                provider("claudeAgent", "claudeAgent", claudeUsage(100)),
+                provider("claude_2", "claudeAgent", {
+                  displayName: "Claude 2",
+                  ...claudeUsage(30),
+                }),
+                provider("claude_3", "claudeAgent", { displayName: "Claude me@example.com" }),
+              ],
+              environment: { label: "Studio Mac" },
+              vibeSwitchPausedModel: true,
+            },
+          ],
+        ]);
+      });
+
+      async function openPaused(items: ReadonlyArray<VibeItem>) {
+        const ui = await openBoard(items, { board });
+        const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+        const options = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+        const openField = (caption: string) =>
+          ui.press(
+            [...dialog()!.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+              button.textContent?.startsWith(caption),
+            ),
+          );
+        return {
+          ...ui,
+          dialog,
+          options,
+          openField,
+          switchButton: (itemId: string) =>
+            ui.container.querySelector<HTMLButtonElement>(
+              `[data-testid="vibe-item-switch-model-${itemId}"]`,
+            ),
+          choose: async (caption: string, name: string) => {
+            await openField(caption);
+            await ui.press(options().find((option) => option.textContent?.startsWith(name)));
+          },
+          /** Picks one of the "Use it for" choices by the start of its label. */
+          useFor: (label: string) =>
+            ui.press(
+              [...dialog()!.querySelectorAll("label")]
+                .find((entry) => entry.textContent?.startsWith(label))
+                ?.querySelector<HTMLElement>('[role="radio"]') ?? undefined,
+            ),
+          confirm: (label: string) => ui.press(ui.buttonIn(dialog()!, label)),
+        };
+      }
+
+      it("switches the role a card stopped on in one step, for that ticket only", async () => {
+        const ui = await openPaused([paused("a", "reviewer"), paused("b", "builder")]);
+        try {
+          expect(ui.card("a").textContent).toContain("The Reviewer is out of usage");
+          await ui.press(ui.switchButton("a")!);
+          expect(ui.dialog()!.textContent).toContain(
+            "The Reviewer of Item a ran out of usage on Claude.",
+          );
+          // Nothing is picked yet, so there is nothing to confirm by accident.
+          expect(ui.buttonIn(ui.dialog()!, "Switch and go on")!.disabled).toBe(true);
+
+          await ui.openField("Provider");
+          expect(ui.options().map((option) => option.textContent)).toEqual([
+            "Claude 270% left",
+            expect.stringMatching(/Usage unknown$/u),
+            "ClaudeOut of usage",
+          ]);
+          expect(document.body.textContent).not.toContain("me@example.com");
+          await ui.press(ui.options()[0]);
+          await ui.confirm("Switch and go on");
+
+          expect(sent()).toEqual([switchTo("a", "claude_2")]);
+          for (const other of [fixture.updateItem, fixture.updateBoard, fixture.retryItem]) {
+            expect(other).not.toHaveBeenCalled();
+          }
+          expect(ui.dialog()).toBeNull();
+          expect(ui.toasts).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              type: "success",
+              title: "Switched 1 ticket to Claude 2 · Opus",
+            }),
+          );
+        } finally {
+          await ui.close();
+        }
+      });
+
+      it("warns before it uses a model that is known to be out of usage", async () => {
+        const ui = await openPaused([paused("a", "builder")]);
+        try {
+          await ui.press(ui.switchButton("a")!);
+          await ui.choose("Provider", "Claude 2");
+          await ui.choose("Provider", "ClaudeOut");
+          await ui.openField("Model");
+          expect(
+            ui
+              .options()
+              .map((option) => [
+                option.textContent,
+                option.getAttribute("aria-disabled") === "true",
+              ]),
+          ).toEqual([
+            ["OpusOut of usage", false],
+            ["SonnetOut of usage", true],
+          ]);
+          await ui.press(ui.options()[0]);
+          // Back on what ran out: that changes nothing, so it cannot be sent at all.
+          expect(ui.dialog()!.textContent).toContain("This is what ran out of usage.");
+          expect(ui.buttonIn(ui.dialog()!, "Switch and go on")!.disabled).toBe(true);
+
+          const config = fixture.configs.get(ENV_ID)!;
+          fixture.configs = new Map([
+            [
+              ENV_ID,
+              {
+                ...config,
+                providers: config.providers.map((entry) =>
+                  entry.instanceId === "claude_2" ? { ...entry, ...claudeUsage(100) } : entry,
+                ),
+              },
+            ],
+          ]);
+          await ui.render();
+          await ui.choose("Provider", "Claude 2Out");
+          expect(ui.dialog()!.textContent).toContain("so work on it would stop again");
+          await ui.confirm("Switch and go on anyway");
+          expect(sent()).toEqual([switchTo("a", "claude_2")]);
+        } finally {
+          await ui.close();
+        }
+      });
+
+      it("switches every ticket that stopped on that account, and says which one it could not", async () => {
+        const items = [
+          paused("a", "builder"),
+          paused("b", "reviewer", { reviewerModelSelection: opus("claudeAgent") }),
+          paused("c", "release"),
+          paused("other", "builder", {
+            usagePause: { role: "builder", instanceId: account("claude_3"), model: "opus" },
+          }),
+        ];
+        const ui = await openPaused(items);
+        fixture.switchPausedModel.mockImplementation(async (args) =>
+          (args as { readonly input: VibeItem }).input.itemId === "b"
+            ? failure("This ticket already went on, so nothing was switched.")
+            : { _tag: "Success" },
+        );
+        try {
+          await ui.press(ui.switchButton("a")!);
+          await ui.choose("Provider", "Claude 2");
+          await ui.useFor("All 3 tickets out of usage on Claude");
+          expect(
+            [...ui.dialog()!.querySelectorAll('[aria-label="Tickets"] li')].map(
+              (entry) => entry.textContent,
+            ),
+          ).toEqual(["Item a", "Item b", "Item c"]);
+          await ui.confirm("Switch 3 tickets");
+          // Each one goes to the front of the queue, so the first ticket is sent last.
+          expect(sent()).toEqual(["c", "b", "a"].map((itemId) => switchTo(itemId, "claude_2")));
+
+          await ui.update([items[1]!, items[3]!]);
+          const alert = ui.dialog()!.querySelector('[role="alert"]')!;
+          expect(alert.textContent).toContain("1 of 3 tickets not switched");
+          expect(alert.textContent).toContain(
+            "Item b: This ticket already went on, so nothing was switched.",
+          );
+          fixture.switchPausedModel.mockReset();
+          fixture.switchPausedModel.mockResolvedValue({ _tag: "Success" });
+          await ui.confirm("Switch and go on");
+          expect(sent()).toEqual([switchTo("b", "claude_2")]);
+          expect(ui.dialog()).toBeNull();
+        } finally {
+          await ui.close();
+        }
+      });
+
+      it("changes the board's setting only when that is picked, and not for a ticket with its own", async () => {
+        const ui = await openPaused([
+          paused("a", "release"),
+          paused("own", "release", { releaseModelSelection: opus("claudeAgent") }),
+        ]);
+        fixture.updateBoard.mockResolvedValueOnce({
+          _tag: "Failure",
+          cause: Cause.fail(new Error("The board is being saved.")),
+        });
+        const boardChoice = () =>
+          [...ui.dialog()!.querySelectorAll("label")]
+            .find((entry) => entry.textContent?.startsWith("The board's Merge Agent setting"))!
+            .querySelector('[role="radio"]')!;
+        try {
+          await ui.press(ui.switchButton("own")!);
+          expect(boardChoice().getAttribute("aria-disabled")).toBe("true");
+          expect(ui.dialog()!.textContent).toContain("This ticket has its own Merge Agent model");
+          await ui.confirm("Cancel");
+
+          await ui.press(ui.switchButton("a")!);
+          await ui.choose("Provider", "Claude 2");
+          await ui.useFor("The board's Merge Agent setting");
+          await ui.confirm("Switch the board");
+          expect(ui.dialog()!.querySelector('[role="alert"]')!.textContent).toBe(
+            "The board is being saved.",
+          );
+          await ui.confirm("Switch the board");
+          expect(inputs(fixture.updateBoard)).toEqual(
+            Array.from({ length: 2 }, () => ({
+              projectId: PROJECT_ID,
+              releaseModelSelection: opus("claude_2"),
+            })),
+          );
+          expect(sent()).toEqual([]);
+          expect(ui.dialog()).toBeNull();
+        } finally {
+          await ui.close();
+        }
+      });
+
+      it("switches the selected ones from the bulk bar, each on the role it stopped on", async () => {
+        const items = [
+          paused("a", "builder"),
+          paused("b", "advisor", { advisorModelSelection: opus("claudeAgent") }),
+          {
+            ...makeItem("asks", "needs-you"),
+            attention: { kind: "owner-question" as const, message: "Which one?", at: PAUSED_AT },
+          },
+          paused("c", "release"),
+          paused("left", "builder"),
+        ];
+        const ui = await openPaused(items);
+        fixture.switchPausedModel.mockImplementation(async (args) =>
+          (args as { readonly input: VibeItem }).input.itemId === "c"
+            ? failure("This board is paused. Resume the board, then switch the model.")
+            : { _tag: "Success" },
+        );
+        try {
+          await ui.select("needs-you", "a", "b", "asks", "c");
+          await ui.inBar("Switch model or account 3 of 4…");
+          expect(ui.dialog()!.textContent).toContain(
+            "Out of usage: 1 Builder, 1 Advisor, and 1 Merge Agent.",
+          );
+          expect(ui.dialog()!.textContent).toContain(
+            "1 ticket of your selection is not out of usage and stays as it is.",
+          );
+          await ui.choose("Provider", "Claude 2");
+          await ui.confirm("Switch 3 tickets");
+          expect(sent()).toEqual(["c", "b", "a"].map((itemId) => switchTo(itemId, "claude_2")));
+          expect(ui.selected()).toEqual(["c"]);
+          expect(
+            ui.container.querySelector('[data-slot="vibe-bulk-failures"]')!.textContent,
+          ).toContain("Item c: This board is paused. Resume the board, then switch the model.");
+          expect(ui.toasts).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              title: "1 of 3 tickets failed",
+              description: expect.stringContaining("Switched 2 tickets to Claude 2 · Opus."),
+            }),
+          );
+        } finally {
+          await ui.close();
+        }
+      });
+
+      it("offers no switch on a server that cannot do it", async () => {
+        const { vibeSwitchPausedModel: _, ...older } = fixture.configs.get(ENV_ID)!;
+        fixture.configs = new Map([[ENV_ID, older]]);
+        const {
+          usagePause: _pause,
+          releaseModelSelection: _model,
+          ...item
+        } = paused("a", "builder");
+        const ui = await openPaused([item]);
+        try {
+          expect(ui.switchButton("a")).toBeNull();
+          expect(ui.buttonIn(ui.container, "Retry Item a")).toBeDefined();
+          await ui.select("needs-you", "a");
+          expect(ui.bar()!.textContent).not.toContain("Switch model");
+        } finally {
+          await ui.close();
+        }
+      });
+
+      defineTest.runIf(inBrowser).each([
+        [320, 700],
+        [375, 812],
+        [430, 932],
+        [1280, 800],
+      ])(
+        "fits the card's button, the dialog, the bulk form and the role rows at %i px",
+        async (width, height) => {
+          const { page, userEvent } = await import("vite-plus/test/browser");
+          await import("../../index.css");
+          await page.viewport(width, height);
+          const root = document.documentElement;
+          const hadDark = root.classList.contains("dark");
+          root.classList.add("no-transitions");
+          const phone = width < 768;
+          const long = "Keep the weekly export running when the connection drops halfway";
+          const items = [
+            paused("a", "reviewer", { title: long }),
+            paused("b", "builder", { title: "Add a dark theme to the invoices" }),
+            paused("c", "release", { title: "Rename the save button" }),
+          ];
+          const shot = async (scene: string) => {
+            if (import.meta.env.VITE_CAPTURE_SWITCH !== "1") return;
+            for (const theme of ["light", "dark"]) {
+              root.classList.toggle("dark", theme === "dark");
+              await settle(50);
+              await page.screenshot({
+                path: `../../../../../.solla-cache/switch-model/${scene}-${width}-${theme}.png`,
+              });
+            }
+            root.classList.remove("dark");
+          };
+          /** Every control is whole and inside `area`, and nothing scrolls sideways. */
+          const expectFits = (area: HTMLElement) => {
+            const frame = box(area);
+            expect(frame.left).toBeGreaterThanOrEqual(0);
+            expect(frame.right).toBeLessThanOrEqual(width);
+            expect(area.scrollWidth).toBeLessThanOrEqual(area.clientWidth);
+            for (const control of area.querySelectorAll<HTMLElement>("button, label")) {
+              if (!isVisible(control)) continue;
+              expect(box(control).left).toBeGreaterThanOrEqual(frame.left);
+              expect(box(control).right).toBeLessThanOrEqual(frame.right);
+              // The tallest are the pickers: a caption over a value, with nothing added to them.
+              if (control.matches("button")) expect(box(control).height).toBeLessThan(45);
+            }
+            expect(root.scrollWidth).toBeLessThanOrEqual(width);
+          };
+          const ui = await openPaused(items);
+          try {
+            if (phone) {
+              await ui.press(
+                [...ui.container.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+                  (tab) => tab.firstElementChild?.textContent === "Needs you",
+                ),
+              );
+            }
+            const open = ui.switchButton("a")!;
+            const card = ui.card("a").closest<HTMLElement>(".group")!;
+            expect(open.textContent).toBe("Switch model");
+            expect(box(open).height).toBeLessThanOrEqual(28);
+            expect(isHit(open)).toBe(true);
+            expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+            expect(root.scrollWidth).toBeLessThanOrEqual(width);
+            await shot("card");
+
+            // By keyboard: open it, look at the accounts, leave, and be back where it started.
+            open.focus();
+            await act(async () => userEvent.keyboard("{Enter}"));
+            const popup = () =>
+              document.querySelector<HTMLElement>('[data-testid="vibe-switch-model-dialog"]')!;
+            await vi.waitFor(() => expect(popup()).not.toBeNull());
+            await settle(50);
+            expect(popup().contains(document.activeElement)).toBe(true);
+            await ui.openField("Provider");
+            await settle(50);
+            const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+            expect(box(menu).left).toBeGreaterThanOrEqual(0);
+            expect(box(menu).right).toBeLessThanOrEqual(width);
+            await shot("accounts");
+            await ui.press(ui.options()[0]);
+            await ui.useFor("All 3 tickets out of usage on Claude");
+            await settle(50);
+            expectFits(popup());
+            await shot("dialog");
+
+            fixture.switchPausedModel.mockImplementation(async (args) =>
+              (args as { readonly input: VibeItem }).input.itemId === "b"
+                ? failure("This ticket already went on, so nothing was switched.")
+                : { _tag: "Success" },
+            );
+            await ui.confirm("Switch 3 tickets");
+            await vi.waitFor(() => expect(popup().querySelector('[role="alert"]')).not.toBeNull());
+            expectFits(popup());
+            await shot("dialog-failure");
+            await act(async () => userEvent.keyboard("{Escape}"));
+            await vi.waitFor(() => expect(popup()).toBeNull());
+            await vi.waitFor(() => expect(document.activeElement).toBe(ui.switchButton("a")));
+
+            const chip = card.querySelector<HTMLElement>('[data-slot="vibe-ticket-model-chip"]')!;
+            await ui.press(chip);
+            const editor = () =>
+              document.querySelector<HTMLElement>('[data-slot="vibe-ticket-role-models-editor"]')!;
+            await vi.waitFor(() => expect(editor()).not.toBeNull());
+            await settle(50);
+            expect(editor().querySelector('[data-role="release"]')).not.toBeNull();
+            expectFits(editor());
+            await shot("roles");
+            await act(async () => userEvent.keyboard("{Escape}"));
+            await vi.waitFor(() => expect(editor()).toBeNull());
+
+            await ui.select("needs-you", "a", "b", "c");
+            const inBar = ui.buttonIn(ui.bar()!, "Switch model or account…")!;
+            expect(isHit(inBar)).toBe(true);
+            expect(box(inBar).height).toBeLessThanOrEqual(28);
+            await shot("bulk-bar");
+            await ui.press(inBar);
+            await ui.choose("Provider", "Claude 2");
+            await settle(50);
+            expectFits(ui.dialog()!);
+            await shot("bulk-form");
+          } finally {
+            root.classList.toggle("dark", hadDark);
+            await ui.close();
+          }
+        },
+      );
     });
 
     it("resets after checking each worktree, and says which one cannot be reset", async () => {

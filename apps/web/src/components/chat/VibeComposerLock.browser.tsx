@@ -8,9 +8,11 @@ import {
 } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { centerOf, createPointer, type Point, settle } from "../../../test/browserGeometry";
 import { ChatComposer, type ChatComposerProps, type ChatComposerHandle } from "./ChatComposer";
 import { MessagesTimeline } from "./MessagesTimeline";
 import { buildProps, buildUserTimelineEntry } from "./MessagesTimeline.fixtures";
@@ -394,3 +396,122 @@ it("allows a live Builder steer and removes the stopped Advisor suggestion on ha
     draft.setPrompt(advisor.target, "");
   }
 });
+
+function setTouchEmulation(enabled: boolean) {
+  const session = cdp() as unknown as {
+    send: (method: string, params: unknown) => Promise<unknown>;
+  };
+  return session.send("Emulation.setTouchEmulationEnabled", { enabled });
+}
+
+/** Resolves when `scroller` or anything in it comes to rest, or soon after if nothing scrolls. */
+function scrollRest(scroller: HTMLElement) {
+  return new Promise<void>((resolve) => {
+    scroller.addEventListener("scrollend", () => resolve(), { capture: true, once: true });
+    setTimeout(resolve, 3_000);
+  });
+}
+
+/** A composer whose footer holds every control it can: model, mode, access and context meter. */
+function makeFullFooterProps(threadId: ThreadId) {
+  const { props } = makeComposer(threadId);
+  return {
+    ...props,
+    providerStatuses: props.providerStatuses.map((provider) => ({
+      ...provider,
+      models: [{ slug: "example", name: "Example", isCustom: false, capabilities: null }],
+    })),
+    activeThreadActivities: [
+      {
+        kind: "context-window.updated",
+        payload: { usedTokens: 50_000, maxTokens: 200_000 },
+        createdAt: "2026-12-30T00:00:00.000Z",
+      },
+    ],
+  } as unknown as ChatComposerProps;
+}
+
+// The new-thread page scrolls around its composer, on tablets and landscape phones too. A 240px pane
+// is too narrow for the controls, so there the row has to keep sliding sideways.
+it.each([
+  { viewport: 820, pane: 820, slides: false },
+  { viewport: 1024, pane: 1024, slides: false },
+  { viewport: 820, pane: 240, slides: true },
+])(
+  "scrolls the page, not the footer controls, when swiped up or down in a $pane px pane",
+  async ({ viewport, pane, slides }) => {
+    const props = makeFullFooterProps(ThreadId.make("touch-footer"));
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      await setTouchEmulation(true);
+      await page.viewport(viewport, 640);
+      await act(async () =>
+        root.render(
+          <div data-page className="h-160 overflow-y-auto overscroll-contain bg-background">
+            <div className="h-150" />
+            <div className="mx-auto" style={{ width: pane }}>
+              <ChatComposer {...props} />
+            </div>
+            <div className="h-150" />
+          </div>,
+        ),
+      );
+      const scrollPage = host.querySelector<HTMLElement>("[data-page]")!;
+      const model = host.querySelector<HTMLElement>('[aria-label^="Choose model"]')!;
+      const strip = model.parentElement!;
+      // The controls only outgrow their row with the enlarged touch areas a coarse pointer gets.
+      expect(matchMedia("(pointer: coarse)").matches).toBe(true);
+      expect(strip.querySelector('[aria-label^="Runtime mode"]') === null).toBe(slides);
+      let travel = 0;
+      strip.addEventListener("scroll", () => {
+        travel = Math.max(travel, strip.scrollTop);
+      });
+      const pointer = await createPointer();
+
+      /** Drags one finger from the model picker and reports how far the row and the page moved. */
+      async function swipe({ x, y }: Point) {
+        const pageStart = 300;
+        const positioned = scrollRest(scrollPage);
+        strip.scrollTo(0, 0);
+        scrollPage.scrollTop = pageStart;
+        await positioned;
+        expect([strip.scrollLeft, strip.scrollTop, scrollPage.scrollTop]).toEqual([
+          0,
+          0,
+          pageStart,
+        ]);
+        travel = 0;
+        const start = centerOf(model);
+        const steps = 12;
+        const finished = scrollRest(scrollPage);
+        await pointer.touch("touchStart", [start]);
+        for (let step = 1; step <= steps; step += 1) {
+          await pointer.touch("touchMove", [
+            { x: start.x + (x * step) / steps, y: start.y + (y * step) / steps },
+          ]);
+          await settle(16);
+        }
+        await pointer.touch("touchEnd", []);
+        await finished;
+        return { travel, sideways: strip.scrollLeft, page: scrollPage.scrollTop - pageStart };
+      }
+
+      const up = await swipe({ x: 0, y: -120 });
+      const down = await swipe({ x: 0, y: 120 });
+      const sideways = await swipe({ x: -120, y: 0 });
+      const measured = JSON.stringify({ up, down, sideways });
+      expect([up.travel, down.travel, sideways.travel], measured).toEqual([0, 0, 0]);
+      expect(up.page, measured).toBeGreaterThan(60);
+      expect(down.page, measured).toBeLessThan(-60);
+      expect(sideways.sideways > 0, measured).toBe(slides);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      await setTouchEmulation(false);
+      vi.unstubAllGlobals();
+    }
+  },
+);

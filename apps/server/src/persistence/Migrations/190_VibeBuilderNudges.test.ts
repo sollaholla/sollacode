@@ -4,9 +4,9 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { runMigrations } from "../Migrations.ts";
 import * as NodeSqliteClient from "../NodeSqliteClient.ts";
-import Migration0189 from "./189_VibeBuilderNudges.ts";
+import Migration0190 from "./190_VibeBuilderNudges.ts";
 
-it.layer(NodeSqliteClient.layerMemory())("189_VibeBuilderNudges", (it) => {
+it.layer(NodeSqliteClient.layerMemory())("190_VibeBuilderNudges", (it) => {
   it.effect("starts existing items without a nudge, and can run twice", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -14,7 +14,7 @@ it.layer(NodeSqliteClient.layerMemory())("189_VibeBuilderNudges", (it) => {
         SELECT COUNT(*) AS found FROM pragma_table_info('vibe_items') WHERE name = 'builder_nudges'
       `.pipe(Effect.map((rows) => rows[0]?.found));
 
-      yield* runMigrations({ toMigrationInclusive: 188 });
+      yield* runMigrations({ toMigrationInclusive: 189 });
       assert.strictEqual(yield* nudgeColumns, 0);
       yield* sql`
         INSERT INTO vibe_boards
@@ -31,8 +31,8 @@ it.layer(NodeSqliteClient.layerMemory())("189_VibeBuilderNudges", (it) => {
           '2026-12-29T09:00:00.000Z', '2026-12-29T09:00:00.000Z')
       `;
 
-      yield* runMigrations({ toMigrationInclusive: 189 });
-      yield* Migration0189;
+      yield* runMigrations({ toMigrationInclusive: 190 });
+      yield* Migration0190;
       assert.strictEqual(yield* nudgeColumns, 1);
       assert.deepStrictEqual(
         yield* sql`SELECT status, builder_nudges AS "builderNudges" FROM vibe_items`,

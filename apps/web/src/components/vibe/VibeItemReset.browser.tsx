@@ -25,6 +25,7 @@ vi.mock("../../state/vibe", () => ({
     resetItem: { _tag: "resetItem" },
     updateItem: { _tag: "updateItem" },
     moveItem: { _tag: "moveItem" },
+    switchPausedModel: { _tag: "switchPausedModel" },
     requeueItem: { _tag: "requeueItem" },
     deleteItem: { _tag: "deleteItem" },
   },

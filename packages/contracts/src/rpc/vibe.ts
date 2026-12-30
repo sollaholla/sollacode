@@ -42,6 +42,7 @@ import {
   VibeItemResetResult,
   VibeItemRef,
   VibeItemRetryInput,
+  VibeItemSwitchPausedModelInput,
   VibeItemContinueAnywayInput,
   VibeItemMergeAnywayInput,
   VibeItemSetContainedInInput,
@@ -233,6 +234,13 @@ export const WsVibeReviewerEditDecisionRpc = Rpc.make(WS_METHODS.vibeReviewerEdi
  */
 export const WsVibeItemRetryRpc = Rpc.make(WS_METHODS.vibeItemRetry, {
   payload: VibeItemRetryInput,
+  success: VibeItem,
+  error: VibeRpcError,
+});
+
+/** Puts a ticket whose chat ran out of usage on another account or model, and resumes it. */
+export const WsVibeItemSwitchPausedModelRpc = Rpc.make(WS_METHODS.vibeItemSwitchPausedModel, {
+  payload: VibeItemSwitchPausedModelInput,
   success: VibeItem,
   error: VibeRpcError,
 });

@@ -919,6 +919,19 @@ export const VibeAttentionKind = Schema.Literals([
 ]);
 export type VibeAttentionKind = typeof VibeAttentionKind.Type;
 
+/** The chats of a ticket that can run out of usage. `release` is the Merge Agent. */
+export const VibeModelRole = Schema.Literals(["builder", "advisor", "reviewer", "release"]);
+export type VibeModelRole = typeof VibeModelRole.Type;
+
+/** Which of a ticket's chats ran out of usage, and what it ran on. */
+export const VibeUsagePause = Schema.Struct({
+  role: VibeModelRole,
+  /** The account the chat ran on; `null` when the server no longer knows. */
+  instanceId: Schema.NullOr(ProviderInstanceId),
+  model: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type VibeUsagePause = typeof VibeUsagePause.Type;
+
 export const VibeReviewerEditPause = Schema.Struct({
   id: TrimmedNonEmptyString,
   source: Schema.Literals(["review", "release"]),
@@ -1449,6 +1462,18 @@ export const VibeItem = Schema.Struct({
   advisorModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   /** Optional per-ticket Reviewer model override; `null` or omitted inherits the board default. */
   reviewerModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /**
+   * Optional per-ticket Merge Agent model override; `null` inherits the board default. Omitted by
+   * servers that keep the Merge Agent's model on the board only.
+   */
+  releaseModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /** Set only while the ticket needs the owner because one of its chats is out of usage. */
+  usagePause: Schema.optionalKey(VibeUsagePause),
+  /**
+   * Live: the usage-paused ticket on this board that keeps this waiting one from starting, because
+   * its next chats would use the same account and model. Sent by servers that send `usagePause`.
+   */
+  usageHeldBy: Schema.optionalKey(VibeItemId),
   /** Per-ticket fast (expedited) build and review override; `null` or omitted inherits `VibeBoard.fastMode`. */
   fastMode: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   /**
@@ -2423,6 +2448,18 @@ export const VibeItemRetryInput = Schema.Struct({
 });
 export type VibeItemRetryInput = typeof VibeItemRetryInput.Type;
 
+/**
+ * Puts the chat that ran out of usage on another account or model, for this ticket only, and lets
+ * the ticket go on. The server works out which chat paused.
+ */
+export const VibeItemSwitchPausedModelInput = Schema.Struct({
+  itemId: VibeItemId,
+  /** `attention.at` of the pause the owner saw; a ticket that went on since is left alone. */
+  attentionAt: IsoDateTime,
+  modelSelection: ModelSelection,
+});
+export type VibeItemSwitchPausedModelInput = typeof VibeItemSwitchPausedModelInput.Type;
+
 export const VibeReviewerEditRef = Schema.Struct({
   itemId: VibeItemId,
   pauseId: TrimmedNonEmptyString,
@@ -2587,6 +2624,7 @@ export const VibeItemUpdateInput = Schema.Struct({
   builderModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  releaseModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   fastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
   priorityResourceAllocation: Schema.optional(Schema.Boolean),
   skipReview: Schema.optional(Schema.Boolean),
