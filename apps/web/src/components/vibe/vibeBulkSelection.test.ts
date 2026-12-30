@@ -1,4 +1,10 @@
-import type { VibeItem, VibeItemId, VibeItemSchedule, VibeTag } from "@t3tools/contracts";
+import {
+  ProviderInstanceId,
+  type VibeItem,
+  type VibeItemId,
+  type VibeItemSchedule,
+  type VibeTag,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -93,6 +99,25 @@ describe("vibeBulkRefusal", () => {
     expect(vibeBulkRefusal("delete", ticket())).toBeNull();
     expect(vibeBulkRefusal("delete", ticket({ status: "merging" }))).toContain("merged");
     expect(vibeBulkRefusal("delete", ticket({ status: "done" }), set("a"))).toContain("deploy");
+  });
+
+  it("only switches tickets that are out of usage, whichever role that is", () => {
+    const attention = {
+      kind: "usage-limit",
+      message: "Reviewer paused on provider usage limit.",
+      at: "2026-12-11T09:00:00.000Z",
+    } as const;
+    const usagePause = {
+      role: "reviewer",
+      instanceId: ProviderInstanceId.make("claude"),
+      model: "opus",
+    } as const;
+    const paused = ticket({ status: "needs-you", attention, usagePause });
+    const refusal = (item: VibeItem) => vibeBulkRefusal("switch-model", item);
+    expect(refusal(paused)).toBeNull();
+    expect(refusal({ ...paused, usagePause: { ...usagePause, role: "release" } })).toBeNull();
+    expect(refusal(ticket())).toBe("it is not out of usage");
+    expect(refusal(ticket({ status: "needs-you" }))).toBe("it is not out of usage");
   });
 
   it("only resets queued tickets that have a worktree", () => {
@@ -273,6 +298,47 @@ describe("runVibeBulk", () => {
     await runVibeBulk({ items, concurrency: vibeBulkConcurrency("move"), run });
     expect(most).toBe(1);
     expect(order).toEqual(items);
+  });
+});
+
+describe("switching models in bulk", () => {
+  it("starts with the last ticket, one at a time, and reports failures in the order given", async () => {
+    let queue: string[] = [];
+    let running = 0;
+    let most = 0;
+    const failures = await runVibeBulk({
+      items: ["a", "b", "c", "d"],
+      concurrency: vibeBulkConcurrency("switch-model"),
+      lastFirst: true,
+      run: async (item) => {
+        running += 1;
+        most = Math.max(most, running);
+        await Promise.resolve();
+        running -= 1;
+        if (item === "a" || item === "c") return `${item} was refused`;
+        // The server puts each switched ticket at the front of the queue.
+        queue = [item, ...queue];
+        return null;
+      },
+    });
+    expect(most).toBe(1);
+    expect(queue).toEqual(["b", "d"]);
+    expect(failures).toEqual([
+      { item: "a", message: "a was refused" },
+      { item: "c", message: "c was refused" },
+    ]);
+  });
+
+  it("says what the tickets were switched to", () => {
+    const action = {
+      kind: "switch-model",
+      modelSelection: { instanceId: ProviderInstanceId.make("claude_2"), model: "opus" },
+      label: "Claude 2 · Opus",
+    } as const;
+    expect(vibeBulkDoneLabel(action, 3)).toBe("Switched 3 tickets to Claude 2 · Opus");
+    expect(vibeBulkProgressLabel({ kind: "switch-model", settled: 1, total: 3 })).toBe(
+      "Switching 1 of 3…",
+    );
   });
 });
 

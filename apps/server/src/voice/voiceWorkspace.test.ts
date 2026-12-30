@@ -105,8 +105,7 @@ describe("read_board", () => {
           {
             title: "Sky colours",
             stage: "queued",
-            waitsFor:
-              "The Builder reached its usage limit, so switch its model or account, then retry.",
+            waitsFor: "The Builder reached its usage limit, so switch its model or account.",
           },
         ],
         latestDone: ["New menu", "Old menu"],

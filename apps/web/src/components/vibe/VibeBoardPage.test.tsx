@@ -20999,6 +20999,133 @@ describe("VibeBoardPage", () => {
           await ui.close();
         }
       });
+
+      defineTest.runIf(inBrowser).each([
+        [320, 700],
+        [375, 812],
+        [430, 932],
+        [1280, 800],
+      ])(
+        "fits the card's button, the dialog, the bulk form and the role rows at %i px",
+        async (width, height) => {
+          const { page, userEvent } = await import("vite-plus/test/browser");
+          await import("../../index.css");
+          await page.viewport(width, height);
+          const root = document.documentElement;
+          const hadDark = root.classList.contains("dark");
+          root.classList.add("no-transitions");
+          const phone = width < 768;
+          const long = "Keep the weekly export running when the connection drops halfway";
+          const items = [
+            paused("a", "reviewer", { title: long }),
+            paused("b", "builder", { title: "Add a dark theme to the invoices" }),
+            paused("c", "release", { title: "Rename the save button" }),
+          ];
+          const shot = async (scene: string) => {
+            if (import.meta.env.VITE_CAPTURE_SWITCH !== "1") return;
+            for (const theme of ["light", "dark"]) {
+              root.classList.toggle("dark", theme === "dark");
+              await settle(50);
+              await page.screenshot({
+                path: `../../../../../.solla-cache/switch-model/${scene}-${width}-${theme}.png`,
+              });
+            }
+            root.classList.remove("dark");
+          };
+          /** Every control is whole and inside `area`, and nothing scrolls sideways. */
+          const expectFits = (area: HTMLElement) => {
+            const frame = box(area);
+            expect(frame.left).toBeGreaterThanOrEqual(0);
+            expect(frame.right).toBeLessThanOrEqual(width);
+            expect(area.scrollWidth).toBeLessThanOrEqual(area.clientWidth);
+            for (const control of area.querySelectorAll<HTMLElement>("button, label")) {
+              if (!isVisible(control)) continue;
+              expect(box(control).left).toBeGreaterThanOrEqual(frame.left);
+              expect(box(control).right).toBeLessThanOrEqual(frame.right);
+              // The tallest are the pickers, which have their caption inside.
+              if (control.matches("button")) expect(box(control).height).toBeLessThan(48);
+            }
+            expect(root.scrollWidth).toBeLessThanOrEqual(width);
+          };
+          const ui = await openPaused(items);
+          try {
+            if (phone) {
+              await ui.press(
+                [...ui.container.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+                  (tab) => tab.firstElementChild?.textContent === "Needs you",
+                ),
+              );
+            }
+            const open = ui.switchButton("a")!;
+            const card = ui.card("a").closest<HTMLElement>(".group")!;
+            expect(open.textContent).toBe("Switch model");
+            expect(box(open).height).toBeLessThanOrEqual(28);
+            expect(isHit(open)).toBe(true);
+            expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+            expect(root.scrollWidth).toBeLessThanOrEqual(width);
+            await shot("card");
+
+            // By keyboard: open it, look at the accounts, leave, and be back where it started.
+            open.focus();
+            await act(async () => userEvent.keyboard("{Enter}"));
+            const popup = () =>
+              document.querySelector<HTMLElement>('[data-testid="vibe-switch-model-dialog"]')!;
+            await vi.waitFor(() => expect(popup()).not.toBeNull());
+            await settle(50);
+            expect(popup().contains(document.activeElement)).toBe(true);
+            await ui.openField("Provider");
+            await settle(50);
+            const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+            expect(box(menu).left).toBeGreaterThanOrEqual(0);
+            expect(box(menu).right).toBeLessThanOrEqual(width);
+            await shot("accounts");
+            await ui.press(ui.options()[0]);
+            await ui.useFor("All 3 tickets out of usage on Claude");
+            await settle(50);
+            expectFits(popup());
+            await shot("dialog");
+
+            fixture.switchPausedModel.mockImplementation(async (args) =>
+              (args as { readonly input: VibeItem }).input.itemId === "b"
+                ? failure("This ticket already went on, so nothing was switched.")
+                : { _tag: "Success" },
+            );
+            await ui.confirm("Switch 3 tickets");
+            await vi.waitFor(() => expect(popup().querySelector('[role="alert"]')).not.toBeNull());
+            expectFits(popup());
+            await shot("dialog-failure");
+            await act(async () => userEvent.keyboard("{Escape}"));
+            await vi.waitFor(() => expect(popup()).toBeNull());
+            await vi.waitFor(() => expect(document.activeElement).toBe(ui.switchButton("a")));
+
+            const chip = card.querySelector<HTMLElement>('[data-slot="vibe-ticket-model-chip"]')!;
+            await ui.press(chip);
+            const editor = () =>
+              document.querySelector<HTMLElement>('[data-slot="vibe-ticket-role-models-editor"]')!;
+            await vi.waitFor(() => expect(editor()).not.toBeNull());
+            await settle(50);
+            expect(editor().querySelector('[data-role="release"]')).not.toBeNull();
+            expectFits(editor());
+            await shot("roles");
+            await act(async () => userEvent.keyboard("{Escape}"));
+            await vi.waitFor(() => expect(editor()).toBeNull());
+
+            await ui.select("needs-you", "a", "b", "c");
+            const inBar = ui.buttonIn(ui.bar()!, "Switch model or account…")!;
+            expect(isHit(inBar)).toBe(true);
+            expect(box(inBar).height).toBeLessThanOrEqual(28);
+            await shot("bulk-bar");
+            await ui.press(inBar);
+            await ui.choose("Provider", "Claude 2");
+            await settle(50);
+            expectFits(ui.dialog()!);
+            await shot("bulk-form");
+          } finally {
+            root.classList.toggle("dark", hadDark);
+            await ui.close();
+          }
+        },
+      );
     });
 
     it("resets after checking each worktree, and says which one cannot be reset", async () => {
