@@ -60,4 +60,16 @@ describe("refusalInReply", () => {
   ] as const)("reads %j as %j", (reply, expected) => {
     expect(refusalInReply(reply)).toBe(expected);
   });
+
+  it.each([
+    "429: rate limit exceeded",
+    "Rate limit exceeded while streaming the response",
+    "Streaming response failed: [rate_limit_error] Rate limit exceeded",
+    '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}',
+    "Fast mode disabled · usage credits exhausted",
+    // Reads like the above, so this report goes to the owner as well.
+    "Added a check for quota exceeded. Next: docs.",
+  ])("leaves %j to the owner, as it may be a limit", (reply) => {
+    expect(refusalInReply(reply)).not.toBeNull();
+  });
 });

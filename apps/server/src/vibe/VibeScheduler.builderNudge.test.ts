@@ -274,6 +274,58 @@ describe("a Builder that stops without handing in", () => {
       }),
     ),
   );
+
+  it.effect("counts the first nudge of a ticket whose earlier hand-in was never graded", () =>
+    scenario((world) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const { itemId, workerThreadId } = yield* startItem(world);
+        assert.ok(workerThreadId);
+        const review = yield* handInAndOpenReview(world, itemId);
+        assert.ok(review.reviewerThreadId && review.promptMessageId);
+        yield* settleTurn(world, {
+          threadId: review.reviewerThreadId,
+          messageId: review.promptMessageId,
+          state: "error",
+          lastError: "You've hit your weekly limit · resets Dec 5",
+        });
+        yield* afterGrace();
+        const waiting = yield* getItem(itemId);
+        assert.strictEqual(waiting.attention?.kind, "usage-limit");
+        assert.isNotNull(waiting.submittedAt);
+
+        yield* TestClock.adjust(Duration.seconds(5));
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const messageId = "from-the-owner";
+        yield* sql`INSERT INTO projection_thread_messages
+          (message_id, thread_id, role, text, is_streaming, created_at, updated_at)
+          VALUES (${messageId}, ${workerThreadId}, 'user', 'Fix the title too.', 0, ${now}, ${now})`;
+        world.liveBackgroundTaskThread = workerThreadId;
+        yield* (yield* VibeScheduler).drain;
+        world.liveBackgroundTaskThread = undefined;
+        assert.strictEqual((yield* getItem(itemId)).status, "working");
+
+        yield* settleTurn(world, {
+          threadId: workerThreadId,
+          messageId,
+          state: "completed",
+          reply: "The title is next.",
+        });
+        yield* afterGrace();
+        yield* assertNudged(world, itemId, 1, "it stopped without handing in");
+        const nudged = yield* getItem(itemId);
+        assert.isNull(nudged.submittedAt);
+        assert.isNull(nudged.submittedSummary, "the old hand-in no longer describes this work");
+        yield* stopAgain(world, itemId);
+        yield* assertNudged(world, itemId, 2, "it stopped without handing in");
+        yield* stopAgain(world, itemId);
+        const asked = yield* getItem(itemId);
+        assert.strictEqual(asked.status, "needs-you");
+        assert.strictEqual(asked.attention?.message, `${VIBE_BUILDER_NUDGED_LEAD} ${NO_HAND_IN}`);
+        assert.lengthOf(nudgesSent(world), 2);
+      }),
+    ),
+  );
 });
 
 describe("a Builder whose turn failed", () => {

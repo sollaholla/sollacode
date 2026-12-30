@@ -4539,6 +4539,9 @@ export const make = Effect.gen(function* () {
               promptText: vibeBuilderNudgePrompt(),
               promptDispatchedAt: null,
               promptAttempts: 0,
+              // A hand-in from before this work would end the streak as it is counted.
+              submittedAt: null,
+              submittedSummary: null,
               updatedAt: now,
             }
           : null;

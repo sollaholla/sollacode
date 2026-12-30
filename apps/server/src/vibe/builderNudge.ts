@@ -44,6 +44,7 @@ export function refusalInReply(reply: string): "usage-limit" | "other" | null {
   const fatal = classifyAgentLoopReplyFailure(text) === "fatal";
   if (!fatal && !isTerminalProviderRefusal(text)) return null;
   if (isUsageLockedError(text) && LIMIT_NOTICE_PATTERN.test(text)) return "usage-limit";
+  // Perhaps a limit in words not known here. A needless question beats nudging a used-up account.
   if (fatal) return "other";
   // The other refusals ("is not installed", "session limit") are ordinary words in a report.
   const pause = classifyThreadPause(text);
