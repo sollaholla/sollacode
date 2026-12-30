@@ -949,6 +949,46 @@ describe("VibeItemRoleModelChip", () => {
     await view.unmount();
   });
 
+  it("has a Merge Agent row that can be reset, but not on a server without it", async () => {
+    const onUpdateRoleModels = vi.fn(
+      async (): Promise<VibeItemRoleModelUpdateOutcome> => ({ ok: true }),
+    );
+    const config = makeConfig({ onUpdateRoleModels });
+    const opus = { instanceId: claudeWorkInstanceId, model: "claude-opus-4-6" };
+    const roles = () =>
+      [...document.querySelectorAll<HTMLElement>('[data-slot="vibe-ticket-role-row"]')].map(
+        (row) => row.dataset.role,
+      );
+    const open = async (item: VibeItem) => {
+      const view = await renderChip({ item, config });
+      await act(async () => view.container.querySelector("button")!.click());
+      return view;
+    };
+
+    const older = await open(makeItem());
+    expect(roles()).not.toContain("release");
+    await older.unmount();
+
+    const view = await open(makeItem({ releaseModelSelection: opus }));
+    try {
+      expect(roles()).toContain("release");
+      const row = document.querySelector<HTMLElement>('[data-role="release"]')!;
+      expect(row.textContent).toContain("Merge Agent");
+      expect(row.dataset.overridden).toBe("true");
+      const press = async (name: string) =>
+        act(async () =>
+          document.querySelector<HTMLButtonElement>(`button[aria-label^="${name}"]`)!.click(),
+        );
+      await press("Reset Merge Agent");
+      await press("Apply Merge Agent");
+      expect(onUpdateRoleModels).toHaveBeenCalledExactlyOnceWith(makeItem().itemId, {
+        releaseModelSelection: null,
+      });
+    } finally {
+      await view.unmount();
+    }
+  });
+
   it("discards unsaved draft edits when the popover is closed without applying", async () => {
     const onUpdateRoleModels = vi.fn(
       async (): Promise<VibeItemRoleModelUpdateOutcome> => ({ ok: true }),

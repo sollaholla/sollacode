@@ -57,6 +57,7 @@ import type {
   VibeStoreShape,
 } from "../persistence/Services/VibeStore.ts";
 import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
+import type { VibeUsageHold } from "./usagePauses.ts";
 
 export interface HostResourceCapacityInfo {
   readonly resourceKey: string;
@@ -866,11 +867,15 @@ export interface LeaseReaders {
    */
   readonly readLeaseTurn?: ReadLeaseTurn | undefined;
   /**
-   * Whether a board's own blocker can go on although another ticket there is paused on a usage
-   * limit, or chats there are still stopping. Without it the blocker waits like the rest.
+   * Whether a board's own blocker can go on although chats there are still stopping. Without it
+   * the blocker waits like the rest.
    */
   readonly blockerCanGoOn?:
     | ((blocker: VibeItemRecord) => Effect.Effect<boolean, ProjectionRepositoryError>)
+    | undefined;
+  /** The usage pauses on a board, or `null`. Without it every pause there holds every ticket. */
+  readonly usageHold?:
+    | ((projectId: ProjectId) => Effect.Effect<VibeUsageHold | null, ProjectionRepositoryError>)
     | undefined;
   /**
    * Whether an item only waits for this computer to check its work. Its chats have nothing left
@@ -882,18 +887,20 @@ export interface LeaseReaders {
 export const leaseReaders = ({
   readLeaseTurn,
   blockerCanGoOn,
+  usageHold,
   waitsForComputer,
 }: LeaseReaders): LeaseReaders => ({
   readLeaseTurn,
   blockerCanGoOn,
+  usageHold,
   waitsForComputer,
 });
 
 /**
  * Answers whether a waiting ticket could use a device now: its board runs, nothing else holds
- * it, no usage limit has paused it and no chat there is still stopping. The last two do not keep
- * a board's own blocker, unless it needs that account or that chat itself. Remembers what it
- * read, so make one for each pass.
+ * it, its next chats would not run into the limit of a paused ticket there, and no chat there is
+ * still stopping. The last does not keep a board's own blocker, unless it needs that chat
+ * itself. Remembers what it read, so make one for each pass.
  */
 export const makeWaiterClaimable = (
   store: VibeStoreShape,
@@ -905,24 +912,35 @@ export const makeWaiterClaimable = (
   );
   const read = new Map<
     ProjectId,
-    { readonly blockerId: VibeItemId | null; readonly interrupted: boolean }
+    {
+      readonly blockerId: VibeItemId | null;
+      readonly interrupted: boolean;
+      readonly usageHold: VibeUsageHold | null;
+    }
   >();
+  const readUsageHold = (projectId: ProjectId) =>
+    readers.usageHold?.(projectId) ??
+    store.listProjectItemsByStatus(projectId, ["needs-you"]).pipe(
+      Effect.map((items): VibeUsageHold | null => {
+        const paused = items.find((item) => isVibeUsageLimitedAttention(item.attention));
+        return paused ? { keeping: () => paused } : null;
+      }),
+    );
   return (item: VibeItemRecord): Effect.Effect<boolean, ProjectionRepositoryError> =>
     Effect.gen(function* () {
       const { projectId } = item;
       if (!running.has(projectId)) return false;
       let board = read.get(projectId);
       if (board === undefined) {
-        const paused = yield* store.listProjectItemsByStatus(projectId, ["needs-you"]);
         board = {
           blockerId: (yield* store.activationBlocker(projectId))?.itemId ?? null,
-          interrupted:
-            paused.some((entry) => isVibeUsageLimitedAttention(entry.attention)) ||
-            (yield* store.hasPendingInterrupts(projectId)),
+          interrupted: yield* store.hasPendingInterrupts(projectId),
+          usageHold: yield* readUsageHold(projectId),
         };
         read.set(projectId, board);
       }
       if (board.blockerId !== null && board.blockerId !== item.itemId) return false;
+      if (board.usageHold !== null && board.usageHold.keeping(item) !== null) return false;
       if (!board.interrupted) return true;
       return (
         vibeAllocationRank(item).blocker !== null &&

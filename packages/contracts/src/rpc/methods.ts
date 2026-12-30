@@ -285,6 +285,7 @@ export const WS_METHODS = {
   vibeReviewerEditDiff: "vibe.item.reviewerEditDiff",
   vibeReviewerEditDecision: "vibe.item.reviewerEditDecision",
   vibeItemRetry: "vibe.item.retry",
+  vibeItemSwitchPausedModel: "vibe.item.switchPausedModel",
   vibeItemRequeue: "vibe.item.requeue",
   vibeItemAccept: "vibe.item.accept",
   vibeItemAttest: "vibe.item.attest",

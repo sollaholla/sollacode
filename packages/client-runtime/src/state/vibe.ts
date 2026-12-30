@@ -183,6 +183,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeItemRetry,
       scheduler: mutationScheduler,
     }),
+    switchPausedModel: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-switch-paused-model",
+      tag: WS_METHODS.vibeItemSwitchPausedModel,
+      scheduler: mutationScheduler,
+    }),
     requeueItem: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:item-requeue",
       tag: WS_METHODS.vibeItemRequeue,

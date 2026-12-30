@@ -6,6 +6,7 @@ import {
   isVibeReleaseRetestPause,
   VIBE_COMPUTER_BUSY_PREFIX,
   VIBE_MERGE_CANCELLED_PREFIX,
+  VIBE_MODEL_ROLE_LABELS,
   vibeItemHoldVetoed,
 } from "./vibe.ts";
 
@@ -16,6 +17,8 @@ export type VibeAttentionAction =
   | "open-chat"
   /** Pick another model or account for one of the ticket's roles. */
   | "choose-model"
+  /** Put the role that ran out of usage on another model or account, which resumes the ticket. */
+  | "switch-model"
   /** Stash the target checkout's own changes, then retry the merge. */
   | "stash-retry"
   | "requeue"
@@ -42,7 +45,7 @@ export interface VibeAttentionGuide {
 export type VibeAttentionInput = Pick<VibeAttention, "kind" | "message"> &
   Partial<Pick<VibeAttention, "stoppedBy" | "reviewerEditPause" | "ask">>;
 
-export type VibeAttentionItem = Pick<VibeItem, "deployRecovery" | "mergeResolution">;
+export type VibeAttentionItem = Pick<VibeItem, "deployRecovery" | "mergeResolution" | "usagePause">;
 
 /** Marks an answer other than Retry after which Retry is still the next step. */
 const RETRY_HELPS = true;
@@ -170,7 +173,7 @@ function providerRefusal(message: string, reason: "limit" | "sign-in"): VibeAtte
   }
   return reason === "limit"
     ? guide(
-        `The ${role ?? "agent"} reached its usage limit, so switch its model or account, then retry.`,
+        `The ${role ?? "agent"} reached its usage limit, so switch its model or account.`,
         "choose-model",
         RETRY_HELPS,
       )
@@ -545,6 +548,14 @@ export function describeVibeAttention(
     }
     if (recovery?.capacityHold) return unresolvedDeploys;
     if (recovery?.targetBranch === null) return noRecoveryTarget;
+    // Only a server that can switch the paused role by itself says which one it is.
+    if (item.usagePause) {
+      return guide(
+        `The ${VIBE_MODEL_ROLE_LABELS[item.usagePause.role]} is out of usage, so switch its model or account to go on.`,
+        "switch-model",
+        RETRY_HELPS,
+      );
+    }
   }
   return describeKind(attention);
 }

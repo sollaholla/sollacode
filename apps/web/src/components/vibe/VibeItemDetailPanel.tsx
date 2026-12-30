@@ -81,6 +81,7 @@ import { AsyncResult } from "effect/unstable/reactivity";
 import {
   AlertTriangleIcon,
   ArchiveIcon,
+  ArrowLeftRightIcon,
   ArrowLeftToLineIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
@@ -965,6 +966,7 @@ export function VibeItemDetailPanel({
   tagStyles,
   allowedTags,
   roleModelConfig,
+  onSwitchModel,
   hostResources,
   hostResourceStates,
   deviceHardware,
@@ -1019,6 +1021,8 @@ export function VibeItemDetailPanel({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
+  /** Opens the switch for a ticket that ran out of usage. */
+  readonly onSwitchModel?: ((trigger: HTMLElement) => void) | undefined;
   readonly hostResources?: ReadonlyArray<VibeHostResourceConfig> | undefined;
   readonly hostResourceStates?: ReadonlyArray<VibeHostResourceState> | undefined;
   readonly deviceHardware?: VibeDeviceHardwareSummary | null | undefined;
@@ -2472,6 +2476,7 @@ export function VibeItemDetailPanel({
       retry: canRetry,
       "open-chat": attentionChat !== null,
       "choose-model": roleModelConfig !== undefined,
+      "switch-model": onSwitchModel !== undefined,
       "stash-retry": canRetry,
       requeue: vibeItemCanRequeue(item),
       accept: canAcceptAsIs && !acceptHeld,
@@ -3024,6 +3029,17 @@ export function VibeItemDetailPanel({
                       variant="action"
                       disabled={saving}
                     />
+                  ) : null}
+                  {mainAction === "switch-model" ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={saving}
+                      onClick={(event) => onSwitchModel?.(event.currentTarget)}
+                    >
+                      <ArrowLeftRightIcon className="size-3" aria-hidden="true" />
+                      Switch model or account…
+                    </Button>
                   ) : null}
                   {mainAction === "accept" ? (
                     <Button

@@ -313,6 +313,7 @@ async function renderPanel({
   recentReleases,
   heldDeployReleaseIds,
   mobileLayoutOverride,
+  onSwitchModel,
 }: {
   readonly item?: VibeItem;
   readonly nowMs?: number;
@@ -349,6 +350,7 @@ async function renderPanel({
     typeof VibeItemDetailPanel
   >["heldDeployReleaseIds"];
   readonly mobileLayoutOverride?: boolean;
+  readonly onSwitchModel?: ComponentProps<typeof VibeItemDetailPanel>["onSwitchModel"];
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -395,6 +397,7 @@ async function renderPanel({
             recentReleases={recentReleases}
             heldDeployReleaseIds={heldDeployReleaseIds}
             mobileLayoutOverride={mobileLayoutOverride}
+            onSwitchModel={onSwitchModel}
           />
         </TooltipProvider>,
       );
@@ -601,6 +604,34 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
         item: makeItem({ status: "queued", workspaceKind: null, worktreePath: null, branch: null }),
       });
       expect(actions()).not.toContain("Reset…");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("offers the switch first on a ticket that ran out of usage, and only there", async () => {
+    const onSwitchModel = vi.fn();
+    const outOfUsage = makeItem({
+      status: "needs-you",
+      attention: {
+        kind: "usage-limit",
+        message: "Merge Agent paused on provider usage limit.",
+        at: "2026-12-10T10:05:00.000Z",
+      },
+      usagePause: { role: "release", instanceId: null, model: null },
+    });
+    const { container, rerender, unmount } = await renderPanel({ item: outOfUsage, onSwitchModel });
+    try {
+      expect(container.textContent).toContain(
+        "The Merge Agent is out of usage, so switch its model or account to go on.",
+      );
+      const control = button(container, "Switch model or account…");
+      await act(async () => control.click());
+      expect(onSwitchModel).toHaveBeenCalledExactlyOnceWith(control);
+      // A server without the switch names no pause, so nothing here offers it.
+      const { usagePause: _, ...older } = outOfUsage;
+      await rerender({ item: older });
+      expect(container.textContent).not.toContain("Switch model or account…");
     } finally {
       await unmount();
     }

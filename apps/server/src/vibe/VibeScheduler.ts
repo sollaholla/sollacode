@@ -34,6 +34,7 @@ import {
   VibeItemId,
   VibeNoteId,
   type VibeMergeResolution,
+  type VibeModelRole,
   type VibeMergeGroupId,
   VibeDeployedCommit,
   VibeReleaseId,
@@ -142,7 +143,6 @@ import {
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
   vibeCanResume,
-  isVibeUsageLimitedAttention,
   formatVibeHeldMergeWait,
   vibeItemHoldStopped,
   vibeItemHoldVetoed,
@@ -436,6 +436,12 @@ import {
   type VibeItemBrief,
 } from "./vibePrompts.ts";
 import { recoveryRedeployNote, type RecoveryRedeployPlan } from "./recoveryRedeploy.ts";
+import {
+  VIBE_ROLE_MODEL_FIELD,
+  awaitsFirstPromptAfterReset,
+  resolveVibeAdvisorModel,
+  type VibeUsageHold,
+} from "./usagePauses.ts";
 
 /** How often the loop looks at every board when nothing woke it sooner. */
 export const VIBE_POLL_INTERVAL_MS = 2_000;
@@ -837,10 +843,6 @@ function reviewerStartProblem(reason: string | null): string | null {
 
 /** How long a chat may take to stop after its review was cancelled before the owner is asked. */
 const VIBE_CANCELLED_REVIEW_STOP_MS = 5 * 60_000;
-
-/** Whether a reset item has not had its first prompt since the reset. */
-const awaitsFirstPromptAfterReset = (item: VibeItemRecord) =>
-  item.reset !== undefined && item.promptSeq === item.reset.promptSeq;
 
 /**
  * Clears what a cancelled review left on its item once the review reopens. The note told
@@ -2912,8 +2914,18 @@ export const make = Effect.gen(function* () {
     context: VibeProjectContext,
   ) => resolveVibeBuilderModel(store, item, board, context);
 
-  const resolveItemAdvisorModel = (item: VibeItemRecord, board: VibeBoard): ModelSelection | null =>
-    item.advisorModelSelection ?? board.advisorModelSelection ?? null;
+  const resolveItemAdvisorModel = resolveVibeAdvisorModel;
+
+  /** The Merge Agent model of an item: its own, the board's, the board's Reviewer or Builder. */
+  const resolveItemReleaseModel = (
+    item: Pick<VibeItemRecord, "releaseModelSelection">,
+    board: VibeBoard,
+    context: VibeProjectContext,
+  ): Effect.Effect<ModelSelection | null> => {
+    const chosen =
+      item.releaseModelSelection ?? board.releaseModelSelection ?? board.reviewerModelSelection;
+    return chosen ? Effect.succeed(chosen) : resolveModel(board, context);
+  };
 
   const resolveItemReviewerModel = (
     item: VibeItemRecord,
@@ -3304,7 +3316,7 @@ export const make = Effect.gen(function* () {
    */
   const syncActiveChatModel = (input: {
     readonly item: VibeItemRecord;
-    readonly roleLabel: "builder" | "advisor" | "reviewer" | "release";
+    readonly roleLabel: VibeModelRole;
     readonly review?: VibeReviewRecord;
     readonly threadId: ThreadId;
     readonly shell: OrchestrationThreadShell;
@@ -3348,34 +3360,21 @@ export const make = Effect.gen(function* () {
           if (yield* boards.isThreadModelSynced(input.threadId, desiredModel)) {
             return false;
           }
-          if (input.roleLabel !== "release") {
-            const latestItem = Option.getOrNull(
-              yield* store
-                .getItem(input.item.itemId)
-                .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>())),
-            );
-            if (latestItem !== null) {
-              const snapshotOverride =
-                input.roleLabel === "builder"
-                  ? (input.item.builderModelSelection ?? null)
-                  : input.roleLabel === "reviewer"
-                    ? (input.item.reviewerModelSelection ?? null)
-                    : (input.item.advisorModelSelection ?? null);
-              const latestOverride =
-                input.roleLabel === "builder"
-                  ? (latestItem.builderModelSelection ?? null)
-                  : input.roleLabel === "reviewer"
-                    ? (latestItem.reviewerModelSelection ?? null)
-                    : (latestItem.advisorModelSelection ?? null);
-              const sameOverride =
-                snapshotOverride === latestOverride ||
-                (snapshotOverride !== null &&
-                  latestOverride !== null &&
-                  sameModelSelection(snapshotOverride, latestOverride));
-              if (!sameOverride) {
-                return false;
-              }
-            }
+          const latestItem = Option.getOrNull(
+            yield* store
+              .getItem(input.item.itemId)
+              .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>())),
+          );
+          if (latestItem !== null) {
+            const field = VIBE_ROLE_MODEL_FIELD[input.roleLabel];
+            const snapshotOverride = input.item[field] ?? null;
+            const latestOverride = latestItem[field] ?? null;
+            const sameOverride =
+              snapshotOverride === latestOverride ||
+              (snapshotOverride !== null &&
+                latestOverride !== null &&
+                sameModelSelection(snapshotOverride, latestOverride));
+            if (!sameOverride) return false;
           }
           yield* boards.recordThreadModelSynced({
             threadId: input.threadId,
@@ -5437,9 +5436,11 @@ export const make = Effect.gen(function* () {
           yield* boards.wake;
           return;
         }
-        const messageId = MessageId.make(
-          `${VIBE_PROMPT_MESSAGE_ID_PREFIX}advisor:${item.itemId}:${item.promptSeq}:${reason}`,
-        );
+        // Asked before, and asked again on another model: the chat would drop the first ids.
+        const attempt = `${item.itemId}:${item.promptSeq}:${reason}${
+          item.advisorPromptMessageId === null ? "" : `:${randomSuffix()}`
+        }`;
+        const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}advisor:${attempt}`);
         const promptText = yield* buildAdvisorPrompt(item, board, context);
         const advisorModel =
           resolveItemAdvisorModel(item, board) ??
@@ -5474,7 +5475,7 @@ export const make = Effect.gen(function* () {
         );
         if (saved === null) return;
         yield* dispatchTurn({
-          commandId: `vibe-advisor-turn:${saved.itemId}:${saved.promptSeq}:${reason}`,
+          commandId: `vibe-advisor-turn:${attempt}`,
           threadId: advisorThreadId,
           messageId,
           text: promptText,
@@ -10127,9 +10128,7 @@ export const make = Effect.gen(function* () {
           return;
         }
 
-        const baseModel = yield* resolveModel(board, context);
-        const releaseModel =
-          board.releaseModelSelection ?? board.reviewerModelSelection ?? baseModel;
+        const releaseModel = yield* resolveItemReleaseModel(item, board, context);
         if (releaseModel === null) {
           yield* needsYou(
             item,
@@ -10455,9 +10454,7 @@ export const make = Effect.gen(function* () {
       const releaseThreadId = item.releaseThreadId;
       const releaseShell = yield* getShell(releaseThreadId);
       if (Option.isSome(releaseShell)) {
-        const baseModel = yield* resolveModel(board, context);
-        const desiredReleaseModel =
-          board.releaseModelSelection ?? board.reviewerModelSelection ?? baseModel;
+        const desiredReleaseModel = yield* resolveItemReleaseModel(item, board, context);
         if (desiredReleaseModel !== null) {
           const switched = yield* syncActiveChatModel({
             threadId: releaseThreadId,
@@ -10542,16 +10539,17 @@ export const make = Effect.gen(function* () {
       }
       if (observed.kind === "not-started") {
         if (observed.cancelled || item.releasePromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
+          const outOfUsage = observed.cancelled && isUsageLockedError(observed.reason);
           yield* needsYou(
             item,
-            "dispatch-failed",
-            "Merge Agent could not start. Check its chat for provider errors before retrying.",
+            outOfUsage ? "usage-limit" : "dispatch-failed",
+            outOfUsage
+              ? "Merge Agent paused on provider usage limit before it started."
+              : "Merge Agent could not start. Check its chat for provider errors before retrying.",
           );
           return;
         }
-        const baseModel = yield* resolveModel(board, context);
-        const releaseModel =
-          board.releaseModelSelection ?? board.reviewerModelSelection ?? baseModel;
+        const releaseModel = yield* resolveItemReleaseModel(item, board, context);
         if (!releaseModel) return;
         const retryMsgId = MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release-retry:${item.itemId}:${randomSuffix()}`,
@@ -10629,9 +10627,7 @@ export const make = Effect.gen(function* () {
           const busy = yield* providerBusy(releaseThreadId).pipe(Effect.result);
           if (busy._tag === "Success" && busy.success) return;
           if (busy._tag === "Success") {
-            const baseModel = yield* resolveModel(board, context);
-            const releaseModel =
-              board.releaseModelSelection ?? board.reviewerModelSelection ?? baseModel;
+            const releaseModel = yield* resolveItemReleaseModel(item, board, context);
             if (releaseModel) {
               const nextAttempt = priorReleaseRecoveries + 1;
               const recoveryMsgId = MessageId.make(
@@ -10686,9 +10682,7 @@ export const make = Effect.gen(function* () {
         const turnKey = observed.shell.latestTurn?.turnId ?? "incomplete";
         if (resumedIncompleteTurns.get(releaseThreadId) !== turnKey) {
           resumedIncompleteTurns.set(releaseThreadId, turnKey);
-          const baseModel = yield* resolveModel(board, context);
-          const releaseModel =
-            board.releaseModelSelection ?? board.reviewerModelSelection ?? baseModel;
+          const releaseModel = yield* resolveItemReleaseModel(item, board, context);
           if (releaseModel) {
             const resumeMsgId = MessageId.make(
               `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release-resume:${item.itemId}:${randomSuffix()}`,
@@ -10730,9 +10724,7 @@ export const make = Effect.gen(function* () {
 
       // Completed without calling `vibe_submit_release_decision`: nudge once, then ask the user.
       if (item.releaseNudgedAt === null) {
-        const baseModel = yield* resolveModel(board, context);
-        const releaseModel =
-          board.releaseModelSelection ?? board.reviewerModelSelection ?? baseModel;
+        const releaseModel = yield* resolveItemReleaseModel(item, board, context);
         if (releaseModel) {
           const nudgeId = MessageId.make(
             `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release-nudge:${item.itemId}:${randomSuffix()}`,
@@ -11167,16 +11159,32 @@ export const make = Effect.gen(function* () {
         const candidates = (yield* store.listBoards()).filter(
           (board) => liveProjects.has(board.projectId) && board.status === "running",
         );
-        // Stop draining queued items into doomed worktrees once a board's Builder or
-        // Advisor model is already paused on a provider usage limit; switching models
-        // or retrying the paused item clears this automatically.
-        const usageLimitedBoards = new Set<string>();
-        for (const board of candidates) {
-          const paused = yield* store.listProjectItemsByStatus(board.projectId, ["needs-you"]);
-          if (paused.some((entry) => isVibeUsageLimitedAttention(entry.attention))) {
-            usageLimitedBoards.add(board.projectId);
-          }
+        // Do not start tickets that would run into the limit a paused ticket on their board
+        // already reached. Switching the paused ticket's model or retrying it lets them go.
+        const usageHolds = new Map<ProjectId, VibeUsageHold>();
+        for (const { projectId } of candidates) {
+          const hold = yield* boards.usageHold(projectId);
+          if (hold !== null) usageHolds.set(projectId, hold);
         }
+        const heldQueues = new Map<ProjectId, ReadonlyArray<VibeItemId>>();
+        /** The queued items of a board that a usage pause keeps from starting. */
+        const usageHeldQueue = (projectId: ProjectId) =>
+          Effect.gen(function* () {
+            const hold = usageHolds.get(projectId);
+            if (hold === undefined) return [];
+            let held = heldQueues.get(projectId);
+            if (held === undefined) {
+              const queued = yield* store.listProjectItemsByStatus(projectId, ["queued"]);
+              held = queued
+                .filter((item) => hold.keeping(item) !== null)
+                .map((item) => item.itemId);
+              heldQueues.set(projectId, held);
+            }
+            return held;
+          });
+        /** Gives back `lead` unless a usage pause keeps its item from starting. */
+        const unlessUsageHeld = (lead: Lead | null) =>
+          lead !== null && usageHolds.get(lead.item.projectId)?.keeping(lead.item) ? null : lead;
         const started: Array<{
           readonly item: VibeItemRecord;
           readonly noteText: string;
@@ -11246,7 +11254,10 @@ export const make = Effect.gen(function* () {
         const boardById = new Map(candidates.map((board) => [board.projectId, board]));
         /** What each board's blocker waits for, for the board's banner. */
         const blockerWaits = new Map<ProjectId, VibeBlockerWait>();
-        const canClaim = makeWaiterClaimable(store, candidates, boards);
+        const canClaim = makeWaiterClaimable(store, candidates, {
+          ...leaseReaders(boards),
+          usageHold: (projectId) => Effect.succeed(usageHolds.get(projectId) ?? null),
+        });
         /**
          * Whether `run` may have work paused on a board. Tickets in a plain folder share its
          * files, so pausing one halfway would hand its unfinished edits to the next. A blocker
@@ -11259,7 +11270,7 @@ export const make = Effect.gen(function* () {
           Effect.gen(function* () {
             if (!boardById.has(projectId) || liveProjects.get(projectId) !== true) return false;
             if (vibeAllocationRank(run).blocker !== null) return true;
-            if (usageLimitedBoards.has(projectId)) return false;
+            if (usageHolds.has(projectId)) return false;
             const gate = yield* boards.activationGate(projectId);
             return !gate.pendingInterrupts && gate.blockerId === null;
           });
@@ -11851,7 +11862,6 @@ export const make = Effect.gen(function* () {
         const allocatedLead = (board: VibeStoredBoard) =>
           Effect.gen(function* () {
             const { projectId } = board;
-            if (usageLimitedBoards.has(projectId)) return null;
             const gate = yield* boards.activationGate(projectId);
             if (gate.pendingInterrupts || gate.blockerId !== null) return null;
             let best: Lead | null = null;
@@ -11879,10 +11889,10 @@ export const make = Effect.gen(function* () {
                   ),
                 );
             for (const { itemId } of yield* store.listGrantedResourceWaiters(projectId)) {
-              if (yield* isUntried(itemId)) offer(yield* grantedLead(itemId));
+              if (yield* isUntried(itemId)) offer(unlessUsageHeld(yield* grantedLead(itemId)));
             }
             for (const waiter of yield* store.listReadyMergeWaiters(projectId)) {
-              if (yield* isUntried(waiter.itemId)) offer(yield* mergeLead(waiter));
+              if (yield* isUntried(waiter.itemId)) offer(unlessUsageHeld(yield* mergeLead(waiter)));
             }
             const queuedOptions =
               board.autoDequeue === false ? ({ onlyPreempted: true } as const) : undefined;
@@ -11890,6 +11900,7 @@ export const make = Effect.gen(function* () {
               ...waitingForSpace,
               ...tried,
               ...(yield* Ref.get(inFlightItems)),
+              ...(yield* usageHeldQueue(projectId)),
             ]);
             let next: VibeItemRecord | null = null;
             do {
@@ -11993,7 +12004,7 @@ export const make = Effect.gen(function* () {
           }
           if (blocker.status !== "queued" && blocker.status !== "waiting-resource") continue;
           if (!(yield* canClaim(blocker))) {
-            const paused = yield* boards.usagePauseKeepingBlocker(blocker);
+            const paused = usageHolds.get(blocker.projectId)?.keeping(blocker) ?? null;
             yield* reportWait(
               blocker,
               paused === null ? { kind: "own-chat" } : { kind: "usage-limit", title: paused.title },
@@ -12056,7 +12067,6 @@ export const make = Effect.gen(function* () {
           progressed = false;
           for (const board of candidates) {
             const { projectId } = board;
-            if (usageLimitedBoards.has(projectId)) continue;
             if (
               occupiedOn(projectId) >= capacityOf(board) ||
               slotsTaken() >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL
@@ -12072,7 +12082,7 @@ export const make = Effect.gen(function* () {
               Effect.gen(function* () {
                 let windingDown = 0;
                 for (const read of leads) {
-                  const lead = yield* read;
+                  const lead = unlessUsageHeld(yield* read);
                   if (lead === null) continue;
                   if (lead.start === null) {
                     if (!awaited.has(lead.item.itemId)) windingDown += 1;
@@ -12110,6 +12120,7 @@ export const make = Effect.gen(function* () {
             )
               continue;
             if (memoryHeld()) continue;
+            const skip = new Set([...waitingForSpace, ...(yield* usageHeldQueue(projectId))]);
             // On a manual board only items the owner already started (space-wait retries or
             // holders paused for priority preemption) may resume by themselves.
             let nextId: VibeItemId | null;
@@ -12117,17 +12128,17 @@ export const make = Effect.gen(function* () {
               const spaceRetryId =
                 [...spaceRetries].find(
                   ([itemId, retry]) =>
-                    retry.manual && retry.projectId === projectId && !waitingForSpace.has(itemId),
+                    retry.manual && retry.projectId === projectId && !skip.has(itemId),
                 )?.[0] ?? null;
               if (spaceRetryId !== null) {
                 nextId = spaceRetryId;
               } else {
-                nextId = yield* store.nextQueuedItemId(projectId, yield* nowIso, waitingForSpace, {
+                nextId = yield* store.nextQueuedItemId(projectId, yield* nowIso, skip, {
                   onlyPreempted: true,
                 });
               }
             } else {
-              nextId = yield* store.nextQueuedItemId(projectId, yield* nowIso, waitingForSpace);
+              nextId = yield* store.nextQueuedItemId(projectId, yield* nowIso, skip);
             }
             if (nextId === null) continue;
             const next = Option.getOrNull(yield* store.getItem(nextId));

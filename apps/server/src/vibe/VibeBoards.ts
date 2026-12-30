@@ -191,6 +191,8 @@ import {
   type VibeTagRenameInput,
   type VibeTagStyle,
   type VibeMergeResolution,
+  type VibeModelRole,
+  type VibeItemSwitchPausedModelInput,
   VibeDeployedCommit,
   VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH,
   VIBE_MERGE_RESOLUTION_MAX_FILES,
@@ -355,6 +357,9 @@ import {
   isVibeReleaseOpen,
   isVibeComputerBusyPause,
   isVibeUsageLimitedAttention,
+  VIBE_MODEL_ROLE_LABELS,
+  vibeUsagePauseRole,
+  type VibeModelUse,
   isVibeReleaseRetestPause,
   isVibeReviewInvalidatedForAccept,
   latestAcceptableVibeReview,
@@ -657,6 +662,11 @@ import {
   vibeBoardSteerPrompt,
   vibeWorkerMergeResolutionPrompt,
 } from "./vibePrompts.ts";
+import {
+  VIBE_ROLE_MODEL_FIELD,
+  makeVibeUsageHold,
+  resolveVibeAdvisorModel,
+} from "./usagePauses.ts";
 import {
   resolveMonotonicVibeReleaseVersion,
   summarizePriorVibeReleaseVersions,
@@ -1012,13 +1022,10 @@ export interface VibeBoardsShape {
     VibeError
   >;
   /**
-   * The ticket whose usage-limit pause also keeps this board's own blocker from running,
-   * because its next chat would use the same account, or an account nobody can tell. `null`
-   * when the blocker can go on beside it.
+   * The usage-limit pauses on a board, for asking which of its waiting tickets would run into the
+   * same limit. `null` without one. It reads the paused chats once, so make one for each pass.
    */
-  readonly usagePauseKeepingBlocker: (
-    blocker: VibeItemRecord,
-  ) => Effect.Effect<VibeItemRecord | null, VibeError>;
+  readonly usageHold: NonNullable<LeaseReaders["usageHold"]>;
   readonly pauseBuilderForDisk: (
     item: VibeItemRecord,
     message: string,
@@ -1337,6 +1344,14 @@ export interface VibeBoardsShape {
     itemId: VibeItemId,
     placement: "front" | "end",
     options?: { readonly stashTargetChanges?: boolean },
+  ) => Effect.Effect<VibeItem, VibeError>;
+  /**
+   * Puts the role of a ticket that ran out of usage on `modelSelection`, for this ticket only,
+   * and resumes it. Refuses, changing nothing, when the ticket is not on that pause any more or
+   * may not go on now. The caller checks that the account can run the model.
+   */
+  readonly switchPausedModel: (
+    input: VibeItemSwitchPausedModelInput,
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly acceptItem: (input: VibeItemAcceptInput) => Effect.Effect<VibeItem, VibeError>;
   /**
@@ -1823,6 +1838,49 @@ function reviewerEditPause(item: VibeItemRecord) {
   );
 }
 
+/** What a role of an item is set to run on, or `null` when its board leaves that open too. */
+const effectiveRoleModel = (
+  role: VibeModelRole,
+  item: Pick<
+    VibeItemRecord,
+    | "builderModelSelection"
+    | "advisorModelSelection"
+    | "reviewerModelSelection"
+    | "releaseModelSelection"
+  >,
+  board: Pick<
+    VibeBoard,
+    "modelSelection" | "advisorModelSelection" | "reviewerModelSelection" | "releaseModelSelection"
+  >,
+): ModelSelection | null => {
+  const builder = item.builderModelSelection ?? board.modelSelection;
+  switch (role) {
+    case "builder":
+      return builder;
+    case "advisor":
+      return resolveVibeAdvisorModel(item, board);
+    case "reviewer":
+      return item.reviewerModelSelection ?? board.reviewerModelSelection ?? builder;
+    case "release":
+      // The board's own fallbacks, since the Merge Agent never follows a ticket's other roles.
+      return (
+        item.releaseModelSelection ??
+        board.releaseModelSelection ??
+        board.reviewerModelSelection ??
+        board.modelSelection
+      );
+  }
+};
+
+const UNKNOWN_MODEL_USE: VibeModelUse = { instanceId: null, model: null };
+
+/** Tickets that a usage pause on their board can keep from starting. */
+const WAITS_FOR_PICKUP: ReadonlySet<VibeItemStatus> = new Set([
+  "queued",
+  "waiting-resource",
+  "waiting-merge",
+]);
+
 /** The model that runs an item's Builder: its own, the board's, the project's, or the last one used. */
 export const resolveVibeBuilderModel = (
   store: Pick<VibeStoreShape, "latestProjectModelSelection">,
@@ -1927,6 +1985,7 @@ export function toVibeItem(
     builderModelSelection: record.builderModelSelection ?? null,
     advisorModelSelection: record.advisorModelSelection ?? null,
     reviewerModelSelection: record.reviewerModelSelection ?? null,
+    releaseModelSelection: record.releaseModelSelection ?? null,
     fastMode: record.fastMode ?? null,
     ...(record.priorityResourceAllocation ? { priorityResourceAllocation: true } : {}),
     ...(record.skipReview ? { skipReview: true } : {}),
@@ -2798,6 +2857,66 @@ const CLEARED_RELEASE_STATE = {
   releaseSummary: null,
   releaseVersion: null,
 } as const satisfies Partial<VibeItemRecord>;
+
+/** The role a usage or failed-turn pause is about. A note that names none is the Builder's. */
+function pausedModelRole(item: VibeItemRecord): VibeModelRole {
+  const message = item.attention?.message ?? "";
+  if (isMergeAgentAttentionMessage(message) && item.releaseApprovedAt != null) return "release";
+  if (message.startsWith("Reviewer ") && item.submittedAt !== null) return "reviewer";
+  if (message.startsWith("Advisor ")) return "advisor";
+  return "builder";
+}
+
+/**
+ * A paused ticket as it goes on after the model of its paused role changed. The Reviewer and the
+ * Merge Agent start their check again in the slot the ticket kept. The Builder and the Advisor go
+ * through the front of the queue, also on a board that starts work by hand, since the owner
+ * started this ticket already. An Advisor is asked again, unless it was turned off.
+ */
+function resumeOnChangedModel(
+  item: VibeItemRecord,
+  input: {
+    readonly role: VibeModelRole;
+    readonly advisorOn: boolean;
+    readonly position: number;
+    readonly now: IsoDateTime;
+  },
+): VibeItemRecord {
+  const { role, now } = input;
+  const resumed = {
+    ...item,
+    attention: null,
+    workerActivityState: "running",
+    lastWorkerActivityAt: now,
+    consecutiveInterruptCount: NonNegativeInt.make(0),
+    updatedAt: now,
+  } as const satisfies VibeItemRecord;
+  if (role === "release") {
+    return { ...resumed, ...CLEARED_RELEASE_AUDIT_FIELDS, status: "merging" };
+  }
+  if (role === "reviewer") {
+    return { ...resumed, status: "working", activeReviewId: null, submittedAt: now };
+  }
+  const queued = {
+    ...resumed,
+    status: "queued",
+    position: input.position,
+    preemptedAt: now,
+    workerActivityState: "queued",
+  } as const satisfies VibeItemRecord;
+  if (role === "advisor" && input.advisorOn && item.advisorThreadId !== null) {
+    // Its message id stays, so the scheduler knows to send the question again under a new one.
+    return { ...queued, advisorPromptDispatchedAt: null, advisorPromptAttempts: 0 };
+  }
+  const steering = extractQueuedSteeringSection(item.resumeNote);
+  const note = "Model or account was updated after pausing. Pick up right where you left off.";
+  return {
+    ...queued,
+    ...CLEARED_PROMPT_FIELDS,
+    ...CLEARED_ADVISOR_FIELDS,
+    resumeNote: steering ? `${note}\n\n${steering}` : note,
+  };
+}
 
 /** Statuses only a board pause takes back, besides in-progress and in-review items. */
 const BOARD_PAUSE_EXTRA_STATUSES: ReadonlySet<VibeItemStatus> = new Set([
@@ -4500,13 +4619,17 @@ export const make = Effect.gen(function* () {
       clearThreadModelSyncKey(threadId, expectedModelSelection);
     });
 
-  const clearItemThreadModelSyncStates = (itemId: VibeItemId) => {
+  const clearItemThreadModelSyncStates = ({
+    itemId,
+    releaseThreadId,
+  }: Pick<VibeItemRecord, "itemId" | "releaseThreadId">) => {
     const workerPrefix = `${VIBE_WORKER_THREAD_ID_PREFIX}${itemId}`;
     const advisorPrefix = `${VIBE_ADVISOR_THREAD_ID_PREFIX}${itemId}`;
     const reviewPrefix = `${VIBE_REVIEW_THREAD_ID_PREFIX}${itemId}`;
     for (const threadId of threadModelSyncStates.keys()) {
       const raw = String(threadId);
       if (
+        threadId === releaseThreadId ||
         raw === workerPrefix ||
         raw.startsWith(`${workerPrefix}:`) ||
         raw === advisorPrefix ||
@@ -5125,47 +5248,90 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  /** The account a chat runs on, or `null` when it cannot be told. */
-  const chatAccount = (threadId: ThreadId | null) =>
+  /** The account and model a chat last ran on; `null` for what cannot be told. */
+  const chatModelUse = (threadId: ThreadId | null): Effect.Effect<VibeModelUse> =>
     threadId === null
-      ? Effect.succeed(null)
+      ? Effect.succeed(UNKNOWN_MODEL_USE)
       : projections.getThreadShellById(threadId).pipe(
-          Effect.map((shell) =>
-            Option.isNone(shell)
-              ? null
-              : (shell.value.session?.providerInstanceId ?? shell.value.modelSelection.instanceId),
-          ),
-          Effect.orElseSucceed(() => null),
+          Effect.map((found) => {
+            const shell = Option.getOrNull(found);
+            if (shell === null) return UNKNOWN_MODEL_USE;
+            const { instanceId, model } = shell.modelSelection;
+            const ranOn = shell.session?.providerInstanceId ?? instanceId;
+            // Another account was picked for the chat since, and the model with it.
+            return { instanceId: ranOn, model: ranOn === instanceId ? model : null };
+          }),
+          Effect.orElseSucceed(() => UNKNOWN_MODEL_USE),
         );
 
-  const findUsagePauseKeepingBlocker = Effect.fn("VibeBoards.usagePauseKeepingBlocker")(function* (
-    blocker: VibeItemRecord,
+  /** The chat of a usage-paused ticket that ran out, or `null` when it cannot be told. */
+  const usagePausedChat = Effect.fn("VibeBoards.usagePausedChat")(function* (
+    item: VibeItemRecord,
+    role: VibeModelRole,
   ) {
-    const { projectId } = blocker;
-    const paused = (yield* store.listProjectItemsByStatus(projectId, ["needs-you"])).filter(
-      (item) => item.itemId !== blocker.itemId && isVibeUsageLimitedAttention(item.attention),
-    );
-    if (paused.length === 0) return null;
-    const board = Option.getOrNull(yield* store.getBoard(projectId));
-    const project = yield* projections
-      .getProjectShellById(projectId, { repositoryIdentity: false })
-      .pipe(Effect.orElseSucceed(() => Option.none()));
-    if (board === null || Option.isNone(project)) return paused[0] ?? null;
-    const next = yield* (
-      blocker.activeReviewId !== null || vibeReviewIsNext(blocker)
-        ? resolveVibeReviewerModel
-        : resolveVibeBuilderModel
-    )(store, blocker, board, {
-      projectId,
-      defaultModelSelection: project.value.defaultModelSelection,
-    });
-    for (const item of paused) {
-      const account = yield* chatAccount(
-        item.attention?.message.startsWith("Advisor") ? item.advisorThreadId : item.workerThreadId,
-      );
-      if (next === null || account === null || account === next.instanceId) return item;
+    switch (role) {
+      case "builder":
+        return item.workerThreadId;
+      case "advisor":
+        return item.advisorThreadId;
+      case "reviewer":
+        return Option.getOrNull(yield* store.latestReview(item.itemId))?.reviewerThreadId ?? null;
+      case "release":
+        // Tickets share this chat, so it may have moved on to another ticket and account.
+        return item.releaseThreadId !== null &&
+          (yield* isLatestReleaseCheck(store, item.itemId, item.releaseThreadId))
+          ? item.releaseThreadId
+          : null;
     }
-    return null;
+  });
+
+  const readUsageHold: VibeBoardsShape["usageHold"] = Effect.fn("VibeBoards.usageHold")(
+    function* (projectId) {
+      const waiting = (yield* store.listProjectItemsByStatus(projectId, ["needs-you"])).filter(
+        (item) => isVibeUsageLimitedAttention(item.attention),
+      );
+      if (waiting.length === 0) return null;
+      const paused = yield* Effect.forEach(waiting, (item) =>
+        Effect.gen(function* () {
+          const role = vibeUsagePauseRole(item.attention);
+          const threadId = role === null ? null : yield* usagePausedChat(item, role);
+          return { item, use: yield* chatModelUse(threadId) };
+        }),
+      );
+      const board = Option.getOrNull(yield* store.getBoard(projectId));
+      const project = yield* projections
+        .getProjectShellById(projectId, { repositoryIdentity: false })
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (board === null || Option.isNone(project)) return { keeping: () => waiting[0] ?? null };
+      const boardBuilder = yield* resolveVibeBuilderModel(store, null, board, {
+        projectId,
+        defaultModelSelection: project.value.defaultModelSelection,
+      });
+      return makeVibeUsageHold(paused, board, boardBuilder);
+    },
+  );
+
+  /** What the snapshot says about usage pauses: on the paused tickets, and on those they hold. */
+  const usagePauseFields = Effect.fn("VibeBoards.usagePauseFields")(function* (
+    projectId: ProjectId,
+    items: ReadonlyArray<VibeItemRecord>,
+  ) {
+    const fields = new Map<VibeItemId, Pick<VibeItem, "usagePause" | "usageHeldBy">>();
+    for (const item of items) {
+      const role = item.status === "needs-you" ? vibeUsagePauseRole(item.attention) : null;
+      if (role === null) continue;
+      const use = yield* chatModelUse(yield* usagePausedChat(item, role));
+      fields.set(item.itemId, { usagePause: { role, ...use } });
+    }
+    if (fields.size === 0) return fields;
+    const hold = yield* readUsageHold(projectId);
+    if (hold === null) return fields;
+    for (const item of items) {
+      if (!WAITS_FOR_PICKUP.has(item.status)) continue;
+      const pausedItem = hold.keeping(item);
+      if (pausedItem) fields.set(item.itemId, { usageHeldBy: pausedItem.itemId });
+    }
+    return fields;
   });
 
   const activationGate: VibeBoardsShape["activationGate"] = (projectId) =>
@@ -5436,12 +5602,14 @@ export const make = Effect.gen(function* () {
   const blockerCanGoOn: VibeBoardsShape["blockerCanGoOn"] = (blocker) =>
     Effect.gen(function* () {
       const interrupts = yield* store.listPendingInterrupts(blocker.projectId);
-      return (
-        !(yield* waitsForInterrupts(blocker, interrupts)) &&
-        (yield* findUsagePauseKeepingBlocker(blocker)) === null
-      );
+      return !(yield* waitsForInterrupts(blocker, interrupts));
     });
-  const leaseReaders: LeaseReaders = { readLeaseTurn, blockerCanGoOn, waitsForComputer };
+  const leaseReaders: LeaseReaders = {
+    readLeaseTurn,
+    blockerCanGoOn,
+    usageHold: readUsageHold,
+    waitsForComputer,
+  };
 
   const validateResourceIncrease = (
     item: VibeItemRecord,
@@ -8135,6 +8303,10 @@ export const make = Effect.gen(function* () {
         if (!computerWaits.has(item.itemId)) continue;
         computerWaitFields.set(item.itemId, yield* computerWaitField(item));
       }
+      const usageFields = yield* usagePauseFields(
+        projectId,
+        items.filter((item) => !autoRecoveredStatusById.has(item.itemId)),
+      ).pipe(Effect.mapError(storeFailure("reading usage pauses")));
       const openQuestionsById = yield* resolveOpenQuestions(projectId, items, reviews);
       const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
@@ -8178,6 +8350,7 @@ export const make = Effect.gen(function* () {
               : {}),
             ...liveCheckoutFields(item, finishedTotal),
             ...computerWaitFields.get(item.itemId),
+            ...usageFields.get(item.itemId),
             ...(auditingIds.has(item.itemId) || autoRecoveredStatus === "merging"
               ? { releaseAuditRunning: true }
               : {}),
@@ -9544,99 +9717,26 @@ export const make = Effect.gen(function* () {
             ) {
               continue;
             }
-            const isReviewerPause =
-              item.attention.message.startsWith("Reviewer ") && item.submittedAt !== null;
-            const isAdvisorPause = item.attention.message.startsWith("Advisor ");
-            const isReleasePause =
-              isMergeAgentAttentionMessage(item.attention.message) &&
-              item.releaseApprovedAt != null;
-            // Skip items whose paused role is pinned by a per-ticket override,
-            // since changing the board default did not alter their effective model.
-            if (isReviewerPause) {
-              const prevEffectiveReviewer =
-                item.reviewerModelSelection ??
-                board.reviewerModelSelection ??
-                item.builderModelSelection ??
-                board.modelSelection;
-              const nextEffectiveReviewer =
-                item.reviewerModelSelection ??
-                next.reviewerModelSelection ??
-                item.builderModelSelection ??
-                next.modelSelection;
-              if (sameNullableModelSelection(prevEffectiveReviewer, nextEffectiveReviewer)) {
-                continue;
-              }
-            } else if (isAdvisorPause) {
-              const prevEffectiveAdvisor =
-                item.advisorModelSelection ?? board.advisorModelSelection ?? null;
-              const nextEffectiveAdvisor =
-                item.advisorModelSelection ?? next.advisorModelSelection ?? null;
-              if (sameNullableModelSelection(prevEffectiveAdvisor, nextEffectiveAdvisor)) {
-                continue;
-              }
-            } else if (!isReleasePause) {
-              const prevEffectiveBuilder = item.builderModelSelection ?? board.modelSelection;
-              const nextEffectiveBuilder = item.builderModelSelection ?? next.modelSelection;
-              if (sameNullableModelSelection(prevEffectiveBuilder, nextEffectiveBuilder)) {
-                continue;
-              }
-            }
-            const revived: VibeItemRecord = isReleasePause
-              ? {
-                  ...item,
-                  status: "merging",
-                  attention: null,
-                  releaseThreadId: null,
-                  releaseDecision: null,
-                  releasePromptMessageId: null,
-                  releasePromptDispatchedAt: null,
-                  releasePromptAttempts: 0,
-                  releaseWorkspaceFingerprint: null,
-                  releaseAudit: null,
-                  releaseNudgedAt: null,
-                  workerActivityState: "running",
-                  lastWorkerActivityAt: now,
-                  consecutiveInterruptCount: 0,
-                  updatedAt: now,
-                }
-              : isReviewerPause
-                ? {
-                    ...item,
-                    status: "working",
-                    attention: null,
-                    activeReviewId: null,
-                    submittedAt: now,
-                    workerActivityState: "running",
-                    lastWorkerActivityAt: now,
-                    consecutiveInterruptCount: 0,
-                    updatedAt: now,
-                  }
-                : {
-                    ...item,
-                    status: "queued",
-                    position: nextPosition--,
-                    attention: null,
-                    promptText: null,
-                    promptMessageId: null,
-                    promptDispatchedAt: null,
-                    promptAttempts: 0,
-                    advisorThreadId: null,
-                    advisorPromptMessageId: null,
-                    advisorPromptDispatchedAt: null,
-                    advisorPromptAttempts: 0,
-                    advisorReason: null,
-                    resumeNote:
-                      "Model or account was updated after pausing. Pick up right where you left off.",
-                    workerActivityState: "queued",
-                    lastWorkerActivityAt: now,
-                    consecutiveInterruptCount: 0,
-                    updatedAt: now,
-                  };
+            const role = pausedModelRole(item);
+            // Another role's model changed, or the ticket has its own for this one.
+            if (
+              sameNullableModelSelection(
+                effectiveRoleModel(role, item, board),
+                effectiveRoleModel(role, item, next),
+              )
+            )
+              continue;
+            const revived = resumeOnChangedModel(item, {
+              role,
+              advisorOn: resolveVibeAdvisorModel(item, next) !== null,
+              position: nextPosition--,
+              now,
+            });
             yield* store
               .withTransaction(
                 Effect.gen(function* () {
                   yield* store.saveItem(revived);
-                  if (isReleasePause) {
+                  if (role === "release") {
                     yield* resumeOpenReleasesForItems(revived.projectId, new Set([revived.itemId]));
                   }
                 }),
@@ -9645,11 +9745,12 @@ export const make = Effect.gen(function* () {
             yield* addNote({
               item: revived,
               kind: "system",
-              text: isReleasePause
-                ? "Model updated; restarting Merge Agent audit on the updated model."
-                : isReviewerPause
-                  ? "Model updated; restarting review on the updated reviewer model."
-                  : "Model updated; resuming automatically.",
+              text:
+                role === "release"
+                  ? "Model updated; restarting Merge Agent audit on the updated model."
+                  : role === "reviewer"
+                    ? "Model updated; restarting review on the updated reviewer model."
+                    : "Model updated; resuming automatically.",
             });
           }
         }
@@ -10311,6 +10412,9 @@ export const make = Effect.gen(function* () {
           ...(input.reviewerModelSelection !== undefined
             ? { reviewerModelSelection: input.reviewerModelSelection }
             : {}),
+          ...(input.releaseModelSelection !== undefined
+            ? { releaseModelSelection: input.releaseModelSelection }
+            : {}),
           ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
           ...(input.priorityResourceAllocation !== undefined
             ? { priorityResourceAllocation: input.priorityResourceAllocation }
@@ -10349,8 +10453,14 @@ export const make = Effect.gen(function* () {
             item.reviewerModelSelection ?? null,
             next.reviewerModelSelection ?? null,
           );
+        const releaseModelChanged =
+          input.releaseModelSelection !== undefined &&
+          !sameNullableModelSelection(
+            item.releaseModelSelection ?? null,
+            next.releaseModelSelection ?? null,
+          );
         const roleModelsChanged =
-          builderModelChanged || advisorModelChanged || reviewerModelChanged;
+          builderModelChanged || advisorModelChanged || reviewerModelChanged || releaseModelChanged;
 
         let revivedNotice: string | null = null;
         if (
@@ -10364,87 +10474,48 @@ export const make = Effect.gen(function* () {
           const board = yield* ensureBoard(item.projectId);
           const gate = yield* activationGate(item.projectId);
           if (board.status === "running" && canReviveAfterModelChange(gate, item)) {
-            const isReleasePause =
-              isMergeAgentAttentionMessage(item.attention.message) &&
-              item.releaseApprovedAt != null;
-            const isReviewerPause =
-              item.attention.message.startsWith("Reviewer ") && item.submittedAt !== null;
-            const isAdvisorPause = item.attention.message.startsWith("Advisor ");
-
-            if (!isReleasePause) {
-              const prevEffectiveBuilder = item.builderModelSelection ?? board.modelSelection;
-              const nextEffectiveBuilder = next.builderModelSelection ?? board.modelSelection;
-              const prevEffectiveReviewer =
-                item.reviewerModelSelection ?? board.reviewerModelSelection ?? prevEffectiveBuilder;
-              const nextEffectiveReviewer =
-                next.reviewerModelSelection ?? board.reviewerModelSelection ?? nextEffectiveBuilder;
-              const prevEffectiveAdvisor =
-                item.advisorModelSelection ?? board.advisorModelSelection ?? null;
-              const nextEffectiveAdvisor =
-                next.advisorModelSelection ?? board.advisorModelSelection ?? null;
-
-              const shouldReviveReviewer =
-                isReviewerPause &&
-                !sameNullableModelSelection(prevEffectiveReviewer, nextEffectiveReviewer);
-              const shouldReviveAdvisor =
-                isAdvisorPause &&
-                !sameNullableModelSelection(prevEffectiveAdvisor, nextEffectiveAdvisor);
-              const shouldReviveBuilder =
-                !isReviewerPause &&
-                !isAdvisorPause &&
-                !sameNullableModelSelection(prevEffectiveBuilder, nextEffectiveBuilder);
-
-              if (shouldReviveReviewer) {
-                next = {
-                  ...next,
-                  status: "working",
-                  attention: null,
-                  activeReviewId: null,
-                  submittedAt: now,
-                  workerActivityState: "running",
-                  lastWorkerActivityAt: now,
-                  consecutiveInterruptCount: 0,
-                  updatedAt: now,
-                };
-                revivedNotice =
-                  "Ticket reviewer model updated; restarting review on the updated reviewer model.";
-              } else if (shouldReviveAdvisor || shouldReviveBuilder) {
-                const bounds = yield* store
-                  .queuePositionBounds(item.projectId)
-                  .pipe(Effect.mapError(storeFailure("reading the queue")));
-                next = {
-                  ...next,
-                  status: "queued",
-                  position: (bounds.min ?? 1) - 1,
-                  attention: null,
-                  promptText: null,
-                  promptMessageId: null,
-                  promptDispatchedAt: null,
-                  promptAttempts: 0,
-                  advisorThreadId: null,
-                  advisorPromptMessageId: null,
-                  advisorPromptDispatchedAt: null,
-                  advisorPromptAttempts: 0,
-                  advisorReason: null,
-                  resumeNote:
-                    "Model or account was updated after pausing. Pick up right where you left off.",
-                  workerActivityState: "queued",
-                  lastWorkerActivityAt: now,
-                  consecutiveInterruptCount: 0,
-                  updatedAt: now,
-                };
-                revivedNotice = shouldReviveAdvisor
-                  ? "Ticket advisor model updated; resuming automatically."
-                  : "Ticket builder model updated; resuming automatically.";
-              }
+            const role = pausedModelRole(item);
+            if (
+              !sameNullableModelSelection(
+                effectiveRoleModel(role, item, board),
+                effectiveRoleModel(role, next, board),
+              )
+            ) {
+              const bounds = yield* store
+                .queuePositionBounds(item.projectId)
+                .pipe(Effect.mapError(storeFailure("reading the queue")));
+              next = resumeOnChangedModel(next, {
+                role,
+                advisorOn: resolveVibeAdvisorModel(next, board) !== null,
+                position: (bounds.min ?? 1) - 1,
+                now,
+              });
+              revivedNotice = {
+                builder: "Ticket builder model updated; resuming automatically.",
+                advisor: "Ticket advisor model updated; resuming automatically.",
+                reviewer:
+                  "Ticket reviewer model updated; restarting review on the updated reviewer model.",
+                release:
+                  "Ticket Merge Agent model updated; restarting its check on the updated model.",
+              }[role];
             }
           }
         }
 
-        yield* store.saveItem(next).pipe(
-          Effect.tapError(() => removeAttachmentFiles(uploadedAttachments)),
-          Effect.mapError(storeFailure("saving the item")),
-        );
+        const resumesMerge = next.status === "merging" && item.status !== "merging";
+        yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* store.saveItem(next);
+              if (resumesMerge) {
+                yield* resumeOpenReleasesForItems(next.projectId, new Set([next.itemId]));
+              }
+            }),
+          )
+          .pipe(
+            Effect.tapError(() => removeAttachmentFiles(uploadedAttachments)),
+            Effect.mapError(storeFailure("saving the item")),
+          );
         let resourceChanges: {
           readonly changedProjects: ReadonlySet<ProjectId>;
           readonly wake: boolean;
@@ -10473,7 +10544,7 @@ export const make = Effect.gen(function* () {
         }
 
         if (roleModelsChanged) {
-          clearItemThreadModelSyncStates(item.itemId);
+          clearItemThreadModelSyncStates(item);
           if (revivedNotice !== null) {
             yield* addNote({
               item: next,
@@ -10482,28 +10553,15 @@ export const make = Effect.gen(function* () {
             });
           } else {
             const board = yield* ensureBoard(item.projectId);
-            const prevEffectiveBuilder = item.builderModelSelection ?? board.modelSelection;
-            const nextEffectiveBuilder = next.builderModelSelection ?? board.modelSelection;
-            const prevEffectiveReviewer =
-              item.reviewerModelSelection ?? board.reviewerModelSelection ?? prevEffectiveBuilder;
-            const nextEffectiveReviewer =
-              next.reviewerModelSelection ?? board.reviewerModelSelection ?? nextEffectiveBuilder;
-            const prevEffectiveAdvisor =
-              item.advisorModelSelection ?? board.advisorModelSelection ?? null;
-            const nextEffectiveAdvisor =
-              next.advisorModelSelection ?? board.advisorModelSelection ?? null;
-            const effectiveBuilderChanged = !sameNullableModelSelection(
-              prevEffectiveBuilder,
-              nextEffectiveBuilder,
-            );
-            const effectiveReviewerChanged = !sameNullableModelSelection(
-              prevEffectiveReviewer,
-              nextEffectiveReviewer,
-            );
-            const effectiveAdvisorChanged = !sameNullableModelSelection(
-              prevEffectiveAdvisor,
-              nextEffectiveAdvisor,
-            );
+            const effectiveChanged = (role: VibeModelRole) =>
+              !sameNullableModelSelection(
+                effectiveRoleModel(role, item, board),
+                effectiveRoleModel(role, next, board),
+              );
+            const effectiveBuilderChanged = effectiveChanged("builder");
+            const effectiveReviewerChanged = effectiveChanged("reviewer");
+            const effectiveAdvisorChanged = effectiveChanged("advisor");
+            const effectiveReleaseChanged = effectiveChanged("release");
 
             const roleParts: Array<string> = [];
             if (builderModelChanged) {
@@ -10519,6 +10577,11 @@ export const make = Effect.gen(function* () {
             if (advisorModelChanged) {
               roleParts.push(
                 `Advisor → ${describeItemModelSelection(next.advisorModelSelection ?? null)}`,
+              );
+            }
+            if (releaseModelChanged) {
+              roleParts.push(
+                `Merge Agent → ${describeItemModelSelection(next.releaseModelSelection ?? null)}`,
               );
             }
             let timingSuffix = ".";
@@ -10540,6 +10603,10 @@ export const make = Effect.gen(function* () {
               timingSuffix = effectiveReviewerChanged
                 ? "; switching active reviewer immediately."
                 : "; applies on the next builder or advisor turn.";
+            } else if (item.status === "merging") {
+              timingSuffix = effectiveReleaseChanged
+                ? "; switching active Merge Agent immediately."
+                : "; applies if the ticket goes back to its builder.";
             }
             yield* addNote({
               item: next,
@@ -14224,11 +14291,17 @@ export const make = Effect.gen(function* () {
       readonly allowVetoed?: boolean;
       /** Saved with the item, which then waits in the queue even if its prompt was delivered. */
       readonly mergeAfter?: VibeMergeAfter;
+      /** The model the owner picked for the role that paused. It is saved only with the retry. */
+      readonly switched?: { readonly role: VibeModelRole; readonly modelSelection: ModelSelection };
     },
   ) =>
     Effect.suspend(() =>
       Effect.gen(function* () {
-        const item = yield* requireItem(itemId);
+        const { switched } = options ?? {};
+        const item: VibeItemRecord = {
+          ...(yield* requireItem(itemId)),
+          ...(switched ? { [VIBE_ROLE_MODEL_FIELD[switched.role]]: switched.modelSelection } : {}),
+        };
         if (vibeItemAwaitsReviewerEditDecision(item)) {
           return yield* new VibeInvalidRequestError({
             detail: "Choose Resume anyway or Cancel on the paused item first.",
@@ -14544,7 +14617,8 @@ export const make = Effect.gen(function* () {
           ...(resumesReview ? {} : { resumeReviewId: null }),
           status: "queued",
           position,
-          preemptedAt: null,
+          // A switch resumes the ticket on a board that starts work by hand too.
+          preemptedAt: switched ? now : null,
           ...(placement === "end" ? { restartCutAt: null } : {}),
           attention: null,
           ...(wasCommitBlocked || migrateFolder
@@ -14617,6 +14691,96 @@ export const make = Effect.gen(function* () {
     Effect.flatMap(checkWaitingItemNow(itemId, placement), (waiting) =>
       waiting === null ? retryPausedItem(itemId, placement, options) : Effect.succeed(waiting),
     );
+  const switchPausedModel: VibeBoardsShape["switchPausedModel"] = ({
+    itemId,
+    attentionAt,
+    modelSelection,
+  }) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        if (item.status !== "needs-you") {
+          return yield* new VibeInvalidRequestError({
+            detail: "This ticket already went on, so nothing was switched.",
+          });
+        }
+        const role = vibeUsagePauseRole(item.attention);
+        if (role === null || item.attention?.at !== attentionAt) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This ticket stopped for another reason since, so nothing was switched.",
+          });
+        }
+        if (vibeItemHoldVetoed(item)) {
+          return yield* new VibeInvalidRequestError({ detail: VETOED_HOLD_REFUSAL });
+        }
+        yield* refuseWhileGroupLands(item);
+        const board = yield* ensureBoard(item.projectId);
+        if (board.status !== "running") {
+          return yield* new VibeInvalidRequestError({
+            detail: "This board is paused. Resume the board, then switch the model.",
+          });
+        }
+        const switched = { role, modelSelection };
+        const resumed =
+          item.attention.kind === "dispatch-failed"
+            ? // Its first prompt may still be on the way, which only a retry looks into.
+              yield* retryItemLocked(itemId, "front", { switched })
+            : yield* resumeSwitchedItem(item, switched);
+        clearItemThreadModelSyncStates(item);
+        yield* addNoteAfterSave({
+          item: resumed,
+          kind: "system",
+          text: `Out of usage, so the owner switched this ticket's ${VIBE_MODEL_ROLE_LABELS[role]} to ${describeItemModelSelection(modelSelection)}.`,
+        });
+        return resumed;
+      }),
+    ).pipe(
+      Effect.tap((item) =>
+        item.status === "queued" ? cleanUpItemReviewWorktreeBestEffort(item) : Effect.void,
+      ),
+      Effect.tap(() => reconcileResourceLeases()),
+      Effect.tap((item) => finishChange(item.projectId)),
+      Effect.map((item) => toVibeItem(item)),
+    );
+  /** Called under the board lock for a ticket whose chat ran out of usage during its turn. */
+  const resumeSwitchedItem = Effect.fn("VibeBoards.resumeSwitchedItem")(function* (
+    item: VibeItemRecord,
+    {
+      role,
+      modelSelection,
+    }: { readonly role: VibeModelRole; readonly modelSelection: ModelSelection },
+  ) {
+    if (role === "reviewer" || role === "release") {
+      // It goes on in the slot it kept, so whatever holds the board has to let it.
+      const gate = yield* activationGate(item.projectId);
+      if (!vibeCanResume(gate, item)) yield* requireActivation(item.projectId, item.itemId);
+    }
+    const now = yield* nowIso;
+    const bounds = yield* store
+      .queuePositionBounds(item.projectId)
+      .pipe(Effect.mapError(storeFailure("reading the queue")));
+    const resumed = resumeOnChangedModel(
+      {
+        ...item,
+        [VIBE_ROLE_MODEL_FIELD[role]]: modelSelection,
+        ...(item.deployRecovery
+          ? { deployRecovery: { ...item.deployRecovery, manual: false } }
+          : {}),
+      },
+      { role, advisorOn: true, position: (bounds.min ?? 1) - 1, now },
+    );
+    yield* store
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* store.saveItem(resumed);
+          if (role === "release") {
+            yield* resumeOpenReleasesForItems(item.projectId, new Set([item.itemId]));
+          }
+        }),
+      )
+      .pipe(Effect.mapError(storeFailure("resuming the item")));
+    return resumed;
+  });
   const retryPausedItem: VibeBoardsShape["retryItem"] = (itemId, placement, options) =>
     withLock(retryItemLocked(itemId, placement, options)).pipe(
       // The retry is saved by now, so every step below is best-effort: each one
@@ -23298,10 +23462,7 @@ export const make = Effect.gen(function* () {
     ensureBoard,
     canStartBuilderRecovery,
     activationGate,
-    usagePauseKeepingBlocker: (blocker) =>
-      findUsagePauseKeepingBlocker(blocker).pipe(
-        Effect.mapError(storeFailure("reading usage-limit pauses")),
-      ),
+    usageHold: readUsageHold,
     slotHolders,
     stoppingSlots,
     reconcilePendingInterrupts,
@@ -23346,6 +23507,7 @@ export const make = Effect.gen(function* () {
     releaseVersionContext,
     releaseLegacyScope,
     retryItem,
+    switchPausedModel,
     startItem,
     steerItem,
     steerBoard,

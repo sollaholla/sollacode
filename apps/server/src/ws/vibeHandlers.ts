@@ -1,13 +1,16 @@
 import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
+  VibeInvalidRequestError,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
 import { vibeBoardUpdateRequiresTerminalScope } from "../auth/RpcAuthorization.ts";
+import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
 import { VibeBoards } from "../vibe/VibeBoards.ts";
+import { switchTargetRefusal } from "../vibe/usagePauses.ts";
 import { type VibeWsHandlers, type WsRpcSessionContext } from "./shared.ts";
 
 /**
@@ -37,6 +40,7 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
   Effect.gen(function* () {
     const { observeRpcEffect, observeRpcStream } = ctx;
     const boards = yield* VibeBoards;
+    const providers = yield* ProviderRegistry;
 
     /** A change made by the person may let the loop start or move an item. */
     const thenWake = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -168,6 +172,20 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
               input.stashTargetChanges ? { stashTargetChanges: true } : undefined,
             ),
           ),
+          { "rpc.aggregate": "vibe-item" },
+        ),
+      [WS_METHODS.vibeItemSwitchPausedModel]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeItemSwitchPausedModel,
+          Effect.gen(function* () {
+            const { modelSelection } = input;
+            const provider = (yield* providers.getProviders).find(
+              ({ instanceId }) => instanceId === modelSelection.instanceId,
+            );
+            const detail = switchTargetRefusal(provider, modelSelection);
+            if (detail !== null) return yield* new VibeInvalidRequestError({ detail });
+            return yield* boards.switchPausedModel(input);
+          }),
           { "rpc.aggregate": "vibe-item" },
         ),
       [WS_METHODS.vibeItemRequeue]: (input) =>

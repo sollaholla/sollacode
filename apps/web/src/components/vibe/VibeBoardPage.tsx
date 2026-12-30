@@ -34,6 +34,11 @@ import {
   countVibeWorkingItems,
   resolveVibeBoardDisplayStatus,
 } from "@t3tools/client-runtime/state/vibe-board-status";
+import type { VibeTicketRoleModelOverrides } from "@t3tools/client-runtime/state/vibe-item-models";
+import {
+  isVibeUsagePaused,
+  type VibeUsagePausedItem,
+} from "@t3tools/client-runtime/state/vibe-model-switch";
 import {
   createDefaultVibeScheduleDraft,
   draftToVibeSchedule,
@@ -135,6 +140,7 @@ import {
   ArrowDownIcon,
   ArrowDownToLineIcon,
   ArrowLeftIcon,
+  ArrowLeftRightIcon,
   ArrowUpIcon,
   ArrowUpToLineIcon,
   CheckCircle2Icon,
@@ -296,6 +302,7 @@ import {
 } from "./VibeBoardSteerControl";
 import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
 import { VibeBulkBar, VibeBulkSelectToggle } from "./VibeBulkSelect";
+import { VibeSwitchModelDialog } from "./VibeSwitchModelDialog";
 import { useVibeBulkSelect } from "./useVibeBulkSelect";
 import type { VibeBulkLane } from "./vibeBulkSelection";
 import { useAutoDequeueResumeLabel, VibeAutoDequeueTimer } from "./VibeAutoDequeueTimer";
@@ -1383,6 +1390,7 @@ function VibeItemCard({
   onUnblock,
   onRetry,
   retryPending,
+  onSwitchModel,
   onSteer,
   roleModelConfig,
   dragHandleProps,
@@ -1425,6 +1433,8 @@ function VibeItemCard({
   readonly onUnblock?: VibeUnblockHandler | undefined;
   readonly onRetry?: (() => void) | undefined;
   readonly retryPending?: boolean | undefined;
+  /** Opens the switch for a ticket that ran out of usage. */
+  readonly onSwitchModel?: ((trigger: HTMLElement) => void) | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
@@ -1455,6 +1465,7 @@ function VibeItemCard({
   const activity = describeVibeCardActivity(item, latestNote, nowMs);
   const attentionGuide = item.attention ? describeVibeAttention(item.attention, item) : null;
   const canRetry = onRetry !== undefined && attentionGuide?.retryHelps !== false;
+  const canSwitchModel = onSwitchModel !== undefined && attentionGuide?.action === "switch-model";
   const carriedProvenance = resolveDeployRecoveryCarriedProvenance(
     item.deployRecovery,
     recentReleases,
@@ -1561,6 +1572,7 @@ function VibeItemCard({
     !isOverlay &&
     Boolean(
       hasSwapMenu ||
+      canSwitchModel ||
       canRetry ||
       onStart ||
       onClearMergeWait ||
@@ -2228,6 +2240,27 @@ function VibeItemCard({
               data-slot="vibe-card-footer-actions"
               className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1"
             >
+              {canSwitchModel ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid={`vibe-item-switch-model-${item.itemId}`}
+                  aria-label={`Switch model or account for ${item.title}`}
+                  title="Pick another model or account, and the ticket goes on"
+                  className={cn(
+                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                    "shrink-0 border-amber-500/45 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-200",
+                  )}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onSwitchModel?.(event.currentTarget);
+                  }}
+                >
+                  <ArrowLeftRightIcon className="size-2.5" aria-hidden="true" />
+                  Switch model
+                </Button>
+              ) : null}
               {canRetry ? (
                 <Button
                   type="button"
@@ -2711,6 +2744,7 @@ function DraggableActiveCard({
   onUnblock,
   onRetry,
   retryPending,
+  onSwitchModel,
   onSteer,
   roleModelConfig,
   mobileActions,
@@ -2742,6 +2776,8 @@ function DraggableActiveCard({
   readonly onUnblock?: VibeUnblockHandler | undefined;
   readonly onRetry?: (() => void) | undefined;
   readonly retryPending?: boolean | undefined;
+  /** Opens the switch for a ticket that ran out of usage. */
+  readonly onSwitchModel?: ((trigger: HTMLElement) => void) | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
@@ -2795,6 +2831,7 @@ function DraggableActiveCard({
         onUnblock={onUnblock}
         onRetry={onRetry}
         retryPending={retryPending}
+        onSwitchModel={onSwitchModel}
         onSteer={onSteer}
         roleModelConfig={roleModelConfig}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
@@ -3604,8 +3641,10 @@ export function VibeBoardPage({
     readonly kind: "merge-after" | "contained-in" | "merge-group";
     readonly itemId: VibeItemId;
   } | null>(null);
-  const mergeDialogTriggerRef = useRef<HTMLElement | null>(null);
+  const ticketDialogTriggerRef = useRef<HTMLElement | null>(null);
   const [mergeAnywayHeld, setMergeAnywayHeld] = useState<VibeMergeHeldItem | null>(null);
+  /** The ticket whose model is being switched, as it was when the dialog opened. */
+  const [switchModelItem, setSwitchModelItem] = useState<VibeUsagePausedItem | null>(null);
   const [pendingItemIds, setPendingItemIds] = useState<ReadonlySet<VibeItemId>>(
     () => new Set<VibeItemId>(),
   );
@@ -3899,6 +3938,7 @@ export function VibeBoardPage({
         lists={bulkLists[lane]}
         environmentId={environmentId}
         board={snapshot?.board}
+        switchModelConfig={config?.vibeSwitchPausedModel === true ? itemRoleModelConfig : undefined}
       />
     ) : null;
   const inProgressCounts = useMemo(() => {
@@ -5642,19 +5682,25 @@ export function VibeBoardPage({
     itemId: VibeItemId,
     trigger: HTMLElement | null = null,
   ) {
-    mergeDialogTriggerRef.current = trigger;
+    ticketDialogTriggerRef.current = trigger;
     setMergeDialog({ kind, itemId });
   }
 
   function openMergeAnyway(held: VibeMergeHeldItem, trigger: HTMLElement | null = null) {
-    mergeDialogTriggerRef.current = trigger;
+    ticketDialogTriggerRef.current = trigger;
     setMergeAnywayHeld(held);
   }
 
-  /** Where the focus goes after one of the merge dialogs: what opened it, or the ticket's card. */
-  const mergeDialogFocus = (itemId: VibeItemId) => () =>
-    mergeDialogTriggerRef.current?.isConnected
-      ? mergeDialogTriggerRef.current
+  function openSwitchModel(item: VibeItem, trigger: HTMLElement) {
+    if (!isVibeUsagePaused(item)) return;
+    ticketDialogTriggerRef.current = trigger;
+    setSwitchModelItem(item);
+  }
+
+  /** Where the focus goes after a dialog about one ticket: what opened it, or the ticket's card. */
+  const ticketDialogFocus = (itemId: VibeItemId) => () =>
+    ticketDialogTriggerRef.current?.isConnected
+      ? ticketDialogTriggerRef.current
       : document.getElementById(vibeItemCardFocusId(itemId));
 
   async function handleStopActiveItem(item: VibeItem, beforeItemId: VibeItemId | null = null) {
@@ -5973,11 +6019,7 @@ export function VibeBoardPage({
   const handleUpdateItemRoleModels = useCallback(
     async (
       itemId: VibeItemId,
-      patch: {
-        readonly builderModelSelection?: ModelSelection | null;
-        readonly reviewerModelSelection?: ModelSelection | null;
-        readonly advisorModelSelection?: ModelSelection | null;
-      },
+      patch: Partial<VibeTicketRoleModelOverrides>,
     ): Promise<VibeItemRoleModelUpdateOutcome> => {
       const result = await updateItem({
         environmentId,
@@ -6003,6 +6045,7 @@ export function VibeBoardPage({
           builderModelSelection: board.modelSelection,
           reviewerModelSelection: board.reviewerModelSelection ?? null,
           advisorModelSelection: board.advisorModelSelection ?? null,
+          releaseModelSelection: board.releaseModelSelection ?? null,
         }
       : null,
   );
@@ -9029,6 +9072,11 @@ export function VibeBoardPage({
                                     onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                                     onRetry={() => void handleRetryItem(item)}
                                     retryPending={pendingItemIds.has(item.itemId)}
+                                    onSwitchModel={
+                                      itemRoleModelConfig
+                                        ? (trigger) => openSwitchModel(item, trigger)
+                                        : undefined
+                                    }
                                     onSteer={(message, attachments) =>
                                       handleSteerItem(item, message, attachments)
                                     }
@@ -9997,6 +10045,9 @@ export function VibeBoardPage({
           tagStyles={board?.tagStyles}
           allowedTags={board?.allowedTags}
           roleModelConfig={itemRoleModelConfig}
+          onSwitchModel={
+            itemRoleModelConfig ? (trigger) => openSwitchModel(selectedItem, trigger) : undefined
+          }
           hostResources={board?.hostResources}
           hostResourceStates={
             (board?.hostResources?.length ?? 0) > 0 ? snapshot?.hostResources : undefined
@@ -10636,7 +10687,7 @@ export function VibeBoardPage({
             environmentId={environmentId}
             item={mergeDialogItem}
             items={snapshot?.items ?? []}
-            finalFocus={mergeDialogFocus(mergeDialogItem.itemId)}
+            finalFocus={ticketDialogFocus(mergeDialogItem.itemId)}
             onClose={() => setMergeDialog(null)}
           />
         ) : mergeDialog.kind === "merge-group" ? (
@@ -10646,7 +10697,7 @@ export function VibeBoardPage({
             item={mergeDialogItem}
             items={snapshot?.items ?? []}
             releaseApproval={releaseApproval}
-            finalFocus={mergeDialogFocus(mergeDialogItem.itemId)}
+            finalFocus={ticketDialogFocus(mergeDialogItem.itemId)}
             onClose={() => setMergeDialog(null)}
           />
         ) : (
@@ -10656,10 +10707,21 @@ export function VibeBoardPage({
             item={mergeDialogItem}
             items={snapshot?.items ?? []}
             releaseApproval={releaseApproval}
-            finalFocus={mergeDialogFocus(mergeDialogItem.itemId)}
+            finalFocus={ticketDialogFocus(mergeDialogItem.itemId)}
             onClose={() => setMergeDialog(null)}
           />
         )
+      ) : null}
+
+      {switchModelItem && itemRoleModelConfig ? (
+        <VibeSwitchModelDialog
+          key={switchModelItem.itemId}
+          item={switchModelItem}
+          items={snapshot?.items ?? []}
+          config={itemRoleModelConfig}
+          finalFocus={ticketDialogFocus(switchModelItem.itemId)}
+          onClose={() => setSwitchModelItem(null)}
+        />
       ) : null}
 
       {mergeAnywayHeld ? (
@@ -10670,7 +10732,7 @@ export function VibeBoardPage({
           live={snapshot?.items.find((item) => item.itemId === mergeAnywayHeld.itemId)}
           boardPaused={board?.status === "paused"}
           blockerTitle={blocker?.title}
-          finalFocus={mergeDialogFocus(mergeAnywayHeld.itemId)}
+          finalFocus={ticketDialogFocus(mergeAnywayHeld.itemId)}
           onClose={() => setMergeAnywayHeld(null)}
         />
       ) : null}
