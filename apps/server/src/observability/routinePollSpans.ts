@@ -33,6 +33,8 @@ export const ROUTINE_POLL_SPANS: ReadonlySet<string> = new Set([
   "VibeBoards.detectRepository",
   "VibeBoards.itemRepositoryRoot",
   "VibeBoards.reconcileAutoDequeue",
+  // Reads existing usage pauses once per board. A board update still marks the enclosing pass.
+  "VibeBoards.usageHold",
   "VibeBoards.releaseAuditRunning",
   "VibeBoards.resolveLegacyDeployScope",
   "VibeBoards.queuedDeployOrder",

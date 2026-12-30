@@ -147,6 +147,7 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
             deploy_abandon_note: null,
             deploy_stop_intent: null,
             deploy_stop_recorded_at: null,
+            deploy_correction_json: null,
           })),
         );
         assert.deepStrictEqual(Option.getOrThrow(yield* store.getRelease(first.releaseId)), first);

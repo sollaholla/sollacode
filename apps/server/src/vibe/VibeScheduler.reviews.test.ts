@@ -3460,17 +3460,20 @@ describe("VibeScheduler on a busy computer", () => {
       );
     });
 
-  const underReview = Effect.fn("test.underReview")(function* (world: World) {
+  const underReview = Effect.fn("test.underReview")(function* (world: World, file = "app.txt") {
     const item = yield* startItem(world);
     assert.ok(item.worktreePath);
-    NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "built\n");
+    NodeFS.writeFileSync(NodePath.join(item.worktreePath, file), "built\n");
     const review = yield* handInAndOpenReview(world, item.itemId);
     return { itemId: item.itemId, review };
   });
 
   /** A passed item whose merge has started but not yet run a step. */
-  const passedAndMerging = Effect.fn("test.passedAndMerging")(function* (world: World) {
-    const { itemId, review } = yield* underReview(world);
+  const passedAndMerging = Effect.fn("test.passedAndMerging")(function* (
+    world: World,
+    file?: string,
+  ) {
+    const { itemId, review } = yield* underReview(world, file);
     yield* gradeAndSettle(world, review, passingGrades);
     assert.strictEqual((yield* getItem(itemId)).status, "merging");
     return { itemId, reviewId: review.reviewId };
@@ -3769,8 +3772,12 @@ describe("VibeScheduler on a busy computer", () => {
         const items: Array<VibeItemId> = [];
         runner.state.silent = ({ commit }) => waiting.has(commit ?? "");
         for (let ticket = 0; ticket < VIBE_RUNNER_ATTEMPTS_AT_ONCE + 1; ticket++) {
-          const { itemId, reviewId } = yield* passedAndMerging(world);
-          waiting.add((yield* reviewOf(reviewId)).reviewedCommit!);
+          // The runner waits by commit. Separate files keep same-second commits distinct and mergeable.
+          const { itemId, reviewId } = yield* passedAndMerging(world, `ticket-${ticket}.txt`);
+          const { reviewedCommit } = yield* reviewOf(reviewId);
+          assert.ok(reviewedCommit);
+          assert.isFalse(waiting.has(reviewedCommit));
+          waiting.add(reviewedCommit);
           items.push(itemId);
           yield* runner.throughTimeout(scheduler.drain);
         }

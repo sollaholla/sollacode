@@ -51,6 +51,46 @@ async function recordUntilGone() {
   return frames;
 }
 
+/** Catch the start of the fade even if the browser finishes the click or key press much later. */
+async function checkClosingFade(
+  element: HTMLElement,
+  open: ReturnType<typeof look>,
+  input: () => Promise<void>,
+) {
+  let transitions: CSSTransition[] = [];
+  const observer = new MutationObserver(() => {
+    if (!element.hasAttribute("data-ending-style")) return;
+    observer.disconnect();
+    transitions = element.getAnimations().filter((motion) => motion instanceof CSSTransition);
+    for (const transition of transitions) transition.pause();
+  });
+  observer.observe(element, { attributes: true, attributeFilter: ["data-ending-style"] });
+
+  try {
+    await input();
+    await expect
+      .poll(() => transitions.map((motion) => motion.transitionProperty))
+      .toContain("opacity");
+    let previousOpacity = 1;
+    for (const progress of [0.1, 0.35, 0.6, 0.85]) {
+      for (const transition of transitions) {
+        transition.currentTime = Number(transition.effect!.getComputedTiming().endTime) * progress;
+      }
+      await nextFrame();
+      expect(popup()).toBe(element);
+      expect(element.hasAttribute("data-ending-style")).toBe(true);
+      const opacity = Number(getComputedStyle(element).opacity);
+      expect(opacity).toBeGreaterThan(0);
+      expect(opacity).toBeLessThan(previousOpacity);
+      previousOpacity = opacity;
+      expect(look(element), `closing at ${progress}`).toEqual(open);
+    }
+  } finally {
+    observer.disconnect();
+    for (const transition of transitions) transition.finish();
+  }
+}
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -94,19 +134,16 @@ it.each([
 
     const choices: string[] = [];
     void chooseInApp(MESSAGE, LABELS).then((made) => choices.push(made));
-    const open = look(await openedPopup());
+    const element = await openedPopup();
+    const open = look(element);
     expect(open).toMatchObject({
       message: MESSAGE,
       buttons: [LABELS.cancelLabel, LABELS.alternateLabel, LABELS.confirmLabel],
     });
 
-    const recording = recordUntilGone();
-    await input();
-    const frames = await recording;
+    const [frames] = await Promise.all([recordUntilGone(), checkClosingFade(element, open, input)]);
 
     expect(choices).toEqual([choice]);
-    // The fade lasts 200 ms. A handful of frames is enough to know it was seen, even on a slow machine.
-    expect(frames.filter((frame) => frame.fading).length).toBeGreaterThanOrEqual(4);
     for (const { fading, ...frame } of frames) expect(frame, `fading: ${fading}`).toEqual(open);
   },
 );
