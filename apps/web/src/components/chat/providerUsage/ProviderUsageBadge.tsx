@@ -4,6 +4,7 @@ import type {
   ProviderUsageResetOutcome,
   ServerProvider,
 } from "@t3tools/contracts";
+import { isSingleLoginDriver } from "@t3tools/shared/providerDriver";
 import { ChevronLeftIcon } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLatestRef } from "~/hooks/useLatestRef";
@@ -40,6 +41,9 @@ import {
 /** Renders a provider's account list; `close` shuts the popup it sits in. */
 export type RenderProviderAccounts = (provider: ServerProvider, close: () => void) => ReactNode;
 
+const providerAccountsLabel = (provider: ServerProvider): string =>
+  provider.driver === "claudeAgent" ? "Claude accounts" : `${providerUsageName(provider)} accounts`;
+
 export function ProviderUsageBadgeDetails(props: {
   readonly summary: ProviderUsageSummary;
   readonly onRefreshProvider?: (provider: ServerProvider) => Promise<void>;
@@ -51,8 +55,8 @@ export function ProviderUsageBadgeDetails(props: {
   ) => Promise<ProviderUsageResetOutcome>;
   readonly onDismissResetCredit?: (credit: ProviderUsageResetCredit) => void;
   /**
-   * Claude's account list. Given, Switch account shows it in place of the
-   * usage, so a Claude login is picked the same way as from the composer.
+   * The provider's account list. Given, the account button shows it in place
+   * of the usage, the same list the composer's account button opens.
    */
   readonly renderAccounts?: RenderProviderAccounts;
   readonly activeSwitch?: ProviderAccountSwitchState | null;
@@ -139,8 +143,16 @@ export function ProviderUsageBadgeDetails(props: {
   };
 
   const canSwitchThisProvider = providerCanSwitchAccount(provider);
+  const isSingleLogin = isSingleLoginDriver(provider.driver);
+  const canFinishSignIn =
+    props.activeSwitch?.instanceId === provider.instanceId &&
+    isProviderAccountSwitchActive(props.activeSwitch) &&
+    props.onShowAccountSwitch !== undefined;
+  // One login at a time leaves nothing else to do while it signs in, so the
+  // button goes straight back to that. Claude's list has its other accounts.
   const renderAccounts =
-    providerAccountActionSurface(provider, "choose") === "claude"
+    providerAccountActionSurface(provider, "choose") === "claude" ||
+    (isSingleLogin && (accountsOpen || !canFinishSignIn))
       ? props.renderAccounts
       : undefined;
   if (renderAccounts && accountsOpen) {
@@ -148,7 +160,7 @@ export function ProviderUsageBadgeDetails(props: {
       <div
         ref={chooserRef}
         role="region"
-        aria-label="Claude accounts"
+        aria-label={providerAccountsLabel(provider)}
         tabIndex={-1}
         data-provider-usage-accounts
         className="flex w-full min-w-0 flex-col gap-2.5 outline-none"
@@ -181,19 +193,19 @@ export function ProviderUsageBadgeDetails(props: {
           account={providerUsageAccount(provider)}
           switchAccountButtonRef={usageActionRef}
           switchAccountLabel={
-            props.activeSwitch &&
-            props.activeSwitch.instanceId === provider.instanceId &&
-            isProviderAccountSwitchActive(props.activeSwitch) &&
-            props.onShowAccountSwitch &&
-            !renderAccounts
+            canFinishSignIn && !renderAccounts
               ? "Finish signing in"
-              : provider.driver === "deepcode" || renderAccounts
+              : provider.driver === "deepcode" || (renderAccounts && !isSingleLogin)
                 ? "Switch account"
-                : providerNeedsAccountRepair(provider)
-                  ? "Repair sign-in"
-                  : provider.auth.status === "unauthenticated"
-                    ? "Sign in"
-                    : "Switch user"
+                : renderAccounts && !canSwitchThisProvider
+                  ? "Accounts"
+                  : providerNeedsAccountRepair(provider)
+                    ? "Repair sign-in"
+                    : provider.auth.status === "unauthenticated"
+                      ? "Sign in"
+                      : renderAccounts
+                        ? "Switch account"
+                        : "Switch user"
           }
           externalUsageLink={providerUsageExternalLink(provider.driver)}
           isRefreshing={isRefreshing}
@@ -201,10 +213,7 @@ export function ProviderUsageBadgeDetails(props: {
           {...(canRefresh ? { onRefresh: () => void refreshUsage() } : {})}
           {...(renderAccounts
             ? { onSwitchUser: () => setAccountsOpen(true) }
-            : props.activeSwitch &&
-                props.activeSwitch.instanceId === provider.instanceId &&
-                isProviderAccountSwitchActive(props.activeSwitch) &&
-                props.onShowAccountSwitch
+            : canFinishSignIn
               ? {
                   onSwitchUser: () => {
                     props.onClose?.();
@@ -349,7 +358,7 @@ export function ProviderUsageBadge({
         align="start"
         side={detailsSide}
         sideOffset={8}
-        aria-label={accountsOpen ? "Claude account chooser" : usageDetailsLabel}
+        aria-label={accountsOpen ? providerAccountsLabel(provider) : usageDetailsLabel}
         className="w-[min(22rem,calc(100vw-1rem))] border border-gold-500/30 bg-popover shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),0_0_0_1px_color-mix(in_srgb,var(--gold-500)_6%,transparent)]"
         viewportClassName={cn(
           "max-h-[min(36rem,calc(100dvh-2rem),var(--available-height,100dvh))]",

@@ -1,4 +1,5 @@
 import { ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import { isSingleLoginDriver } from "@t3tools/shared/providerDriver";
 import { useCallback, useEffect } from "react";
 
 import { type DraftThreadEnvMode, useComposerDraftStore } from "../../composerDraftStore";
@@ -8,6 +9,7 @@ import {
   resolveAppModelSelectionForInstance,
   selectAppModelWithHighEffort,
 } from "../../modelSelection";
+import { ProviderAccountHistoryPanel } from "../chat/ProviderAccountHistoryPanel";
 import { ClaudeAccountsPanel } from "../chat/ProviderAccountSwitcher";
 import { useClaudeAccountManagement } from "../chat/useClaudeAccountManagement";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -246,21 +248,36 @@ export function useChatViewProviderAccountActions(
       showProviderAccountSwitch,
     ],
   );
-  const renderUsageClaudeAccounts = useCallback(
+  /** The account list behind a usage chip, whichever provider the chip is for. */
+  const renderUsageAccounts = useCallback(
     (provider: ServerProvider, close: () => void) =>
-      renderClaudeAccounts({
-        activeInstanceId: providerUsageModelSelection?.instanceId ?? null,
-        activeModel: providerUsageModelSelection?.model ?? null,
-        reauthInstanceId: provider.instanceId,
-        onUseAccount: onProviderModelSelect,
-        onSwitchUser: requestProviderAccountSwitch,
-        close,
-      }),
+      isSingleLoginDriver(provider.driver) ? (
+        <ProviderAccountHistoryPanel
+          provider={provider}
+          environmentId={environmentId}
+          activeSwitch={providerAccountSwitch}
+          onSwitchUser={requestProviderAccountSwitch}
+          onShowAccountSwitch={showProviderAccountSwitch}
+          close={close}
+        />
+      ) : (
+        renderClaudeAccounts({
+          activeInstanceId: providerUsageModelSelection?.instanceId ?? null,
+          activeModel: providerUsageModelSelection?.model ?? null,
+          reauthInstanceId: provider.instanceId,
+          onUseAccount: onProviderModelSelect,
+          onSwitchUser: requestProviderAccountSwitch,
+          close,
+        })
+      ),
     [
+      environmentId,
       onProviderModelSelect,
+      providerAccountSwitch,
       providerUsageModelSelection,
       renderClaudeAccounts,
       requestProviderAccountSwitch,
+      showProviderAccountSwitch,
     ],
   );
 
@@ -369,7 +386,7 @@ export function useChatViewProviderAccountActions(
     manageProviderAccounts,
     onProviderModelSelect,
     renderClaudeAccounts,
-    renderUsageClaudeAccounts,
+    renderUsageAccounts,
     gitInitRequest,
     clearGitInitRequest,
     onEnvModeChange,

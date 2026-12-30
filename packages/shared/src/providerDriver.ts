@@ -17,6 +17,14 @@ export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): Provider
   ProviderInstanceId.make(driver);
 
 /**
+ * Whether this provider holds one login at a time, so signing in to another
+ * account replaces the current one. Claude has several logins and Deep Code
+ * several saved keys, each with an account list of its own.
+ */
+export const isSingleLoginDriver = (driver: string): boolean =>
+  driver !== "claudeAgent" && driver !== "deepcode";
+
+/**
  * Treat the optional `availability` as "available" when absent. This is
  * the rule legacy producers (which omit the field) and new producers
  * (which set it explicitly) agree on so consumers never have to thread

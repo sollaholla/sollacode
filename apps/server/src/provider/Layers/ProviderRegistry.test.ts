@@ -1342,7 +1342,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
           ).pipe(Scope.provide(scope));
           yield* Effect.gen(function* () {
             const registry = yield* ProviderRegistry.ProviderRegistry;
-            const expectedProvider = { ...initialProvider, supportsLiveSteering: false };
+            const expectedProvider = {
+              ...initialProvider,
+              supportsLiveSteering: false,
+              pastAccounts: [],
+            };
             assert.deepStrictEqual(yield* registry.getProviders, [expectedProvider]);
             assert.strictEqual(yield* Ref.get(refreshCalls), 0);
             const reportedAt = "2026-06-10T00:01:00.000Z";
@@ -1920,7 +1924,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
           yield* Effect.gen(function* () {
             const registry = yield* ProviderRegistry.ProviderRegistry;
 
-            const expectedProvider = { ...cachedProvider, supportsLiveSteering: true };
+            const expectedProvider = {
+              ...cachedProvider,
+              supportsLiveSteering: true,
+              pastAccounts: [],
+            };
             assert.deepStrictEqual(yield* registry.getProviders, [expectedProvider]);
             assert.deepStrictEqual(yield* registry.refresh(codexDriver), [expectedProvider]);
             assert.deepStrictEqual(yield* registry.refreshInstance(codexInstanceId), [
@@ -2151,7 +2159,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
           yield* Effect.gen(function* () {
             const registry = yield* ProviderRegistry.ProviderRegistry;
             assert.deepStrictEqual(yield* registry.getProviders, [
-              { ...codexProvider, supportsLiveSteering: true },
+              { ...codexProvider, supportsLiveSteering: true, pastAccounts: [] },
             ]);
 
             yield* Ref.set(failNextList, true);

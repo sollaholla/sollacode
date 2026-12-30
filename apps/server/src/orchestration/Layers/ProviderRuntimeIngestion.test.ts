@@ -2051,6 +2051,60 @@ describe("ProviderRuntimeIngestion", () => {
     expect(harness.sendTurnCalls).toHaveLength(0);
   });
 
+  it("drops usage from a turn that began before another account signed in", async () => {
+    const codex = ProviderDriverKind.make("codex");
+    const harness = await createHarness({
+      providers: [
+        {
+          ...makeProviderSnapshot({ instanceId: "codex", driver: "codex", model: "gpt-5-codex" }),
+          accountSince: "2026-12-12T09:10:00.000Z",
+        },
+      ],
+    });
+    const threadId = asThreadId("thread-1");
+    const startTurn = (turnId: string, createdAt: string) =>
+      harness.emit({
+        type: "turn.started",
+        eventId: asEventId(`evt-start-${turnId}`),
+        provider: codex,
+        threadId,
+        createdAt,
+        turnId: asTurnId(turnId),
+      });
+    // Codex reports usage without saying which turn it belongs to.
+    const reportUsage = (eventId: string, createdAt: string) =>
+      harness.emit({
+        type: "account.rate-limits.updated",
+        eventId: asEventId(eventId),
+        provider: codex,
+        threadId,
+        createdAt,
+        payload: { rateLimits: { rateLimits: { primary: { usedPercent: 100 } } } },
+      });
+
+    startTurn("turn-before-switch", "2026-12-12T09:05:00.000Z");
+    reportUsage("evt-usage-previous-account", "2026-12-12T09:11:00.000Z");
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId("evt-complete-before-switch"),
+      provider: codex,
+      threadId,
+      createdAt: "2026-12-12T09:12:00.000Z",
+      turnId: asTurnId("turn-before-switch"),
+      payload: { state: "completed" },
+    });
+    startTurn("turn-after-switch", "2026-12-12T09:15:00.000Z");
+    reportUsage("evt-usage-current-account", "2026-12-12T09:16:00.000Z");
+    await harness.drain();
+
+    const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+    expect(
+      thread?.activities
+        .filter((activity) => activity.kind === "provider.usage.updated")
+        .map((activity) => activity.id),
+    ).toEqual(["evt-usage-current-account"]);
+  });
+
   it("applies provider session.state.changed transitions directly", async () => {
     const harness = await createHarness();
     const waitingAt = "2026-01-01T00:00:00.000Z";

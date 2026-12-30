@@ -7,6 +7,8 @@
  * @module ProviderRegistry
  */
 import type {
+  ProviderAccountHistoryError,
+  ProviderAccountHistoryImportEntry,
   ProviderInstanceId,
   ProviderDriverKind,
   ProviderUsageResetError,
@@ -88,7 +90,23 @@ export interface ProviderRegistryShape {
     readonly driver: ProviderDriverKind;
     readonly accountUsage: unknown;
     readonly reportedAt: string;
+    /** When the reporting turn began; says which account the usage is for. */
+    readonly turnStartedAt?: string | undefined;
   }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+
+  /**
+   * Drop one past account from an instance's list. Forgets saved history only;
+   * an account that is no longer listed is not an error.
+   */
+  readonly forgetPastAccount: (input: {
+    readonly instanceId: ProviderInstanceId;
+    readonly accountId: string;
+  }) => Effect.Effect<void, ProviderAccountHistoryError>;
+
+  /** Add the past accounts a browser saved before this host kept them. */
+  readonly importAccountHistory: (
+    accounts: ReadonlyArray<ProviderAccountHistoryImportEntry>,
+  ) => Effect.Effect<void, ProviderAccountHistoryError>;
 
   /**
    * Resolve the maintenance capabilities owned by one live provider instance.

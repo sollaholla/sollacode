@@ -91,6 +91,7 @@ import { KeepWorktreeSwitch, StorageSummary, WorktreeRow, storageRows } from "./
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
 import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/projectScripts";
+import { isSingleLoginDriver } from "@t3tools/shared/providerDriver";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
   describeVibeFinishedWorktrees,
@@ -249,6 +250,7 @@ import {
   type RequestProviderAccountAction,
 } from "../chat/providerAccountActions";
 import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
+import { ProviderAccountHistoryPanel } from "../chat/ProviderAccountHistoryPanel";
 import { ClaudeAccountsPanel, ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { PROVIDER_ICON_BY_PROVIDER } from "../chat/providerIconUtils";
@@ -4528,15 +4530,35 @@ export function VibeBoardPage({
     },
     [fallbackUsageHeaderTarget.target, requestRoleProviderAccountSwitch, usageRoleSelections],
   );
-  const renderUsageClaudeAccounts = useCallback(
+  const renderUsageAccounts = useCallback(
     (provider: ServerProvider, close: () => void) => {
+      if (isSingleLoginDriver(provider.driver)) {
+        return (
+          <ProviderAccountHistoryPanel
+            provider={provider}
+            environmentId={environmentId}
+            activeSwitch={accountSwitch.providerAccountSwitch}
+            onSwitchUser={handleUsageSwitchUser}
+            onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+            close={close}
+          />
+        );
+      }
       const matchingRole = usageRoleSelections.find(
         ([, selection]) => selection?.instanceId === provider.instanceId,
       );
       const target = matchingRole ? matchingRole[0] : fallbackUsageHeaderTarget.target;
       return renderClaudeAccountsForTarget(target)(provider, close);
     },
-    [fallbackUsageHeaderTarget.target, renderClaudeAccountsForTarget, usageRoleSelections],
+    [
+      accountSwitch.providerAccountSwitch,
+      accountSwitch.showProviderAccountSwitch,
+      environmentId,
+      fallbackUsageHeaderTarget.target,
+      handleUsageSwitchUser,
+      renderClaudeAccountsForTarget,
+      usageRoleSelections,
+    ],
   );
   const renderDialogClaudeAccounts = useMemo(
     () => renderClaudeAccountsForTarget(pendingClaudeTarget),
@@ -7707,7 +7729,7 @@ export function VibeBoardPage({
                       {...(environmentSettings.chatMode !== "shared-backend"
                         ? {
                             onSwitchUser: handleUsageSwitchUser,
-                            renderAccounts: renderUsageClaudeAccounts,
+                            renderAccounts: renderUsageAccounts,
                           }
                         : {})}
                       onUseReset={handleUseProviderReset}
@@ -7916,7 +7938,7 @@ export function VibeBoardPage({
                       {...(environmentSettings.chatMode !== "shared-backend"
                         ? {
                             onSwitchUser: handleUsageSwitchUser,
-                            renderAccounts: renderUsageClaudeAccounts,
+                            renderAccounts: renderUsageAccounts,
                           }
                         : {})}
                       onUseReset={handleUseProviderReset}

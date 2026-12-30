@@ -15,6 +15,8 @@ export const makeProviderRegistryMock = (
   consumeUsageReset: () => Effect.succeed("noCredit"),
   applyUsageResetNotice: () => Effect.succeed([]),
   recordAccountUsage: () => Effect.succeed(providers),
+  forgetPastAccount: () => Effect.void,
+  importAccountHistory: () => Effect.void,
   getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
     Effect.succeed(makeManualOnlyProviderMaintenanceCapabilities({ provider, packageName: null })),
   setProviderMaintenanceActionState: () => Effect.succeed(providers),

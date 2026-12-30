@@ -141,7 +141,13 @@ export const writeProviderStatusCache = (input: {
   readonly filePath: string;
   readonly provider: ServerProvider;
 }) => {
-  const { updateState: _updateState, ...cacheableProvider } = input.provider;
+  // Past accounts have a file of their own; a second copy would outlive a removal.
+  const {
+    updateState: _updateState,
+    pastAccounts: _pastAccounts,
+    accountSince: _accountSince,
+    ...cacheableProvider
+  } = input.provider;
   return writeFileStringAtomically({
     filePath: input.filePath,
     contents: `${JSON.stringify(cacheableProvider, null, 2)}\n`,

@@ -50,6 +50,9 @@ import {
   ProviderAccountSwitchError,
   ProviderAccountSwitchState,
   ProviderAccountAuthenticationIntent,
+  ProviderAccountHistoryError,
+  ProviderAccountHistoryImportInput,
+  ProviderPastAccountForgetInput,
   ProviderUsageResetError,
   ProviderUsageResetInput,
   ProviderUsageResetResult,
@@ -140,6 +143,26 @@ export const WsServerConsumeProviderUsageResetRpc = Rpc.make(
     payload: ProviderUsageResetInput,
     success: ProviderUsageResetResult,
     error: Schema.Union([ProviderUsageResetError, EnvironmentAuthorizationError]),
+  },
+);
+
+/** Drops one past account from an instance's list. Signs nobody out. */
+export const WsServerForgetProviderPastAccountRpc = Rpc.make(
+  WS_METHODS.serverForgetProviderPastAccount,
+  {
+    payload: ProviderPastAccountForgetInput,
+    success: Schema.Struct({}),
+    error: Schema.Union([ProviderAccountHistoryError, EnvironmentAuthorizationError]),
+  },
+);
+
+/** Hands over the past accounts a browser saved before the host kept them. */
+export const WsServerImportProviderAccountHistoryRpc = Rpc.make(
+  WS_METHODS.serverImportProviderAccountHistory,
+  {
+    payload: ProviderAccountHistoryImportInput,
+    success: Schema.Struct({}),
+    error: Schema.Union([ProviderAccountHistoryError, EnvironmentAuthorizationError]),
   },
 );
 

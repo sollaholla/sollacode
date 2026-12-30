@@ -63,6 +63,8 @@ type ConfigAndProviderServerHandlers = Pick<
   | typeof WS_METHODS.serverRefreshProviders
   | typeof WS_METHODS.serverCheckCodexResetFeed
   | typeof WS_METHODS.serverConsumeProviderUsageReset
+  | typeof WS_METHODS.serverForgetProviderPastAccount
+  | typeof WS_METHODS.serverImportProviderAccountHistory
   | typeof WS_METHODS.serverStartProviderAccountSwitch
   | typeof WS_METHODS.serverLegacyStartProviderAccountSwitch
   | typeof WS_METHODS.serverCreateClaudeAccount
@@ -269,6 +271,18 @@ export const makeConfigAndProviderServerHandlers = (
             }
             return { outcome, providers };
           }),
+          { "rpc.aggregate": "server" },
+        ),
+      [WS_METHODS.serverForgetProviderPastAccount]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.serverForgetProviderPastAccount,
+          providerRegistry.forgetPastAccount(input).pipe(Effect.as({})),
+          { "rpc.aggregate": "server" },
+        ),
+      [WS_METHODS.serverImportProviderAccountHistory]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.serverImportProviderAccountHistory,
+          providerRegistry.importAccountHistory(input.accounts).pipe(Effect.as({})),
           { "rpc.aggregate": "server" },
         ),
       [WS_METHODS.serverStartProviderAccountSwitch]: (input) =>

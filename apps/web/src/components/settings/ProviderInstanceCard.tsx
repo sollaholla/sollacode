@@ -1,7 +1,7 @@
 "use client";
 
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
-import { isProviderDriverKind } from "@t3tools/shared/providerDriver";
+import { isProviderDriverKind, isSingleLoginDriver } from "@t3tools/shared/providerDriver";
 import { ChevronDownIcon, ExternalLinkIcon, Trash2Icon } from "lucide-react";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
@@ -57,7 +57,7 @@ import {
   type ProviderStatusKey,
 } from "./providerStatus";
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
-import { ProviderSettingsSignIn } from "./ProviderSettingsSignIn";
+import { ProviderSettingsAccounts, ProviderSettingsSignIn } from "./ProviderSettingsSignIn";
 import { ProviderUninstallSection } from "./ProviderUninstallSection";
 
 /**
@@ -384,6 +384,25 @@ export function ProviderInstanceCard({
     );
   };
 
+  const signInSection =
+    enabled && (signInCommand || liveProvider?.supportsAccountSwitch === true) ? (
+      <ProviderSettingsSignIn
+        command={signInCommand ?? ""}
+        displayName={displayName}
+        driver={liveProvider?.driver ?? instance.driver}
+        instanceId={instanceId}
+        supportsAccountSwitch={liveProvider?.supportsAccountSwitch === true}
+        signedIn={isSignedIn}
+        provider={liveProvider ?? null}
+        onSelectClaudeAccount={onSelectClaudeAccount}
+      />
+    ) : null;
+  // Drivers that take no login at all (a tool bridge) have no accounts to list.
+  const showsAccounts =
+    liveProvider !== undefined &&
+    isSingleLoginDriver(liveProvider.driver) &&
+    (signInSection !== null || isSignedIn || (liveProvider.pastAccounts?.length ?? 0) > 0);
+
   const titleIconNode = driverKind ? (
     <ProviderInstanceIcon
       driverKind={driverKind}
@@ -647,18 +666,13 @@ export function ProviderInstanceCard({
       <Collapsible open={isExpanded} onOpenChange={onExpandedChange}>
         <CollapsibleContent>
           <div id={detailsId} className="space-y-5 px-3 pb-4 pt-2 sm:px-4">
-            {enabled && (signInCommand || liveProvider?.supportsAccountSwitch === true) ? (
-              <ProviderSettingsSignIn
-                command={signInCommand ?? ""}
-                displayName={displayName}
-                driver={liveProvider?.driver ?? instance.driver}
-                instanceId={instanceId}
-                supportsAccountSwitch={liveProvider?.supportsAccountSwitch === true}
-                signedIn={isSignedIn}
-                provider={liveProvider ?? null}
-                onSelectClaudeAccount={onSelectClaudeAccount}
-              />
-            ) : null}
+            {enabled && liveProvider && showsAccounts ? (
+              <ProviderSettingsAccounts provider={liveProvider}>
+                {signInSection}
+              </ProviderSettingsAccounts>
+            ) : (
+              signInSection
+            )}
             {apiKeyAccounts}
             <div>
               <label htmlFor={`provider-instance-${instanceId}-display-name`} className="block">

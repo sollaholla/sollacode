@@ -236,6 +236,48 @@ export const ServerProviderSeparateAccountFile = Schema.Struct({
 });
 export type ServerProviderSeparateAccountFile = typeof ServerProviderSeparateAccountFile.Type;
 
+export const PROVIDER_PAST_ACCOUNT_LIMIT = 10;
+export const PROVIDER_PAST_ACCOUNT_WINDOW_LIMIT = 16;
+export const PROVIDER_ACCOUNT_HISTORY_IMPORT_LIMIT = 64;
+
+const PastAccountText = TrimmedNonEmptyString.check(Schema.isMaxLength(200));
+/** Long enough for any valid email address (RFC 5321 allows 320). */
+const PastAccountEmail = TrimmedNonEmptyString.check(Schema.isMaxLength(320));
+
+/** One limit as it stood when a past account's usage was last read. */
+export const ServerProviderPastAccountWindow = Schema.Struct({
+  key: PastAccountText,
+  label: PastAccountText,
+  /** Null when the provider reports a balance rather than a share of a limit. */
+  usedPercent: Schema.NullOr(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }))),
+  /** Epoch milliseconds. Once this has passed, `usedPercent` no longer holds. */
+  resetAt: Schema.NullOr(Schema.Finite.check(Schema.isGreaterThan(0))),
+  detail: Schema.optionalKey(PastAccountText),
+});
+export type ServerProviderPastAccountWindow = typeof ServerProviderPastAccountWindow.Type;
+
+const PastAccountWindows = Schema.Array(ServerProviderPastAccountWindow).check(
+  Schema.isMaxLength(PROVIDER_PAST_ACCOUNT_WINDOW_LIMIT),
+);
+
+/**
+ * An account this provider was signed in to before the current one. History
+ * only: it can't be used without signing in again, and its usage must never
+ * be read as the current account's.
+ */
+export const ServerProviderPastAccount = Schema.Struct({
+  /** Opaque; names the account without repeating its email. */
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  email: PastAccountEmail,
+  plan: Schema.optionalKey(PastAccountText),
+  windows: PastAccountWindows,
+  /** When `windows` was read; null when no usage was ever read. */
+  usageReportedAt: Schema.NullOr(IsoDateTime),
+  /** The last check that found this account signed in. */
+  lastSignedInAt: IsoDateTime,
+});
+export type ServerProviderPastAccount = typeof ServerProviderPastAccount.Type;
+
 export const ServerProvider = Schema.Struct({
   // Routing key for the configured instance this snapshot represents. This
   // is the only stable identity consumers may use for provider routing.
@@ -307,6 +349,18 @@ export const ServerProvider = Schema.Struct({
   uninstallState: Schema.optionalKey(ServerProviderUpdateState),
   /** Present when a provider exposes an explicit runtime capability contract. */
   runtimeCapabilities: Schema.optionalKey(ServerProviderRuntimeCapabilities),
+  /**
+   * Accounts used here before the current one, most recently used first. Always
+   * sent (even empty) for providers that hold one login at a time; absent for
+   * providers with a login list of their own, and from hosts that predate it.
+   */
+  pastAccounts: Schema.optionalKey(Schema.Array(ServerProviderPastAccount)),
+  /**
+   * When another login's time here ended: the current one was first seen then,
+   * or one without an email signed out. Set for logins without an email too.
+   * Usage reported by work that began earlier belongs to the previous login.
+   */
+  accountSince: Schema.optionalKey(IsoDateTime),
 });
 export type ServerProvider = typeof ServerProvider.Type;
 
@@ -1141,6 +1195,40 @@ export class ProviderUsageResetError extends Schema.TaggedErrorClass<ProviderUsa
 ) {
   override get message(): string {
     return `Provider usage reset failed for ${this.instanceId}: ${this.reason}`;
+  }
+}
+
+export const ProviderPastAccountForgetInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  accountId: ServerProviderPastAccount.fields.id,
+});
+export type ProviderPastAccountForgetInput = typeof ProviderPastAccountForgetInput.Type;
+
+/** One account's last reading, as a browser saved it before the host kept history. */
+export const ProviderAccountHistoryImportEntry = Schema.Struct({
+  driver: ProviderDriverKind,
+  email: PastAccountEmail,
+  windows: PastAccountWindows,
+  reportedAt: IsoDateTime,
+});
+export type ProviderAccountHistoryImportEntry = typeof ProviderAccountHistoryImportEntry.Type;
+
+export const ProviderAccountHistoryImportInput = Schema.Struct({
+  accounts: Schema.Array(ProviderAccountHistoryImportEntry).check(
+    Schema.isMaxLength(PROVIDER_ACCOUNT_HISTORY_IMPORT_LIMIT),
+  ),
+});
+export type ProviderAccountHistoryImportInput = typeof ProviderAccountHistoryImportInput.Type;
+
+export class ProviderAccountHistoryError extends Schema.TaggedErrorClass<ProviderAccountHistoryError>()(
+  "ProviderAccountHistoryError",
+  {
+    reason: TrimmedNonEmptyString,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.reason;
   }
 }
 

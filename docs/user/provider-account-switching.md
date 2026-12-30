@@ -1,9 +1,10 @@
 # Switching provider accounts
 
 Use the account control by the chat composer or the usage chips above a Vibe board to switch
-accounts on the environment that owns the chat or board. **Switch account** opens the Claude
-login list or the Deep Code saved-key dialog. For providers with one login, **Switch user** asks
-for confirmation before signing out (choose **Cancel** to keep the current login or **Sign out
+accounts on the environment that owns the chat or board. **Switch account** opens the provider's
+account list, or the Deep Code saved-key dialog. For providers with one login, the list also shows
+the [accounts used before](#providers-with-one-login), and its **Switch user** button asks for
+confirmation before signing out (choose **Cancel** to keep the current login or **Sign out
 and continue** to replace it). When a host reports a credential file that needs repair, **Repair
 sign-in** opens a confirmation (**Repair and sign in**) to replace the saved credential and start
 a fresh sign-in.
@@ -55,6 +56,38 @@ Antigravity and Muse share one host-level credential store across instances on t
 When a provider reaches its usage or credit limit, an amber pause icon marks the affected
 thread and the agent whose chat is paused. Open the chat to see the reset time when the
 provider reports one, switch models or accounts, or resume.
+
+### Providers with one login
+
+Codex, Cursor, Grok, Antigravity and the other providers that hold one login at a time have an
+account list too. The account in use comes first, with its plan and usage, and its **Switch user**,
+**Sign in** or **Repair sign-in** button where Solla Code can sign that provider in. Below it are
+the **past accounts** this provider was signed in to before, the most recent first. Each shows its
+plan if known, when it was last signed in, and its usage as it was last read.
+
+Past accounts are history. **Use account** is greyed out on them; hover over it, tap it or press
+Enter on it to see why. To use one again, sign in to it with **Switch user**. It then becomes the
+account in use, with no second entry.
+
+- A limit whose reset time has passed says **Reset since last reading** instead of the old
+  percentage. Usage of a past account is never added to the current one's, and doesn't affect usage
+  warnings, paused chats or model choice.
+- **Remove** (the cross) takes a past account off the list. It only forgets the saved history and
+  doesn't sign anyone out. The account is listed again only if you sign in to it later and then
+  switch away.
+- An account is listed only if the provider said whose it was, by its email. With an API key, or a
+  provider that doesn't name the account, there is nothing to list later. Accounts used before you
+  moved to an API key stay listed.
+- Muse and OpenCode report what one session cost, not an account's limits, so their past accounts
+  say **No usage saved**.
+- In **Settings → Providers**, the list is on the provider's card while that provider is turned on.
+
+The list is kept by the computer the provider runs on, so your phone and other devices show the same
+one, and it survives restarts. It holds up to 10 past accounts for each provider entry, with their
+email, plan, usage and dates, in `provider-account-history.json` in that computer's Solla Code data
+folder. Passwords and keys are never saved there. Accounts your browser already had usage for are
+added the first time it connects to an updated computer. A computer on an older version shows only
+the account in use.
 
 ### More than one Claude login
 

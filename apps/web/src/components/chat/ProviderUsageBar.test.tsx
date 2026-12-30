@@ -36,6 +36,7 @@ import {
   dismissProviderUsageResetCredit,
   mergeProviderUsageEntry,
   providerUsageAccountKey,
+  useProviderUsageStore,
   pruneStaleUsageWindows,
   retireUnreportedWindows,
   retireSyntheticCodexWindows,
@@ -2590,6 +2591,81 @@ describe("provider usage summaries", () => {
       label: "Weekly",
       window: expect.objectContaining({ key: "seven_day", usedPercent: 98 }),
     });
+  });
+});
+
+describe("usage read before the current account signed in", () => {
+  it("is never counted as the current account's", () => {
+    const provider: ServerProvider = {
+      ...makeProvider("codex", "codex", "new@example.com"),
+      accountSince: "2026-07-29T15:00:00.000Z",
+      pastAccounts: [
+        {
+          id: "past-1",
+          email: "old@example.com",
+          windows: [{ key: "weekly", label: "Weekly", usedPercent: 97, resetAt: null }],
+          usageReportedAt: "2026-07-29T14:50:00.000Z",
+          lastSignedInAt: "2026-07-29T14:55:00.000Z",
+        },
+      ],
+    };
+    const weekly = (usedPercent: number) => ({
+      rateLimits: { secondary: { usedPercent, windowDurationMins: 10_080 } },
+    });
+    const before = usageActivity(
+      "before",
+      "codex",
+      "codex",
+      weekly(97),
+      "2026-07-29T14:50:00.000Z",
+    );
+    const after = usageActivity("after", "codex", "codex", weekly(4), "2026-07-29T15:10:00.000Z");
+    expect(deriveProviderUsageReports([provider], [before])).toEqual({});
+    const [unread] = deriveProviderUsageSummaries([provider], [before], {});
+    expect(unread?.windows).toEqual([]);
+    const [summary] = deriveProviderUsageSummaries([provider], [before, after], {});
+    expect(summary?.windows).toEqual([expect.objectContaining({ key: "weekly", usedPercent: 4 })]);
+  });
+
+  it("is never counted as an API key's, nor one API key's as the next one's", () => {
+    const { auth: _auth, ...codex } = makeProvider("codex", "codex");
+    const signedInAt = (accountSince: string): ServerProvider => ({
+      ...codex,
+      auth: { status: "authenticated", type: "apiKey", label: "OpenAI API Key" },
+      accountSince,
+    });
+    const weekly = (id: string, usedPercent: number, createdAt: string) =>
+      usageActivity(
+        id,
+        "codex",
+        "codex",
+        { rateLimits: { secondary: { usedPercent, windowDurationMins: 10_080 } } },
+        createdAt,
+      );
+    const before = weekly("before", 97, "2026-07-29T14:50:00.000Z");
+    const during = weekly("during", 60, "2026-07-29T15:10:00.000Z");
+
+    const first = signedInAt("2026-07-29T15:00:00.000Z");
+    const [unread] = deriveProviderUsageSummaries([first], [before]);
+    expect(unread?.windows).toEqual([]);
+    const saved = deriveProviderUsageReports([first], [before, during]);
+    const [read] = deriveProviderUsageSummaries([first], [], saved);
+    expect(read?.windows).toEqual([expect.objectContaining({ usedPercent: 60 })]);
+
+    const next = signedInAt("2026-07-29T16:00:00.000Z");
+    const [replaced] = deriveProviderUsageSummaries([next], [before, during], saved);
+    expect(replaced?.windows).toEqual([]);
+
+    // The browser keeps one reading for it, not one for every key ever used.
+    const after = weekly("after", 8, "2026-07-29T16:10:00.000Z");
+    useProviderUsageStore.setState({ byAccountKey: {} });
+    for (const reports of [saved, deriveProviderUsageReports([next], [after])]) {
+      Object.values(reports).forEach(useProviderUsageStore.getState().record);
+    }
+    expect(Object.keys(useProviderUsageStore.getState().byAccountKey)).toEqual([
+      providerUsageAccountKey(next),
+    ]);
+    useProviderUsageStore.setState({ byAccountKey: {} });
   });
 });
 
