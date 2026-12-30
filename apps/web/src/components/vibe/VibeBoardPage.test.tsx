@@ -90,6 +90,7 @@ const fixture = vi.hoisted(() => ({
       readonly vibeMergeAfter?: boolean;
       readonly vibeMergeGroups?: boolean;
       readonly vibeMergeAnyway?: boolean;
+      readonly vibeSwitchPausedModel?: boolean;
     }
   >(),
   providerInstances: {} as Record<string, ProviderInstanceConfig>,
@@ -20837,10 +20838,18 @@ describe("VibeBoardPage", () => {
           expect(ui.dialog()!.textContent).toContain("This is what ran out of usage.");
           expect(ui.buttonIn(ui.dialog()!, "Switch and go on")!.disabled).toBe(true);
 
-          const config = fixture.configs.get(ENV_ID) as { providers: Array<ServerProvider> };
-          config.providers = config.providers.map((entry) =>
-            entry.instanceId === "claude_2" ? { ...entry, ...claudeUsage(100) } : entry,
-          );
+          const config = fixture.configs.get(ENV_ID)!;
+          fixture.configs = new Map([
+            [
+              ENV_ID,
+              {
+                ...config,
+                providers: config.providers.map((entry) =>
+                  entry.instanceId === "claude_2" ? { ...entry, ...claudeUsage(100) } : entry,
+                ),
+              },
+            ],
+          ]);
           await ui.render();
           await ui.choose("Provider", "Claude 2Out");
           expect(ui.dialog()!.textContent).toContain("so work on it would stop again");
@@ -20980,10 +20989,8 @@ describe("VibeBoardPage", () => {
       });
 
       it("offers no switch on a server that cannot do it", async () => {
-        const { vibeSwitchPausedModel: _, ...older } = fixture.configs.get(ENV_ID) as {
-          readonly vibeSwitchPausedModel: boolean;
-        };
-        fixture.configs = new Map([[ENV_ID, older]]) as typeof fixture.configs;
+        const { vibeSwitchPausedModel: _, ...older } = fixture.configs.get(ENV_ID)!;
+        fixture.configs = new Map([[ENV_ID, older]]);
         const {
           usagePause: _pause,
           releaseModelSelection: _model,

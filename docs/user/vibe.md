@@ -158,6 +158,26 @@ If a local builder worker times out and closes before accepting the prompt, Soll
 
 If the builder cannot start after recovery ends, open the item under **Needs you**, check its chat for the provider error, and retry the item. The startup warning clears when the board confirms recovery, including after reconnecting.
 
+## When a ticket runs out of usage
+
+A ticket whose Builder, Reviewer, Advisor or Merge Agent ran out of usage stops under **Needs you**, and its card says which one it was. Vibe never picks another model by itself.
+
+**Switch model** on the card, or **Switch model or account…** in its details, gets it going again in one step. Pick an account, a model and an effort, and choose what to use them for:
+
+- **Only this ticket** saves the choice as the ticket's own model for the role that stopped. The board's settings stay as they are.
+- **All 5 tickets out of usage on `<account>`** does the same for every ticket on the board that stopped on that account, each for its own role. It lists them first.
+- **The board's `<role>` setting** changes the default for every ticket without its own model, now and later. It is not offered for a ticket that has its own, because the board's setting doesn't reach it.
+
+To switch only some of them, [select them](#changing-several-tickets-at-once) under **Needs you** and use **Switch model or account…** in the bar.
+
+The list of accounts shows how much usage each one has left. Accounts that are known to be out of usage come last, and picking one asks for a second look. **Usage unknown** means the account has not reported any yet.
+
+There is no separate **Retry**. Switched tickets go on as slots allow, ahead of the rest of the queue and in the order you see them, also with **Manual dequeue** on. A Reviewer or Merge Agent starts its check again. **Retry** is still there for when the same account has usage again.
+
+If a ticket can't be switched, the others still are, and it is listed with the reason. For example, it already went on, or its board is paused.
+
+While a ticket is stopped on a usage limit, Vibe doesn't start tickets on that board that would use the same account and model, since they would stop too. Tickets on another account or model go on.
+
 ## Ask fewer questions
 
 Auto-route checks the selected provider before sending a new or edited request. Quick retry keeps a usable assignment. If it is unavailable, retry can use the replacement you chose for this project. With no usable selection the request and images stay available while you choose a provider. Shared mode uses the configured shared account for that provider.
@@ -258,7 +278,7 @@ The checklist button at the left of the **Queue**, **Needs you** and **Staged** 
 The bar under the header changes all selected tickets together:
 
 - **Queue**: move to the top or bottom, priority, type, tags, Fast mode, allocation, schedule, reset and delete.
-- **Needs you**: requeue, priority, type, tags, Fast mode, allocation, schedule and delete.
+- **Needs you**: [switch model or account](#when-a-ticket-runs-out-of-usage), requeue, priority, type, tags, Fast mode, allocation, schedule and delete.
 - **Staged**: priority, type, tags and delete.
 
 Under **Tags…**, a dash marks a tag only some of the tickets have. It stays that way unless you select it. **Reset…** and **Delete…** list the tickets and ask first. A label such as **Requeue 2 of 3** means the action fits only two of the selected tickets, and the third is left as it is. A ticket whose merge is running, or that holds a failed deploy, can't be deleted here.
@@ -598,7 +618,7 @@ When what it needs is in use, Vibe makes room for it, with **Manual dequeue** on
 - **Every agent slot is busy**: Vibe pauses one running ticket.
 - **A device resource is in use**: Vibe pauses the fewest tickets that free enough of it, on any board on that computer, and hands it over once their programs have stopped. If pausing them would still not free enough, it pauses nothing.
 - **The computer is short of memory**: the blocker takes the place of a running ticket, so no more tickets run than before.
-- **Another ticket is paused on a usage limit**: the blocker starts anyway, unless its own next chat needs that same account.
+- **Another ticket is paused on a usage limit**: the blocker starts anyway, unless its own next chat needs that same account and model.
 - **Chats elsewhere on the board are still stopping**: it waits only for the ones whose slot, worktree or resource it needs.
 
 Tickets that don't go first are paused before those that do, then the lowest priority first. A paused ticket keeps its chat, worktree and reviews, returns to the front of **Queue** and resumes by itself. Vibe never pauses merging items, release audits, other blockers, or tickets that work directly in the project folder.
@@ -1111,9 +1131,9 @@ You can defer a Vibe ticket to start at a future date and time or configure a re
 
 Every Vibe ticket card and its item detail panel includes a single compact **role model chip** showing the ticket's effective model (or active per-ticket overrides, including the account label when routed to a different provider account).
 
-- **Configure per role**: Select the chip to open an inline popover on desktop (or a bottom sheet on mobile) and override the provider/account, model, or reasoning effort independently for **Builder**, **Reviewer**, and **Advisor**. Stage one or more changes and select **Apply** (or **Revert** to discard unsaved edits) to commit them atomically.
-- **Inheritance & reset**: Unset roles inherit the board's role default (and then the project default, or the ticket's effective Builder when Reviewer matches Builder). Advisor can be enabled for a single ticket even when the board's Advisor is off. Use **Reset** on any role or **Reset all** and select **Apply** to return to inheriting board defaults.
-- **Active, paused, and retried tickets**: Applying a change to the currently running role switches its active chat immediately (interrupting and continuing on the updated model or effort), while changes to other roles take effect on their next round. Applying a new model for the paused role on a `Needs you` ticket (for example after a usage limit) resumes it automatically when the board is running, and manual retries keep saved per-ticket overrides intact.
+- **Configure per role**: Select the chip to open an inline popover on desktop (or a bottom sheet on mobile) and override the provider/account, model, or reasoning effort independently for **Builder**, **Reviewer**, **Advisor**, and **Merge Agent**. Stage one or more changes and select **Apply** (or **Revert** to discard unsaved edits) to commit them atomically.
+- **Inheritance & reset**: Unset roles inherit the board's role default (and then the project default, or the ticket's effective Builder when Reviewer matches Builder). A Merge Agent without its own model follows the board's Merge Agent, then the board's Reviewer, then the board's Builder. Advisor can be enabled for a single ticket even when the board's Advisor is off. Use **Reset** on any role or **Reset all** and select **Apply** to return to inheriting board defaults.
+- **Active, paused, and retried tickets**: Applying a change to the currently running role switches its active chat immediately (interrupting and continuing on the updated model or effort), while changes to other roles take effect on their next round. Applying a new model for the paused role on a `Needs you` ticket (for example [after a usage limit](#when-a-ticket-runs-out-of-usage)) resumes it automatically when the board is running, and manual retries keep saved per-ticket overrides intact.
 - **Automation (`vibe_board`)**: `create_item` and `update_item` also accept `builderModel`, `reviewerModel`, and `advisorModel` (`{ instanceId, model, effort? }` or `null` to reset to the board default).
 
 ## Fast (expedited) mode
