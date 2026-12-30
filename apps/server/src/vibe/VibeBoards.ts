@@ -2556,6 +2556,8 @@ export function makeInitialReleaseRecord(
     deployPromptDispatchedAt: null,
     deployPromptAttempts: NonNegativeInt.make(0),
     deployNudgedAt: null,
+    deployCrashResumes: NonNegativeInt.make(0),
+    deployCrashResumedAt: null,
   };
 }
 
@@ -2586,6 +2588,8 @@ export function clearCancelledVibeDeploy(
     deployPromptDispatchedAt: null,
     deployPromptAttempts: NonNegativeInt.make(0),
     deployNudgedAt: null,
+    deployCrashResumes: NonNegativeInt.make(0),
+    deployCrashResumedAt: null,
     deployStopIntent: release.deployStopIntent ?? stopIntent,
     ...(recordedAt !== undefined
       ? { deployStopRecordedAt: release.deployStopRecordedAt ?? recordedAt }
@@ -20870,6 +20874,8 @@ export const make = Effect.gen(function* () {
     deployPromptDispatchedAt: null,
     deployPromptAttempts: NonNegativeInt.make(0),
     deployNudgedAt: null,
+    deployCrashResumes: NonNegativeInt.make(0),
+    deployCrashResumedAt: null,
   });
 
   /** Puts an existing release's new deploy in line. Runs under the caller's lock. */

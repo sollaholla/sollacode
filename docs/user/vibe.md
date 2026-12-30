@@ -529,7 +529,7 @@ On phones, project actions, Git, Pause or Resume, and **New** sit beside the pro
 
 ## Failed deployments
 
-When a code or rollout deploy fails (`build`, `tests`, `artifact`, `rollout`, `verification`, or `other`), Vibe adds a recovery item that holds the board and starts it right away:
+Only a failure the Deploy Agent reports can hold the board. When it reports that a code or rollout deploy failed (`build`, `tests`, `artifact`, `rollout`, `verification`, or `other`), Vibe adds a recovery item that holds the board and starts it right away. A turn that crashes is [resumed instead](#when-a-deploy-agent-turn-crashes).
 
 - **When slots are full, Vibe pauses one running item to start the recovery immediately.** On a running worktree board, with **Manual dequeue** on or off, Vibe pauses the lowest-priority, newest safely pausable running item (ordinary items before **Goes first** ones, **In progress** before **In review**) and returns it to the front of **Queue** so it resumes automatically once capacity opens (even on **Manual dequeue** boards). Other running items carry on: an item that hands in is still reviewed, one that passes waits in **Merging** without taking an agent slot, and a Merge Agent that is already checking a merge finishes too, keeping its slot until the check ends. Protected items—merges, release audits, other board holds, items already touched by release, and folder-mode work—are never paused.
 - **New starts and merges wait** until the recovery finishes or you [decide on the hold](#decide-on-a-recovery-hold). Only the recovery can land on the target branch. The one exception is a landing Git had already begun when the deploy failed, which still finishes.
@@ -577,6 +577,17 @@ A shared hold at the 500-item limit covers several merges, so its item only offe
 If the Deploy Agent reports success after Solla itself marked its deploy failed, Vibe accepts that and shows it as recorded by the Deploy Agent. This works only for that same attempt, and only until another deploy of the target starts. An agent can't take back a failure it reported itself, or one you recorded. Once a deploy is marked failed, its chat can't start another turn. The refusal points to **Mark as deployed** and **Retry Deploy**.
 
 From `vibe_board`, a chat you are steering can pass on your decision with `mark_release_deployed`. It needs `releaseId`, `deployCompletedAt` and `deployThreadId` of the failure you decided on, as `release_history` lists them, and takes an optional `deployNote`. Vibe's own Builder, Reviewer, Advisor, Merge and Deploy chats can't call it.
+
+### When a Deploy Agent turn crashes
+
+A Deploy Agent turn can end with a provider error, or be lost, before it reports a result. That says nothing about the deploy, so Vibe picks it up again before calling it failed:
+
+- **Vibe resumes the same chat.** About two minutes after the error, it sends one message to the same Deploy chat, on the model that chat uses. The message restates the job and tells the agent to check what is already pushed, built, installed or published, and to do only what is missing. This also covers a turn that another chat or you started there.
+- **Nothing else changes meanwhile.** The deploy keeps showing **Deploying…**. No recovery item is added, no running item is paused, and queued deploys keep waiting in line.
+- **Each error gets one resume, up to three per deploy.** Another error is resumed only if a turn finished normally in between. A restart of Solla doesn't reset the count. **Retry Deploy** does.
+- **If the resume doesn't help, the deploy fails without holding the board.** It shows **Deploy failed** with the red alert and **Retry Deploy**, and your other items carry on. The same goes for a deploy that Vibe itself ends, for example because its chat could not start or finished without reporting a result.
+
+Vibe doesn't resume a chat that you stopped, a deploy that was superseded or cancelled, or one whose approved settings or directory no longer match. It doesn't resume while the board is paused. It never switches the model or provider for you, and a usage limit still [pauses the deploy](#deploy-paused-on-a-usage-limit) instead.
 
 ### Stop or abandon a failed deploy
 

@@ -612,6 +612,8 @@ export const VIBE_NO_SUBMIT_GRACE_MS = 60_000;
 export const VIBE_TURN_ERROR_GRACE_MS = 120_000;
 /** How long an orphaned Advisor consultation (no active session/provider/process work) waits before reconciling or recovering. */
 export const VIBE_ADVISOR_ORPHAN_GRACE_MS = 120_000;
+/** Automatic resumes of one deploy attempt after its Deploy Agent's turn ended in an error. */
+export const VIBE_MAX_DEPLOY_CRASH_RESUMES = 3;
 /** Bounded consecutive automatic resume follow-ups after a shared provider drops an addressed reply. */
 export const VIBE_MAX_SHARED_RECOVERY_ATTEMPTS = 3;
 /** Bounded consecutive automatic recoveries for an interrupted already-started builder turn. */
@@ -666,6 +668,7 @@ const parsePrefixedSharedRecoveryAttempt = (
 };
 const VIBE_REVIEW_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-shared-recovery:`;
 const VIBE_DEPLOY_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-shared-recovery:`;
+const VIBE_DEPLOY_CRASH_RESUME_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-crash-resume:`;
 const vibeDeploySharedRecovery = (attempt: string) =>
   sharedReplyMissingLead +
   " Continue the deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.\n" +
@@ -3272,19 +3275,18 @@ export const make = Effect.gen(function* () {
         ),
       );
 
+  const sameDeployAttempt = (latest: VibeReleaseRecord, observed: VibeReleaseRecord) =>
+    latest.deployStatus === "running" &&
+    latest.deployThreadId === observed.deployThreadId &&
+    latest.deployPromptMessageId === observed.deployPromptMessageId &&
+    latest.deployStartedAt === observed.deployStartedAt;
+
   /** Whether this release is still on the deploy attempt and prompt it was read with. */
   const deployAttemptCurrent = (release: VibeReleaseRecord) =>
     store
       .getRelease(release.releaseId)
       .pipe(
-        Effect.map(
-          (latest) =>
-            Option.isSome(latest) &&
-            latest.value.deployStatus === "running" &&
-            latest.value.deployThreadId === release.deployThreadId &&
-            latest.value.deployPromptMessageId === release.deployPromptMessageId &&
-            latest.value.deployStartedAt === release.deployStartedAt,
-        ),
+        Effect.map((latest) => Option.isSome(latest) && sameDeployAttempt(latest.value, release)),
       );
 
   /** Whether the project's Deploy Agent chat is still being stopped. */
@@ -13083,12 +13085,15 @@ export const make = Effect.gen(function* () {
         Effect.tap((saved) => (saved !== null ? boards.changed(release.projectId) : Effect.void)),
       );
 
-  const failDeploy = (
-    release: VibeReleaseRecord,
-    reason: string,
-    detail?: string,
-    options?: { readonly createSourceDefectHold?: boolean },
-  ) => boards.failDeploy(release, reason, detail, options).pipe(Effect.ignoreCause({ log: true }));
+  /**
+   * Fails a deploy that stopped without a result. What Vibe itself observes (a lost turn, a
+   * missing chat, a failed start) says nothing about the release, so this never holds the board.
+   * Only a `failed` result the Deploy Agent submits does.
+   */
+  const failDeploy = (release: VibeReleaseRecord, reason: string, detail?: string) =>
+    boards
+      .failDeploy(release, reason, detail, { createSourceDefectHold: false })
+      .pipe(Effect.ignoreCause({ log: true }));
 
   const pinDeploy = Effect.fn("VibeScheduler.pinDeploy")(function* (
     release: VibeReleaseRecord,
@@ -13917,7 +13922,7 @@ export const make = Effect.gen(function* () {
     execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
     context: VibeProjectContext,
     workspaceRoot: string,
-    resumedWithModel: string | null,
+    resume: Pick<Parameters<typeof vibeDeployAgentResumePrompt>[0], "cause" | "resumedWithModel">,
     releaseContext: DeployReleaseContext,
     verificationStatus: CommitChecksReport | null = null,
   ) =>
@@ -13930,7 +13935,7 @@ export const make = Effect.gen(function* () {
         releaseContext,
         verificationStatus,
       ),
-      resumedWithModel,
+      ...resume,
     });
 
   const pauseDeployOnUsageLimit = Effect.fn("VibeScheduler.pauseDeployOnUsageLimit")(function* (
@@ -14337,6 +14342,8 @@ export const make = Effect.gen(function* () {
               deployPromptDispatchedAt: ts,
               deployPromptAttempts: NonNegativeInt.make(1),
               deployNudgedAt: null,
+              deployCrashResumes: NonNegativeInt.make(0),
+              deployCrashResumedAt: null,
             };
             yield* store
               .saveRelease(next)
@@ -14432,8 +14439,6 @@ export const make = Effect.gen(function* () {
             deployState === "archived"
               ? "Deploy Agent chat was archived before completing."
               : "Deploy Agent chat was deleted before completing.",
-            undefined,
-            { createSourceDefectHold: false },
           );
           return;
         }
@@ -14485,7 +14490,7 @@ export const make = Effect.gen(function* () {
           execution,
           context,
           workspaceRoot,
-          describeModelSelection(resumeModel),
+          { cause: "usage-limit", resumedWithModel: describeModelSelection(resumeModel) },
           yield* collectDeployReleaseContext(release, execution),
           yield* deployVerificationStatus(release, execution, workspaceRoot),
         );
@@ -14680,18 +14685,17 @@ export const make = Effect.gen(function* () {
             return;
           }
 
-          yield* failDeploy(release, decision.reason || fallbackReason, undefined, {
-            createSourceDefectHold: false,
-          });
+          yield* failDeploy(release, decision.reason || fallbackReason);
         },
       );
 
-      const observed = yield* observeChat({
+      const observeDeployChat = observeChat({
         threadId: deployThreadId,
         messageId: release.deployPromptMessageId,
         dispatchedAt: release.deployPromptDispatchedAt,
         ignoreTrackedProcesses: true,
       });
+      const observed = yield* observeDeployChat;
       if (observed.kind === "missing-thread") {
         const deployState = yield* getThreadState(deployThreadId);
         yield* failDeploy(
@@ -14699,8 +14703,6 @@ export const make = Effect.gen(function* () {
           deployState === "archived"
             ? "Deploy Agent chat was archived before completing."
             : "Deploy Agent chat was deleted before completing.",
-          undefined,
-          { createSourceDefectHold: false },
         );
         return;
       }
@@ -14751,6 +14753,14 @@ export const make = Effect.gen(function* () {
         }
         if (observed.cancelled) {
           yield* reconcileInterruptedDeploy("Deploy Agent chat was stopped before starting.");
+          return;
+        }
+        // The retry below sends the whole deploy job again, as if nothing had run yet.
+        if (release.deployPromptMessageId.startsWith(VIBE_DEPLOY_CRASH_RESUME_PREFIX)) {
+          yield* failDeploy(
+            release,
+            "Deploy Agent turn ended with an error, and its chat could not be resumed. Check its chat for provider errors before retrying.",
+          );
           return;
         }
         if (release.deployPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
@@ -14876,16 +14886,57 @@ export const make = Effect.gen(function* () {
             ? VIBE_RESTART_RESUME_GRACE_MS
             : VIBE_TURN_ERROR_GRACE_MS;
         if (observed.settledForMs < errorGraceMs) return;
+        // `cancelled` is not used here: Solla also records it when it interrupts a turn itself, for
+        // example to show a sign-in card, and it then stays for the rest of the attempt.
+        // A failed read fails this pass, so an unknown stop is checked again and never resumed.
+        const stopRequested = Effect.gen(function* () {
+          const intent = yield* store.deployInterruption({
+            releaseId: release.releaseId,
+            threadId: deployThreadId,
+            messageId: release.deployPromptMessageId,
+          });
+          if (intent === "superseded") return true;
+          const turnId = latestTurn?.turnId ?? promptTurnId;
+          return (
+            turnId !== null &&
+            (yield* store.personStoppedTurn({ threadId: deployThreadId, turnId }))
+          );
+        });
+        if (yield* stopRequested) {
+          yield* reconcileInterruptedDeploy(
+            "Deploy Agent chat was stopped before submitting a result.",
+          );
+          return;
+        }
+        if (board.status === "paused") return;
+        const failCrashedDeploy = failDeploy(
+          release,
+          "Deploy Agent turn ended with an error.",
+          lastError ?? undefined,
+        );
+        // One resume per error: another one is due only once a turn has ended normally again.
+        const lastResumedAt = release.deployCrashResumedAt ?? null;
+        const resumeUnanswered =
+          lastResumedAt !== null &&
+          !(yield* store.hasCompletedTurnSince({
+            threadId: deployThreadId,
+            since: lastResumedAt,
+          }));
         const priorDeployRecoveries = parsePrefixedSharedRecoveryAttempt(
           release.deployPromptMessageId,
           VIBE_DEPLOY_SHARED_RECOVERY_PREFIX,
         );
         if (
-          lastError === missingSharedReply &&
-          release.deployNudgedAt === null &&
-          priorDeployRecoveries < VIBE_MAX_SHARED_RECOVERY_ATTEMPTS &&
-          (yield* validateExecution(release))
+          resumeUnanswered ||
+          (release.deployCrashResumes ?? 0) >= VIBE_MAX_DEPLOY_CRASH_RESUMES ||
+          (lastError === missingSharedReply &&
+            priorDeployRecoveries >= VIBE_MAX_SHARED_RECOVERY_ATTEMPTS)
         ) {
+          yield* failCrashedDeploy;
+          return;
+        }
+        if (!(yield* validateExecution(release))) return;
+        if (lastError === missingSharedReply && release.deployNudgedAt === null) {
           const nextAttempt = priorDeployRecoveries + 1;
           const recoveryMsgId = MessageId.make(
             `${VIBE_DEPLOY_SHARED_RECOVERY_PREFIX}${release.releaseId}:attempt-${nextAttempt}:${randomSuffix()}`,
@@ -14901,10 +14952,7 @@ export const make = Effect.gen(function* () {
           if (sent._tag === "Success") {
             settleSeen.delete(deployThreadId);
             yield* patchRelease(release, (latest, now) =>
-              latest.deployStatus === "running" &&
-              latest.deployThreadId === deployThreadId &&
-              latest.deployPromptMessageId === release.deployPromptMessageId &&
-              latest.deployStartedAt === release.deployStartedAt
+              sameDeployAttempt(latest, release)
                 ? {
                     ...latest,
                     deployPromptMessageId: recoveryMsgId,
@@ -14912,7 +14960,6 @@ export const make = Effect.gen(function* () {
                   }
                 : null,
             );
-            return;
           } else if (isUsageLockedError(sent.failure.message)) {
             yield* pauseDeployOnUsageLimit(release, deployThreadId, sent.failure.message, {
               turnId: latestTurn?.turnId ?? promptTurnId,
@@ -14922,13 +14969,74 @@ export const make = Effect.gen(function* () {
               workspaceRoot,
               attemptedModelSelection: deployModel,
             });
-            return;
+          } else {
+            yield* failCrashedDeploy;
           }
+          return;
+        }
+        const resumeText = buildDeployResumePrompt(
+          release,
+          execution,
+          context,
+          workspaceRoot,
+          { cause: "crash" },
+          yield* collectDeployReleaseContext(release, execution),
+          yield* deployVerificationStatus(release, execution, workspaceRoot),
+        );
+        // Preparing the prompt can take seconds. If the chat moved on or was stopped meanwhile,
+        // the next pass judges it afresh.
+        const rechecked = yield* observeDeployChat;
+        if (
+          rechecked.kind !== "settled" ||
+          rechecked.shell.latestTurn?.turnId !== latestTurn?.turnId ||
+          (yield* stopRequested)
+        )
+          return;
+        const chat = rechecked.shell;
+        // Counted before it is sent, so a restart in between can never resume the same error twice.
+        const resumeMsgId = MessageId.make(
+          `${VIBE_DEPLOY_CRASH_RESUME_PREFIX}${release.releaseId}:${randomSuffix()}`,
+        );
+        const claimed = yield* patchRelease(release, (latest, now) =>
+          sameDeployAttempt(latest, release) && latest.deployStopIntent !== "superseded"
+            ? {
+                ...latest,
+                deployPromptMessageId: resumeMsgId,
+                deployPromptDispatchedAt: now,
+                deployCrashResumes: NonNegativeInt.make((latest.deployCrashResumes ?? 0) + 1),
+                deployCrashResumedAt: now,
+              }
+            : null,
+        );
+        if (claimed === null) return;
+        settleSeen.delete(deployThreadId);
+        // The chat's own model, not the approved one: the owner may have switched it since.
+        const sent = yield* dispatchTurn({
+          commandId: `vibe-deploy-crash-resume:${deployThreadId}:${randomSuffix()}`,
+          threadId: deployThreadId,
+          messageId: resumeMsgId,
+          text: resumeText,
+          modelSelection: chat.modelSelection,
+          stillCurrent: Effect.gen(function* () {
+            return (yield* deployAttemptCurrent(claimed)) && !(yield* stopRequested);
+          }),
+        }).pipe(Effect.result);
+        if (sent._tag === "Success") return;
+        if (isUsageLockedError(sent.failure.message)) {
+          yield* pauseDeployOnUsageLimit(claimed, deployThreadId, sent.failure.message, {
+            turnId: latestTurn?.turnId ?? promptTurnId,
+            shell: chat,
+            board,
+            context,
+            workspaceRoot,
+            attemptedModelSelection: chat.modelSelection,
+          });
+          return;
         }
         yield* failDeploy(
-          release,
-          "Deploy Agent turn ended with an error.",
-          lastError ?? undefined,
+          claimed,
+          "Deploy Agent turn ended with an error, and its chat could not be resumed.",
+          sent.failure.message,
         );
         return;
       }

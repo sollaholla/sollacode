@@ -2152,7 +2152,7 @@ describe("VibeScheduler deploy failure recovery", () => {
   );
 
   it.effect(
-    "prioritizes a deploy thread crash and bounds failures of deploy retries and recovery releases",
+    "resumes a deploy thread crash, prioritizes its reported failure, and bounds failures of deploy retries and recovery releases",
     () =>
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
@@ -2175,14 +2175,34 @@ describe("VibeScheduler deploy failure recovery", () => {
           yield* scheduler.drain;
           yield* scheduler.drain;
 
+          // The crash alone holds nothing: the chat is resumed and reports the failure itself.
+          const resumed = yield* boards.snapshot(projectId);
+          assert.lengthOf(resumed.items, 1);
+          assert.strictEqual(
+            resumed.recentReleases.find((release) => release.releaseId === deploy.releaseId)
+              ?.deployStatus,
+            "running",
+          );
+          assert.lengthOf(
+            turnStarts(world).filter((turn) => turn.threadId === deploy.threadId),
+            2,
+          );
+          yield* boards.submitDeployResult({
+            threadId: deploy.threadId,
+            status: "failed",
+            failureCategory: "build",
+            summary: "The registry rejected the package.",
+          });
+          yield* scheduler.drain;
+
           const snapshot = yield* boards.snapshot(projectId);
           assert.lengthOf(snapshot.items, 2);
           const fix = snapshot.items.find((item) => item.priority === "blocker");
           assert.ok(fix);
           assert.strictEqual(fix.status, "working");
           assert.strictEqual(fix.mergePriority, true);
-          assert.strictEqual(fix.deployRecovery?.reason, "Deploy Agent turn ended with an error.");
-          assert.include(fix.description, "Deploy Agent turn ended with an error.");
+          assert.strictEqual(fix.deployRecovery?.reason, "The deploy build failed.");
+          assert.include(fix.description, "The deploy build failed.");
           assert.notInclude(fix.description, "Deploy process crashed");
           assert.notInclude(fix.description, "Waiting for the registry.");
           assert.strictEqual((yield* getItem(working.itemId)).status, "working");
