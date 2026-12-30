@@ -198,6 +198,7 @@ export const makeConfigAndProviderServerHandlers = (
         vibeMergeGroups: true,
         vibeMergeAnyway: true,
         vibeContinueAnyway: true,
+        vibeSwitchPausedModel: true,
         providerAccountManagement: true,
         threadResumeCompletionMarker: true,
         ...(codexResetFeedStatus !== undefined ? { codexResetFeedStatus } : {}),

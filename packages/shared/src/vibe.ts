@@ -31,6 +31,7 @@ import {
   isVibeWorkerThreadId,
   type ThreadId,
   type VibeActor,
+  type VibeAttention,
   type VibeBlockerObstacle,
   type VibeBlockerWait,
   type VibeBlockerWaitCause,
@@ -60,6 +61,7 @@ import {
   type VibeMergeAfterTarget,
   type VibeMergeGroup,
   type VibeMergeGroupMember,
+  type VibeModelRole,
   type VibeReleaseApprovalMode,
   type VibeReleaseHistoryEntry,
   type VibeRequiredResourceInput,
@@ -67,6 +69,7 @@ import {
   type VibeResourceUnit,
   type VibeReview,
   type VibeTag,
+  type VibeUsagePause,
   type VibeWorkspaceKind,
 } from "@t3tools/contracts";
 import { Option, Schema } from "effect";
@@ -2171,16 +2174,67 @@ export function vibeActivationBlocker(items: ReadonlyArray<VibeItem>): VibeItem 
   );
 }
 
+export const VIBE_MODEL_ROLE_LABELS: Readonly<Record<VibeModelRole, string>> = {
+  builder: "Builder",
+  advisor: "Advisor",
+  reviewer: "Reviewer",
+  release: "Merge Agent",
+};
+
+const USAGE_PAUSE_PATTERN =
+  /^(Builder|Advisor|Reviewer|(?:Merge|Release) Agent) paused on (?:a|provider) usage limit\b/u;
+
+/** The role whose chat ran out of usage, or `null` when the ticket stopped for another reason. */
+export function vibeUsagePauseRole(
+  attention: Pick<VibeAttention, "kind" | "message"> | null | undefined,
+): VibeModelRole | null {
+  if (attention?.kind === "usage-limit") {
+    switch (USAGE_PAUSE_PATTERN.exec(attention.message)?.[1]) {
+      case "Builder":
+        return "builder";
+      case "Advisor":
+        return "advisor";
+      case "Reviewer":
+        return "reviewer";
+      case undefined:
+        return null;
+      default:
+        return "release";
+    }
+  }
+  // The chat was refused before its first turn. Only the Reviewer's note names its role.
+  if (
+    attention?.kind === "dispatch-failed" &&
+    /\busage or credit limit\b/iu.test(attention.message)
+  ) {
+    return /\breviewer\b/iu.test(attention.message) ? "reviewer" : "builder";
+  }
+  return null;
+}
+
 /**
  * A Builder or Advisor paused on a provider usage limit. While one sits in Needs you, the
- * scheduler starts no other work on that board, so it does not run into the same limit. The
- * board's blocker still starts, unless its own next chat needs the account that is out of usage.
+ * scheduler starts no work on that board that would run on the same account and model (see
+ * `vibeUsagePauseCovers`), so it does not run into the same limit.
  */
 export function isVibeUsageLimitedAttention(attention: VibeItem["attention"]): boolean {
-  return (
-    attention?.kind === "usage-limit" &&
-    /^(?:Builder|Advisor) paused on a usage limit/u.test(attention.message)
-  );
+  const role = vibeUsagePauseRole(attention);
+  return attention?.kind === "usage-limit" && (role === "builder" || role === "advisor");
+}
+
+/** The account and model a chat ran on. `null` is a part nobody can tell any more. */
+export type VibeModelUse = Pick<VibeUsagePause, "instanceId" | "model">;
+
+/**
+ * Whether a chat on `next` would run into the limit that stopped a chat on `paused`. Some limits
+ * count one model and some the whole account, and a provider rarely says which. Another model on
+ * the account may therefore go on: when the whole account is spent it pauses too, and from then
+ * on it holds the rest of its kind back. An unknown account or model counts as the same one.
+ */
+export function vibeUsagePauseCovers(paused: VibeModelUse, next: VibeModelUse | null): boolean {
+  if (next === null || paused.instanceId === null || next.instanceId === null) return true;
+  if (paused.instanceId !== next.instanceId) return false;
+  return paused.model === null || next.model === null || paused.model === next.model;
 }
 
 /**
@@ -2445,13 +2499,18 @@ export function findVibeStuckWaits(input: {
       return target === undefined || vibeItemEndsMergeWaits(target) ? null : next(target);
     };
     const holder = blocker !== undefined && blocker.itemId !== item.itemId ? blocker : null;
-    // A usage-limit pause stops the board's blocker only when it needs that account too.
-    const usagePause = () =>
-      usageLimited &&
-      (vibeBoardBlockerKind(item) === null || input.blockerWait?.cause.kind === "usage-limit")
+    const usagePause = () => {
+      if (!usageLimited) return null;
+      if (usageLimited.usagePause !== undefined) {
+        const paused = item.usageHeldBy && byId.get(item.usageHeldBy);
+        return paused ? stoppedAt(paused, "usage-limit") : null;
+      }
+      // An older server holds the whole board, and its blocker only when it needs that account.
+      return vibeBoardBlockerKind(item) === null || input.blockerWait?.cause.kind === "usage-limit"
         ? stoppedAt(usageLimited, "usage-limit")
         : null;
-    // Pickup skips a paused or usage-limited board, even for tickets that are ready to resume.
+    };
+    // Pickup skips a paused board and tickets a usage pause holds, even when they are ready.
     const waitingForPickup = () => {
       if (holder) return next(holder);
       if (input.boardStatus === "paused") return stoppedAt(item, "board-paused");

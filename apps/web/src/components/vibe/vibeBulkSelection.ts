@@ -1,5 +1,7 @@
+import { isVibeUsagePaused } from "@t3tools/client-runtime/state/vibe-model-switch";
 import {
   VIBE_MAX_TAGS_PER_ITEM,
+  type ModelSelection,
   type VibeItem,
   type VibeItemId,
   type VibeItemPriority,
@@ -36,6 +38,13 @@ export type VibeBulkAction =
   | { readonly kind: "resume-schedule" }
   | { readonly kind: "clear-schedule" }
   | { readonly kind: "move"; readonly to: "top" | "bottom" }
+  | {
+      /** Moves the role each ticket ran out of usage on, whichever role that is. */
+      readonly kind: "switch-model";
+      readonly modelSelection: ModelSelection;
+      /** The choice in words, such as "Claude 2 · Opus". */
+      readonly label: string;
+    }
   | { readonly kind: "requeue" }
   | { readonly kind: "reset" }
   | { readonly kind: "delete" };
@@ -101,6 +110,8 @@ export function vibeBulkRefusal(
       return item.schedule == null ? "it has no schedule" : null;
     case "move":
       return item.status === "queued" ? null : "it is not in the queue";
+    case "switch-model":
+      return isVibeUsagePaused(item) ? null : "it is not out of usage";
     case "requeue":
       return vibeItemCanRequeue(item) ? null : "it needs an answer or a retry in its details";
     case "reset":
@@ -246,19 +257,21 @@ export function vibeBulkTags(
 }
 
 /**
- * How many commands may be on their way at once. Moves, requeues and resets go one by one: the
- * first two decide the order of the queue, and a reset removes a Git worktree.
+ * How many commands may be on their way at once. Moves, switches, requeues and resets go one by
+ * one: the first three decide the order of the queue, and a reset removes a Git worktree.
  */
 export const vibeBulkConcurrency = (kind: VibeBulkActionKind): number =>
-  kind === "move" || kind === "requeue" || kind === "reset" ? 1 : 4;
+  kind === "move" || kind === "switch-model" || kind === "requeue" || kind === "reset" ? 1 : 4;
 
 /**
  * Runs `run` for every item, at most `concurrency` at a time, and returns what failed in the order
  * of `items`. `run` answers with why it failed, or `null`. One failure never stops the others.
+ * `lastFirst` starts at the end, for work that puts each item in front of the one before it.
  */
 export async function runVibeBulk<T>(input: {
   readonly items: ReadonlyArray<T>;
   readonly concurrency: number;
+  readonly lastFirst?: boolean;
   readonly run: (item: T) => Promise<string | null>;
   readonly onSettled?: (settled: number) => void;
 }): Promise<ReadonlyArray<{ readonly item: T; readonly message: string }>> {
@@ -268,7 +281,8 @@ export async function runVibeBulk<T>(input: {
   let settled = 0;
   const work = async () => {
     while (next < items.length) {
-      const index = next++;
+      const index = input.lastFirst ? items.length - 1 - next : next;
+      next += 1;
       const message = await run(items[index]!).catch((cause: unknown) =>
         cause instanceof Error && cause.message ? cause.message : String(cause),
       );
@@ -317,6 +331,8 @@ export function vibeBulkDoneLabel(action: VibeBulkAction, count: number): string
       return `Schedule cleared on ${tickets}`;
     case "move":
       return `${MOVE_DONE[action.to]}: ${tickets}`;
+    case "switch-model":
+      return `Switched ${tickets} to ${action.label}`;
     case "requeue":
       return `Moved to the end of the queue: ${tickets}`;
     case "reset":
@@ -328,6 +344,7 @@ export function vibeBulkDoneLabel(action: VibeBulkAction, count: number): string
 
 const PROGRESS_VERB: Readonly<Partial<Record<VibeBulkActionKind, string>>> = {
   move: "Moving",
+  "switch-model": "Switching",
   requeue: "Moving",
   reset: "Resetting",
   delete: "Deleting",

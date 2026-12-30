@@ -162,6 +162,48 @@ describe("vibeItemModels", () => {
     expect(multiChip.tooltip).toContain("Ticket model overrides");
   });
 
+  it("has a Merge Agent model of its own only where the server keeps one per ticket", () => {
+    const boardDefaults = {
+      builderModelSelection: sel("codex", "gpt-5.4"),
+      reviewerModelSelection: sel("claude", "claude-sonnet-4-6"),
+      advisorModelSelection: null,
+      releaseModelSelection: null,
+    };
+    const resolve = (item: Parameters<typeof resolveVibeTicketRoleModels>[0]["item"]) =>
+      resolveVibeTicketRoleModels({ item, boardDefaults, projectDefault: null });
+    const roles = (item: Parameters<typeof resolve>[0]) =>
+      resolve(item).roles.map((state) => state.role);
+    expect(roles({})).toEqual(["builder", "reviewer", "advisor"]);
+    expect(roles({ releaseModelSelection: null })).toEqual([
+      "builder",
+      "reviewer",
+      "advisor",
+      "release",
+    ]);
+    // It follows the board's Reviewer, not the ticket's own Builder.
+    expect(
+      resolve({
+        builderModelSelection: sel("claude_work", "claude-opus-4-6"),
+        releaseModelSelection: null,
+      }).roles.at(-1),
+    ).toMatchObject({ effective: boardDefaults.reviewerModelSelection, source: "board" });
+
+    const own = sel("claude_work", "claude-opus-4-6");
+    const pinned = resolve({ releaseModelSelection: own });
+    expect(pinned.overriddenRoles).toEqual(["release"]);
+    const chip = summarizeVibeTicketModelChip({ resolved: pinned, formatModel });
+    expect(chip.label).toBe("Merge: claude-opus-4-6");
+    expect(chip.tooltip).toContain("Merge Agent: claude_work · claude-opus-4-6 (override)");
+
+    // "Reset all" clears it, and never sends it to a server that does not have it.
+    const resetAll = buildVibeTicketRoleResetAllPatch();
+    expect(diffVibeTicketRoleModelDraft({ releaseModelSelection: own }, resetAll).patch).toEqual({
+      releaseModelSelection: null,
+    });
+    expect(diffVibeTicketRoleModelDraft({}, resetAll).isDirty).toBe(false);
+    expect(mergeVibeTicketRoleModelDraft({}, resetAll)).not.toHaveProperty("releaseModelSelection");
+  });
+
   it("builds per-role and reset-all patches and formats lifecycle apply timing", () => {
     const selection = sel("claude", "claude-opus-4-6", "high");
     expect(buildVibeTicketRoleModelPatch("builder", selection)).toEqual({
@@ -177,6 +219,7 @@ describe("vibeItemModels", () => {
       builderModelSelection: null,
       reviewerModelSelection: null,
       advisorModelSelection: null,
+      releaseModelSelection: null,
     });
 
     expect(formatVibeTicketRoleUpdateTiming("queued", null)).toBeNull();

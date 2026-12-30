@@ -413,6 +413,22 @@ describe("describeVibeAttention", () => {
     }
   });
 
+  it.each([
+    ["builder", "Builder"],
+    ["advisor", "Advisor"],
+    ["reviewer", "Reviewer"],
+    ["release", "Merge Agent"],
+  ] as const)("offers the switch once the server says the %s ran out of usage", (role, name) => {
+    const item = { usagePause: { role, instanceId: null, model: null } };
+    for (const kind of ["usage-limit", "dispatch-failed"] as const) {
+      expect(describeVibeAttention({ kind, message: "Out of usage." }, item)).toEqual({
+        sentence: `The ${name} is out of usage, so switch its model or account to go on.`,
+        action: "switch-model",
+        retryHelps: true,
+      });
+    }
+  });
+
   it("knows who stopped a merge from the ticket when the note does not say", () => {
     const attention: VibeAttentionInput = {
       kind: "merge-blocked",

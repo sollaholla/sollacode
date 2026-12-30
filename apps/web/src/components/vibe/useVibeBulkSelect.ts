@@ -1,3 +1,4 @@
+import { isVibeUsagePaused } from "@t3tools/client-runtime/state/vibe-model-switch";
 import {
   squashAtomCommandFailure,
   type AtomCommandResult,
@@ -101,6 +102,9 @@ export function useVibeBulkSelect({
 }) {
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
+  const switchPausedModel = useAtomCommand(vibeEnvironment.switchPausedModel, {
+    reportFailure: false,
+  });
   const requeueItem = useAtomCommand(vibeEnvironment.requeueItem, { reportFailure: false });
   const resetItem = useAtomCommand(vibeEnvironment.resetItem, { reportFailure: false });
   const deleteItem = useAtomCommand(vibeEnvironment.deleteItem, { reportFailure: false });
@@ -241,7 +245,8 @@ export function useVibeBulkSelect({
     // Moves follow the queue's own order, and tickets already in place need no command.
     const work = move === null ? targets : move.itemIds.map((itemId) => byId.get(itemId)!);
 
-    const runOne = async ({ itemId, title }: VibeItem): Promise<string | null> => {
+    const runOne = async (target: VibeItem): Promise<string | null> => {
+      const { itemId, title } = target;
       const fallback = `Could not change "${title}". Check your connection and try again.`;
       switch (action.kind) {
         case "move":
@@ -249,6 +254,19 @@ export function useVibeBulkSelect({
             await moveItem({
               environmentId,
               input: { itemId, beforeItemId: move?.beforeItemId ?? null },
+            }),
+            fallback,
+          );
+        case "switch-model":
+          if (!isVibeUsagePaused(target)) return null;
+          return vibeCommandFailure(
+            await switchPausedModel({
+              environmentId,
+              input: {
+                itemId,
+                attentionAt: target.attention.at,
+                modelSelection: action.modelSelection,
+              },
             }),
             fallback,
           );
@@ -290,6 +308,8 @@ export function useVibeBulkSelect({
     const failures = await runVibeBulk({
       items: work,
       concurrency: vibeBulkConcurrency(action.kind),
+      // Every switched ticket goes to the front of the queue, so the first one has to go last.
+      lastFirst: action.kind === "switch-model",
       run: runOne,
       onSettled: (settled) => setProgress({ kind: action.kind, settled, total: work.length }),
     });
@@ -298,7 +318,8 @@ export function useVibeBulkSelect({
 
     const now = latest.current.session;
     const stillOpen = now.lane !== null && now.lane === startedIn.lane && now.board === board;
-    const finished = action.kind === "delete" || action.kind === "requeue";
+    const finished =
+      action.kind === "delete" || action.kind === "requeue" || action.kind === "switch-model";
     if (stillOpen) {
       if (failures.length > 0) {
         setSession((current) => ({

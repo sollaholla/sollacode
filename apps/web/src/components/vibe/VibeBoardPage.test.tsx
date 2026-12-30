@@ -301,6 +301,9 @@ const fixture = vi.hoisted(() => ({
   })),
   updateItem: vi.fn<(args?: unknown) => Promise<unknown>>(async () => ({ _tag: "Success" })),
   requeueItem: vi.fn<(args?: unknown) => Promise<unknown>>(async () => ({ _tag: "Success" })),
+  switchPausedModel: vi.fn<(args?: unknown) => Promise<unknown>>(async () => ({
+    _tag: "Success",
+  })),
   deleteItem: vi.fn<(args?: unknown) => Promise<unknown>>(async () => ({ _tag: "Success" })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   navigate: vi.fn(),
@@ -647,6 +650,7 @@ vi.mock("../../state/vibe", () => ({
     resetItem: { _tag: "resetItem" },
     updateItem: { _tag: "updateItem" },
     requeueItem: { _tag: "requeueItem" },
+    switchPausedModel: { _tag: "switchPausedModel" },
     deleteItem: { _tag: "deleteItem" },
   },
 }));
@@ -685,6 +689,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "resetItem") return fixture.resetItem;
     if (cmd?._tag === "updateItem") return fixture.updateItem;
     if (cmd?._tag === "requeueItem") return fixture.requeueItem;
+    if (cmd?._tag === "switchPausedModel") return fixture.switchPausedModel;
     if (cmd?._tag === "deleteItem") return fixture.deleteItem;
     if (cmd?._tag === "updateProject") return fixture.updateProject;
     if (cmd?._tag === "terminalOpen") return fixture.terminalOpen;
@@ -20660,6 +20665,340 @@ describe("VibeBoardPage", () => {
       } finally {
         await ui.close();
       }
+    });
+
+    describe("tickets that ran out of usage", () => {
+      const PAUSED_AT = "2026-12-10T11:00:00.000Z";
+      const account = (id: string) => ProviderInstanceId.make(id);
+      const models = (...slugs: ReadonlyArray<string>) =>
+        slugs.map((slug) => ({
+          slug,
+          name: `${slug[0]!.toUpperCase()}${slug.slice(1)}`,
+          isCustom: false,
+          capabilities: null,
+        }));
+      const claudeUsage = (utilization: number, reportedAt = PAUSED_AT) => ({
+        accountUsage: { rate_limits: { five_hour: { utilization, resets_at: null } } },
+        accountUsageReportedAt: reportedAt,
+      });
+      const provider = (id: string, driver: string, fields: object = {}) =>
+        ({
+          instanceId: account(id),
+          driver: ProviderDriverKind.make(driver),
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: PAUSED_AT,
+          models: models("opus", "sonnet"),
+          slashCommands: [],
+          skills: [],
+          ...fields,
+        }) as unknown as ServerProvider;
+      const opus = (id: string): ModelSelection => ({ instanceId: account(id), model: "opus" });
+      const paused = (
+        itemId: string,
+        role: NonNullable<VibeItem["usagePause"]>["role"],
+        fields: Partial<VibeItem> = {},
+      ): VibeItem => ({
+        ...makeItem(itemId, "needs-you"),
+        builderModelSelection: null,
+        reviewerModelSelection: null,
+        advisorModelSelection: null,
+        releaseModelSelection: null,
+        attention: { kind: "usage-limit", message: "Out of usage.", at: PAUSED_AT },
+        usagePause: { role, instanceId: account("claudeAgent"), model: "opus" },
+        ...fields,
+      });
+      const sent = () => inputs(fixture.switchPausedModel);
+      const switchTo = (itemId: string, id: string) => ({
+        itemId,
+        attentionAt: PAUSED_AT,
+        modelSelection: opus(id),
+      });
+      const board = { ...makeSnapshot({ builder: opus("claudeAgent") }).board };
+
+      beforeEach(() => {
+        fixture.switchPausedModel.mockReset();
+        fixture.switchPausedModel.mockResolvedValue({ _tag: "Success" });
+        fixture.updateBoard.mockClear();
+        fixture.retryItem.mockClear();
+        fixture.configs = new Map([
+          [
+            ENV_ID,
+            {
+              providers: [
+                provider("claudeAgent", "claudeAgent", claudeUsage(100)),
+                provider("claude_2", "claudeAgent", {
+                  displayName: "Claude 2",
+                  ...claudeUsage(30),
+                }),
+                provider("claude_3", "claudeAgent", { displayName: "Claude me@example.com" }),
+              ],
+              environment: { label: "Studio Mac" },
+              vibeSwitchPausedModel: true,
+            },
+          ],
+        ]);
+      });
+
+      async function openPaused(items: ReadonlyArray<VibeItem>) {
+        const ui = await openBoard(items, { board });
+        const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+        const options = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+        const openField = (caption: string) =>
+          ui.press(
+            [...dialog()!.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+              button.textContent?.startsWith(caption),
+            ),
+          );
+        return {
+          ...ui,
+          dialog,
+          options,
+          openField,
+          switchButton: (itemId: string) =>
+            ui.container.querySelector<HTMLButtonElement>(
+              `[data-testid="vibe-item-switch-model-${itemId}"]`,
+            ),
+          choose: async (caption: string, name: string) => {
+            await openField(caption);
+            await ui.press(options().find((option) => option.textContent?.startsWith(name)));
+          },
+          /** Picks one of the "Use it for" choices by the start of its label. */
+          useFor: (label: string) =>
+            ui.press(
+              [...dialog()!.querySelectorAll("label")]
+                .find((entry) => entry.textContent?.startsWith(label))
+                ?.querySelector<HTMLElement>('[role="radio"]') ?? undefined,
+            ),
+          confirm: (label: string) => ui.press(ui.buttonIn(dialog()!, label)),
+        };
+      }
+
+      it("switches the role a card stopped on in one step, for that ticket only", async () => {
+        const ui = await openPaused([paused("a", "reviewer"), paused("b", "builder")]);
+        try {
+          expect(ui.card("a").textContent).toContain("The Reviewer is out of usage");
+          await ui.press(ui.switchButton("a")!);
+          expect(ui.dialog()!.textContent).toContain(
+            "The Reviewer of Item a ran out of usage on Claude.",
+          );
+          // Nothing is picked yet, so there is nothing to confirm by accident.
+          expect(ui.buttonIn(ui.dialog()!, "Switch and go on")!.disabled).toBe(true);
+
+          await ui.openField("Provider");
+          expect(ui.options().map((option) => option.textContent)).toEqual([
+            "Claude 270% left",
+            expect.stringMatching(/Usage unknown$/u),
+            "ClaudeOut of usage",
+          ]);
+          expect(document.body.textContent).not.toContain("me@example.com");
+          await ui.press(ui.options()[0]);
+          await ui.confirm("Switch and go on");
+
+          expect(sent()).toEqual([switchTo("a", "claude_2")]);
+          for (const other of [fixture.updateItem, fixture.updateBoard, fixture.retryItem]) {
+            expect(other).not.toHaveBeenCalled();
+          }
+          expect(ui.dialog()).toBeNull();
+          expect(ui.toasts).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              type: "success",
+              title: "Switched 1 ticket to Claude 2 · Opus",
+            }),
+          );
+        } finally {
+          await ui.close();
+        }
+      });
+
+      it("warns before it uses a model that is known to be out of usage", async () => {
+        const ui = await openPaused([paused("a", "builder")]);
+        try {
+          await ui.press(ui.switchButton("a")!);
+          await ui.choose("Provider", "Claude 2");
+          await ui.choose("Provider", "ClaudeOut");
+          await ui.openField("Model");
+          expect(
+            ui
+              .options()
+              .map((option) => [
+                option.textContent,
+                option.getAttribute("aria-disabled") === "true",
+              ]),
+          ).toEqual([
+            ["OpusOut of usage", false],
+            ["SonnetOut of usage", true],
+          ]);
+          await ui.press(ui.options()[0]);
+          // Back on what ran out: that changes nothing, so it cannot be sent at all.
+          expect(ui.dialog()!.textContent).toContain("This is what ran out of usage.");
+          expect(ui.buttonIn(ui.dialog()!, "Switch and go on")!.disabled).toBe(true);
+
+          const config = fixture.configs.get(ENV_ID) as { providers: Array<ServerProvider> };
+          config.providers = config.providers.map((entry) =>
+            entry.instanceId === "claude_2" ? { ...entry, ...claudeUsage(100) } : entry,
+          );
+          await ui.render();
+          await ui.choose("Provider", "Claude 2Out");
+          expect(ui.dialog()!.textContent).toContain("so work on it would stop again");
+          await ui.confirm("Switch and go on anyway");
+          expect(sent()).toEqual([switchTo("a", "claude_2")]);
+        } finally {
+          await ui.close();
+        }
+      });
+
+      it("switches every ticket that stopped on that account, and says which one it could not", async () => {
+        const items = [
+          paused("a", "builder"),
+          paused("b", "reviewer", { reviewerModelSelection: opus("claudeAgent") }),
+          paused("c", "release"),
+          paused("other", "builder", {
+            usagePause: { role: "builder", instanceId: account("claude_3"), model: "opus" },
+          }),
+        ];
+        const ui = await openPaused(items);
+        fixture.switchPausedModel.mockImplementation(async (args) =>
+          (args as { readonly input: VibeItem }).input.itemId === "b"
+            ? failure("This ticket already went on, so nothing was switched.")
+            : { _tag: "Success" },
+        );
+        try {
+          await ui.press(ui.switchButton("a")!);
+          await ui.choose("Provider", "Claude 2");
+          await ui.useFor("All 3 tickets out of usage on Claude");
+          expect(
+            [...ui.dialog()!.querySelectorAll('[aria-label="Tickets"] li')].map(
+              (entry) => entry.textContent,
+            ),
+          ).toEqual(["Item a", "Item b", "Item c"]);
+          await ui.confirm("Switch 3 tickets");
+          // Each one goes to the front of the queue, so the first ticket is sent last.
+          expect(sent()).toEqual(["c", "b", "a"].map((itemId) => switchTo(itemId, "claude_2")));
+
+          await ui.update([items[1]!, items[3]!]);
+          const alert = ui.dialog()!.querySelector('[role="alert"]')!;
+          expect(alert.textContent).toContain("1 of 3 tickets not switched");
+          expect(alert.textContent).toContain(
+            "Item b: This ticket already went on, so nothing was switched.",
+          );
+          fixture.switchPausedModel.mockReset();
+          fixture.switchPausedModel.mockResolvedValue({ _tag: "Success" });
+          await ui.confirm("Switch and go on");
+          expect(sent()).toEqual([switchTo("b", "claude_2")]);
+          expect(ui.dialog()).toBeNull();
+        } finally {
+          await ui.close();
+        }
+      });
+
+      it("changes the board's setting only when that is picked, and not for a ticket with its own", async () => {
+        const ui = await openPaused([
+          paused("a", "release"),
+          paused("own", "release", { releaseModelSelection: opus("claudeAgent") }),
+        ]);
+        fixture.updateBoard.mockResolvedValueOnce({
+          _tag: "Failure",
+          cause: Cause.fail(new Error("The board is being saved.")),
+        });
+        const boardChoice = () =>
+          [...ui.dialog()!.querySelectorAll("label")]
+            .find((entry) => entry.textContent?.startsWith("The board's Merge Agent setting"))!
+            .querySelector('[role="radio"]')!;
+        try {
+          await ui.press(ui.switchButton("own")!);
+          expect(boardChoice().getAttribute("aria-disabled")).toBe("true");
+          expect(ui.dialog()!.textContent).toContain("This ticket has its own Merge Agent model");
+          await ui.confirm("Cancel");
+
+          await ui.press(ui.switchButton("a")!);
+          await ui.choose("Provider", "Claude 2");
+          await ui.useFor("The board's Merge Agent setting");
+          await ui.confirm("Switch the board");
+          expect(ui.dialog()!.querySelector('[role="alert"]')!.textContent).toBe(
+            "The board is being saved.",
+          );
+          await ui.confirm("Switch the board");
+          expect(inputs(fixture.updateBoard)).toEqual(
+            Array.from({ length: 2 }, () => ({
+              projectId: PROJECT_ID,
+              releaseModelSelection: opus("claude_2"),
+            })),
+          );
+          expect(sent()).toEqual([]);
+          expect(ui.dialog()).toBeNull();
+        } finally {
+          await ui.close();
+        }
+      });
+
+      it("switches the selected ones from the bulk bar, each on the role it stopped on", async () => {
+        const items = [
+          paused("a", "builder"),
+          paused("b", "advisor", { advisorModelSelection: opus("claudeAgent") }),
+          {
+            ...makeItem("asks", "needs-you"),
+            attention: { kind: "owner-question" as const, message: "Which one?", at: PAUSED_AT },
+          },
+          paused("c", "release"),
+          paused("left", "builder"),
+        ];
+        const ui = await openPaused(items);
+        fixture.switchPausedModel.mockImplementation(async (args) =>
+          (args as { readonly input: VibeItem }).input.itemId === "c"
+            ? failure("This board is paused. Resume the board, then switch the model.")
+            : { _tag: "Success" },
+        );
+        try {
+          await ui.select("needs-you", "a", "b", "asks", "c");
+          await ui.inBar("Switch model or account 3 of 4…");
+          expect(ui.dialog()!.textContent).toContain(
+            "Out of usage: 1 Builder, 1 Advisor, and 1 Merge Agent.",
+          );
+          expect(ui.dialog()!.textContent).toContain(
+            "1 ticket of your selection is not out of usage and stays as it is.",
+          );
+          await ui.choose("Provider", "Claude 2");
+          await ui.confirm("Switch 3 tickets");
+          expect(sent()).toEqual(["c", "b", "a"].map((itemId) => switchTo(itemId, "claude_2")));
+          expect(ui.selected()).toEqual(["c"]);
+          expect(
+            ui.container.querySelector('[data-slot="vibe-bulk-failures"]')!.textContent,
+          ).toContain("Item c: This board is paused. Resume the board, then switch the model.");
+          expect(ui.toasts).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              title: "1 of 3 tickets failed",
+              description: expect.stringContaining("Switched 2 tickets to Claude 2 · Opus."),
+            }),
+          );
+        } finally {
+          await ui.close();
+        }
+      });
+
+      it("offers no switch on a server that cannot do it", async () => {
+        const { vibeSwitchPausedModel: _, ...older } = fixture.configs.get(ENV_ID) as {
+          readonly vibeSwitchPausedModel: boolean;
+        };
+        fixture.configs = new Map([[ENV_ID, older]]) as typeof fixture.configs;
+        const {
+          usagePause: _pause,
+          releaseModelSelection: _model,
+          ...item
+        } = paused("a", "builder");
+        const ui = await openPaused([item]);
+        try {
+          expect(ui.switchButton("a")).toBeNull();
+          expect(ui.buttonIn(ui.container, "Retry Item a")).toBeDefined();
+          await ui.select("needs-you", "a");
+          expect(ui.bar()!.textContent).not.toContain("Switch model");
+        } finally {
+          await ui.close();
+        }
+      });
     });
 
     it("resets after checking each worktree, and says which one cannot be reset", async () => {

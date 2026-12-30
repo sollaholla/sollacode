@@ -1,5 +1,6 @@
 import {
   NonNegativeInt,
+  ProviderInstanceId,
   ThreadId,
   VIBE_DEFAULT_TAGS,
   VIBE_ITEM_PRIORITIES,
@@ -130,6 +131,8 @@ import {
   isVibeComputerBusyPause,
   vibeItemCanRequeue,
   vibeItemCanReset,
+  vibeUsagePauseCovers,
+  vibeUsagePauseRole,
 } from "./vibe.ts";
 
 const graded = (...grades: Array<"A+" | "A" | "A-" | "B+" | "B" | "F">) =>
@@ -641,6 +644,22 @@ describe("vibe columns", () => {
       expect(stuckOn([waiter, middle, waiter])).toBeNull();
       expect(stuckOn([waiter, item("B", "waiting-merge", waitingOn("A"))])).toBeNull();
       expect(stuckOn([waiter])).toBeNull();
+    });
+
+    it("follows the server on which ticket a usage pause keeps waiting", () => {
+      const switchable = {
+        ...usagePaused,
+        usagePause: { role: "builder" as const, instanceId: null, model: null },
+      };
+      const held = { usageHeldBy: switchable.itemId };
+      const waiting = item("A", "waiting-merge", waitingOn("B", "ready"));
+      expect(stuckOn([waiting, switchable], auto)).toBeNull();
+      expect(stuckOn([{ ...waiting, ...held }, switchable], auto)).toBe("U usage-limit open");
+      expect(stuckOn([waiter, item("B", "queued", held), switchable], auto)).toBe(
+        "U usage-limit open",
+      );
+      // The paused ticket went on since, so nothing holds the other one any more.
+      expect(stuckOn([{ ...waiting, ...held }], auto)).toBeNull();
     });
 
     it("sees that pickup skips a paused or usage-limited board", () => {
@@ -3651,5 +3670,35 @@ describe("describeVibeFinishedWorktrees", () => {
     expect(line(1, 0, 1)).toBe(
       "1 finished ticket still has a worktree here. Its size isn't known yet.",
     );
+  });
+});
+
+describe("usage pauses", () => {
+  it.each([
+    ["usage-limit", "Builder paused on a usage limit. Switch the Builder model.", "builder"],
+    ["usage-limit", "Advisor paused on a usage limit: try at 3pm", "advisor"],
+    ["usage-limit", "Reviewer paused on provider usage limit: 429", "reviewer"],
+    ["usage-limit", "Merge Agent paused on provider usage limit: 429", "release"],
+    ["usage-limit", "Release Agent paused on provider usage limit: 429", "release"],
+    ["usage-limit", "Something else ran out.", null],
+    ["dispatch-failed", "The provider reported a usage or credit limit. Switch it.", "builder"],
+    ["dispatch-failed", "The reviewer reported a usage or credit limit.", "reviewer"],
+    ["dispatch-failed", "The builder timed out while starting its provider.", null],
+    ["turn-failed", "Builder paused on a usage limit.", null],
+  ] as const)("reads the role that ran out from %s: %s", (kind, message, role) => {
+    expect(vibeUsagePauseRole({ kind, message })).toBe(role);
+  });
+
+  it("covers the same account and model, and whatever it cannot tell apart", () => {
+    const account = (id: string) => ProviderInstanceId.make(id);
+    const paused = { instanceId: account("claude"), model: "opus" };
+    expect(vibeUsagePauseCovers(paused, { ...paused })).toBe(true);
+    expect(vibeUsagePauseCovers(paused, { ...paused, model: "sonnet" })).toBe(false);
+    expect(vibeUsagePauseCovers(paused, { ...paused, instanceId: account("claude-2") })).toBe(
+      false,
+    );
+    expect(vibeUsagePauseCovers({ ...paused, model: null }, { ...paused, model: "x" })).toBe(true);
+    expect(vibeUsagePauseCovers({ instanceId: null, model: null }, paused)).toBe(true);
+    expect(vibeUsagePauseCovers(paused, null)).toBe(true);
   });
 });

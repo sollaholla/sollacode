@@ -860,6 +860,8 @@ export const ServerConfig = Schema.Struct({
   vibeMergeAnyway: Schema.optionalKey(Schema.Boolean),
   /** Whether the owner can go on without what a ticket waits for (`vibe.item.continueAnyway`). */
   vibeContinueAnyway: Schema.optionalKey(Schema.Boolean),
+  /** Whether a usage-paused Vibe ticket can switch model and go on (`vibe.item.switchPausedModel`). */
+  vibeSwitchPausedModel: Schema.optionalKey(Schema.Boolean),
   /** Whether thread subscriptions can emit an opt-in catch-up completion marker. */
   threadResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /** Live health snapshot for the Codex-only X reset feed watcher. */

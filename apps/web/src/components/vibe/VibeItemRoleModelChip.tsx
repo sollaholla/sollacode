@@ -18,7 +18,6 @@ import {
   mergeVibeTicketRoleModelDraft,
   resolveVibeTicketRoleModels,
   summarizeVibeTicketModelChip,
-  VIBE_TICKET_MODEL_ROLES,
   VIBE_TICKET_ROLE_LABELS,
   vibeTicketRoleFieldName,
   type VibeTicketBoardRoleDefaults,
@@ -33,6 +32,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CompassIcon,
+  GitMergeIcon,
   HammerIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
@@ -153,6 +153,8 @@ function roleIcon(role: VibeTicketModelRole): ReactNode {
       return <ShieldCheckIcon className="size-3" aria-hidden="true" />;
     case "advisor":
       return <CompassIcon className="size-3" aria-hidden="true" />;
+    case "release":
+      return <GitMergeIcon className="size-3" aria-hidden="true" />;
   }
 }
 
@@ -164,7 +166,18 @@ function roleAccentClass(role: VibeTicketModelRole): string {
       return "border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400";
     case "advisor":
       return "border-violet-500/25 bg-violet-500/10 text-violet-600 dark:text-violet-400";
+    case "release":
+      return "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400";
   }
+}
+
+/** The staged choices that are left once those of `roles` are saved or taken back. */
+function withoutRoles(
+  draft: Partial<VibeTicketRoleModelOverrides>,
+  roles: ReadonlyArray<VibeTicketModelRole>,
+): Partial<VibeTicketRoleModelOverrides> {
+  const fields = new Set<string>(roles.map(vibeTicketRoleFieldName));
+  return Object.fromEntries(Object.entries(draft).filter(([field]) => !fields.has(field)));
 }
 
 function VibeTicketRoleRow({
@@ -378,8 +391,8 @@ export interface VibeItemRoleModelChipProps {
 /**
  * Single compact chip on Vibe ticket cards and ticket details showing effective
  * or overridden role models. Clicking/tapping opens an inline popover (desktop)
- * or bottom sheet (mobile) to configure Builder, Reviewer, and Advisor
- * provider/account, model, and effort, or reset back to board defaults.
+ * or bottom sheet (mobile) to configure each role's provider/account, model,
+ * and effort, or reset back to board defaults.
  */
 export function VibeItemRoleModelChip({
   item,
@@ -418,8 +431,16 @@ export function VibeItemRoleModelChip({
       builderModelSelection: item.builderModelSelection ?? null,
       reviewerModelSelection: item.reviewerModelSelection ?? null,
       advisorModelSelection: item.advisorModelSelection ?? null,
+      ...(item.releaseModelSelection === undefined
+        ? {}
+        : { releaseModelSelection: item.releaseModelSelection }),
     }),
-    [item.advisorModelSelection, item.builderModelSelection, item.reviewerModelSelection],
+    [
+      item.advisorModelSelection,
+      item.builderModelSelection,
+      item.releaseModelSelection,
+      item.reviewerModelSelection,
+    ],
   );
 
   const committedResolved = useMemo(
@@ -560,17 +581,7 @@ export function VibeItemRoleModelChip({
         setError(outcome.error || "Could not save role model overrides.");
         return;
       }
-      setDraftOverrides((prev) => {
-        const next: {
-          builderModelSelection?: ModelSelection | null;
-          reviewerModelSelection?: ModelSelection | null;
-          advisorModelSelection?: ModelSelection | null;
-        } = { ...prev };
-        for (const role of rolesToClear) {
-          delete next[vibeTicketRoleFieldName(role)];
-        }
-        return next;
-      });
+      setDraftOverrides((prev) => withoutRoles(prev, rolesToClear));
     },
     [config, item.itemId],
   );
@@ -592,15 +603,7 @@ export function VibeItemRoleModelChip({
 
   const handleRevertRole = useCallback((role: VibeTicketModelRole) => {
     setError(null);
-    setDraftOverrides((prev) => {
-      const next: {
-        builderModelSelection?: ModelSelection | null;
-        reviewerModelSelection?: ModelSelection | null;
-        advisorModelSelection?: ModelSelection | null;
-      } = { ...prev };
-      delete next[vibeTicketRoleFieldName(role)];
-      return next;
-    });
+    setDraftOverrides((prev) => withoutRoles(prev, [role]));
   }, []);
 
   const handleRevertAll = useCallback(() => {
@@ -762,12 +765,12 @@ export function VibeItemRoleModelChip({
       ) : null}
 
       <div className="flex min-w-0 flex-col gap-2">
-        {VIBE_TICKET_MODEL_ROLES.map((role) => (
+        {draftResolved.roles.map((state) => (
           <VibeTicketRoleRow
-            key={role}
+            key={state.role}
             itemTitle={item.title}
-            state={draftResolved[role]}
-            isDirty={dirtyRoleSet.has(role)}
+            state={state}
+            isDirty={dirtyRoleSet.has(state.role)}
             fallbackPickerSelection={fallbackPickerSelection}
             config={config}
             disabled={saving || Boolean(disabled)}
@@ -858,9 +861,7 @@ export function VibeItemRoleModelChip({
             <SheetHeader className="pb-2">
               <SheetTitle className="text-sm">{item.title}</SheetTitle>
               <SheetDescription className="text-xs">
-                {sharedMode
-                  ? "Shared mode"
-                  : "Per-ticket Builder, Reviewer, and Advisor overrides."}
+                {sharedMode ? "Shared mode" : "This ticket's own model for each role."}
               </SheetDescription>
             </SheetHeader>
             <SheetPanel className="pb-5">{editorBody}</SheetPanel>

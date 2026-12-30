@@ -1,19 +1,31 @@
-import type { ModelSelection, VibeAttentionKind, VibeItemStatus } from "@t3tools/contracts";
+import type {
+  ModelSelection,
+  VibeAttentionKind,
+  VibeItemStatus,
+  VibeModelRole,
+} from "@t3tools/contracts";
+import { VIBE_MODEL_ROLE_LABELS } from "@t3tools/shared/vibe";
 
-export const VIBE_TICKET_MODEL_ROLES = ["builder", "reviewer", "advisor"] as const;
-export type VibeTicketModelRole = (typeof VIBE_TICKET_MODEL_ROLES)[number];
+export type VibeTicketModelRole = VibeModelRole;
+
+/** Every role in the order a ticket shows them. `release` is the Merge Agent. */
+const VIBE_TICKET_MODEL_ROLES: ReadonlyArray<VibeTicketModelRole> = [
+  "builder",
+  "reviewer",
+  "advisor",
+  "release",
+];
 
 export interface VibeTicketRoleModelOverrides {
   readonly builderModelSelection: ModelSelection | null;
   readonly reviewerModelSelection: ModelSelection | null;
   readonly advisorModelSelection: ModelSelection | null;
+  /** Left out by servers that keep the Merge Agent's model on the board only. */
+  readonly releaseModelSelection?: ModelSelection | null;
 }
 
-export interface VibeTicketBoardRoleDefaults {
-  readonly builderModelSelection: ModelSelection | null;
-  readonly reviewerModelSelection: ModelSelection | null;
-  readonly advisorModelSelection: ModelSelection | null;
-}
+/** The board's own choice for each role; `null` follows the role's fallback. */
+export type VibeTicketBoardRoleDefaults = VibeTicketRoleModelOverrides;
 
 export type VibeTicketRoleModelSource = "ticket" | "board" | "builder" | "project" | "off";
 
@@ -33,27 +45,27 @@ export interface ResolvedVibeTicketRoleModels {
   readonly builder: VibeTicketRoleModelState;
   readonly reviewer: VibeTicketRoleModelState;
   readonly advisor: VibeTicketRoleModelState;
+  /** Every role this ticket can have a model of its own for, in the order it shows them. */
+  readonly roles: ReadonlyArray<VibeTicketRoleModelState>;
   readonly overriddenRoles: ReadonlyArray<VibeTicketModelRole>;
   readonly overrideCount: number;
   readonly hasOverrides: boolean;
 }
 
-export const VIBE_TICKET_ROLE_LABELS: Readonly<Record<VibeTicketModelRole, string>> = {
-  builder: "Builder",
-  reviewer: "Reviewer",
-  advisor: "Advisor",
-};
+export const VIBE_TICKET_ROLE_LABELS = VIBE_MODEL_ROLE_LABELS;
 
 const VIBE_TICKET_ROLE_SHORT_PREFIX: Readonly<Record<VibeTicketModelRole, string>> = {
   builder: "",
   reviewer: "Rev",
   advisor: "Adv",
+  release: "Merge",
 };
 
 /**
- * Resolves effective Builder, Reviewer, and Advisor model selections for a
- * single Vibe ticket using the same precedence as the server scheduler:
+ * Resolves the effective model of each role of a single Vibe ticket using the same precedence as
+ * the server scheduler:
  *   ticket override -> board role default -> project default (or effective Builder for Reviewer).
+ * The Merge Agent follows the board's Reviewer, then the board's Builder, never the ticket's.
  */
 export function resolveVibeTicketRoleModels(input: {
   readonly item: Partial<VibeTicketRoleModelOverrides>;
@@ -115,21 +127,42 @@ export function resolveVibeTicketRoleModels(input: {
     source: advisorSource,
   };
 
-  const overriddenRoles = VIBE_TICKET_MODEL_ROLES.filter((role) => {
-    switch (role) {
-      case "builder":
-        return builder.isOverridden;
-      case "reviewer":
-        return reviewer.isOverridden;
-      case "advisor":
-        return advisor.isOverridden;
-    }
-  });
+  const releaseOverride = input.item.releaseModelSelection;
+  const boardRelease =
+    input.boardDefaults.releaseModelSelection ??
+    input.boardDefaults.reviewerModelSelection ??
+    input.boardDefaults.builderModelSelection;
+  const releaseInherited = boardRelease ?? input.projectDefault;
+  const roles: ReadonlyArray<VibeTicketRoleModelState> =
+    releaseOverride === undefined
+      ? [builder, reviewer, advisor]
+      : [
+          builder,
+          reviewer,
+          advisor,
+          {
+            role: "release",
+            override: releaseOverride,
+            inherited: releaseInherited,
+            effective: releaseOverride ?? releaseInherited,
+            isOverridden: releaseOverride !== null,
+            source:
+              releaseOverride !== null
+                ? "ticket"
+                : boardRelease !== null
+                  ? "board"
+                  : releaseInherited !== null
+                    ? "project"
+                    : "off",
+          },
+        ];
+  const overriddenRoles = roles.filter((state) => state.isOverridden).map((state) => state.role);
 
   return {
     builder,
     reviewer,
     advisor,
+    roles,
     overriddenRoles,
     overrideCount: overriddenRoles.length,
     hasOverrides: overriddenRoles.length > 0,
@@ -146,6 +179,8 @@ export function vibeTicketRoleFieldName(
       return "reviewerModelSelection";
     case "advisor":
       return "advisorModelSelection";
+    case "release":
+      return "releaseModelSelection";
   }
 }
 
@@ -161,6 +196,7 @@ export function buildVibeTicketRoleResetAllPatch(): VibeTicketRoleModelOverrides
     builderModelSelection: null,
     reviewerModelSelection: null,
     advisorModelSelection: null,
+    releaseModelSelection: null,
   };
 }
 
@@ -198,19 +234,15 @@ export function mergeVibeTicketRoleModelDraft(
   saved: Partial<VibeTicketRoleModelOverrides>,
   draft: Partial<VibeTicketRoleModelOverrides>,
 ): VibeTicketRoleModelOverrides {
+  const merged = (field: keyof VibeTicketRoleModelOverrides) =>
+    (field in draft ? draft[field] : saved[field]) ?? null;
   return {
-    builderModelSelection:
-      "builderModelSelection" in draft
-        ? (draft.builderModelSelection ?? null)
-        : (saved.builderModelSelection ?? null),
-    reviewerModelSelection:
-      "reviewerModelSelection" in draft
-        ? (draft.reviewerModelSelection ?? null)
-        : (saved.reviewerModelSelection ?? null),
-    advisorModelSelection:
-      "advisorModelSelection" in draft
-        ? (draft.advisorModelSelection ?? null)
-        : (saved.advisorModelSelection ?? null),
+    builderModelSelection: merged("builderModelSelection"),
+    reviewerModelSelection: merged("reviewerModelSelection"),
+    advisorModelSelection: merged("advisorModelSelection"),
+    ...(saved.releaseModelSelection === undefined
+      ? {}
+      : { releaseModelSelection: merged("releaseModelSelection") }),
   };
 }
 
@@ -233,6 +265,7 @@ export function diffVibeTicketRoleModelDraft(
     builderModelSelection?: ModelSelection | null;
     reviewerModelSelection?: ModelSelection | null;
     advisorModelSelection?: ModelSelection | null;
+    releaseModelSelection?: ModelSelection | null;
   } = {};
   const dirtyRoles: Array<VibeTicketModelRole> = [];
 
@@ -296,14 +329,8 @@ export function summarizeVibeTicketModelChip(input: {
   readonly shouldShowInstanceForRole?: (state: VibeTicketRoleModelState) => boolean;
 }): VibeTicketModelChipSummary {
   const { resolved, formatModel, shouldShowInstanceForRole } = input;
-  const roleStates: ReadonlyArray<VibeTicketRoleModelState> = [
-    resolved.builder,
-    resolved.reviewer,
-    resolved.advisor,
-  ];
-
-  const primaryRole: VibeTicketModelRole = resolved.overriddenRoles[0] ?? "builder";
-  const primaryState = resolved[primaryRole];
+  const primaryState = resolved.roles.find((state) => state.isOverridden) ?? resolved.builder;
+  const primaryRole = primaryState.role;
   const primarySelection = primaryState.effective;
 
   const formatForChip = (state: VibeTicketRoleModelState): string => {
@@ -324,7 +351,7 @@ export function summarizeVibeTicketModelChip(input: {
     label = resolved.overrideCount > 1 ? `${prefixed} +${resolved.overrideCount - 1}` : prefixed;
   }
 
-  const tooltipLines = roleStates.map((state) => {
+  const tooltipLines = resolved.roles.map((state) => {
     const roleName = VIBE_TICKET_ROLE_LABELS[state.role];
     if (state.effective === null) {
       return `${roleName}: Off (board default)`;
