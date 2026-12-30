@@ -57,7 +57,7 @@ function ChoiceField(props: {
       <MenuTrigger
         disabled={props.disabled}
         className={cn(
-          "group/field flex min-h-11 w-full min-w-0 flex-col items-start justify-center gap-0.5 rounded-xl border bg-background/60 px-3 py-1.5 text-start transition-colors",
+          "group/field flex w-full min-w-0 flex-col items-start justify-center gap-0.5 rounded-xl border bg-background/60 px-3 py-1.5 text-start transition-colors",
           "hover:border-border hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           "disabled:pointer-events-none disabled:opacity-60 data-[popup-open]:border-border data-[popup-open]:bg-accent/40",
           props.changed ? "border-gold-500/55" : "border-border/70",

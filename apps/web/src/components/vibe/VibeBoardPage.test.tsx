@@ -9694,7 +9694,7 @@ describe("VibeBoardPage", () => {
         for (const [message, sentence] of [
           [
             "The reviewer hit a usage or credit limit. Check the account limits or switch accounts. Then choose Retry now.",
-            "The Reviewer reached its usage limit, so switch its model or account, then retry.",
+            "The Reviewer reached its usage limit, so switch its model or account.",
           ],
           [
             "The reviewer is waiting for authentication. Sign in to the selected provider account. Then choose Retry now.",
@@ -21049,8 +21049,8 @@ describe("VibeBoardPage", () => {
               if (!isVisible(control)) continue;
               expect(box(control).left).toBeGreaterThanOrEqual(frame.left);
               expect(box(control).right).toBeLessThanOrEqual(frame.right);
-              // The tallest are the pickers, which have their caption inside.
-              if (control.matches("button")) expect(box(control).height).toBeLessThan(48);
+              // The tallest are the pickers: a caption over a value, with nothing added to them.
+              if (control.matches("button")) expect(box(control).height).toBeLessThan(45);
             }
             expect(root.scrollWidth).toBeLessThanOrEqual(width);
           };
