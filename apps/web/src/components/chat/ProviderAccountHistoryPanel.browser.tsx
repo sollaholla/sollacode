@@ -152,6 +152,23 @@ it("lists past accounts, and says by tap and keyboard why they can't be used", a
       }
     }
 
+    // Hovering or tabbing to the button is enough, without pressing it.
+    await page.viewport(1280, 760);
+    await open("tooltip");
+    const firstUse = page.getByRole("button", { name: /^Use account/u }).first();
+    const tooltip = () => document.querySelector('[data-slot="tooltip-popup"]')?.textContent ?? "";
+    await userEvent.hover(firstUse, { force: true });
+    await expect.poll(tooltip).toContain("This is a past account.");
+    await shoot("hovered");
+    await userEvent.unhover(firstUse, { force: true });
+    await expect.poll(tooltip).toBe("");
+    page.getByRole("group", { name: "Codex accounts" }).element().focus();
+    for (let tabs = 0; tabs < 8 && document.activeElement !== firstUse.element(); tabs += 1) {
+      await userEvent.keyboard("{Tab}");
+    }
+    await expect.element(firstUse).toHaveFocus();
+    await expect.poll(tooltip).toContain("This is a past account.");
+
     // On a short phone the list scrolls: the last row's explanation still opens in view.
     await page.viewport(320, 480);
     await open("short");
@@ -165,6 +182,7 @@ it("lists past accounts, and says by tap and keyboard why they can't be used", a
     await expect
       .poll(() => explanation.getBoundingClientRect().bottom - popup.getBoundingClientRect().bottom)
       .toBeLessThanOrEqual(0);
+    await shoot("explained-short");
   } finally {
     document.documentElement.classList.remove("dark");
     root.unmount();
