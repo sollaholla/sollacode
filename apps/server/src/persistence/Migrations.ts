@@ -116,6 +116,7 @@ import Migration0184 from "./Migrations/184_VibeReviewerResourceLeases.ts";
 import Migration0185 from "./Migrations/185_VibeDeployPaused.ts";
 import Migration0186 from "./Migrations/186_ParallelDelegationRuns.ts";
 import Migration0187 from "./Migrations/187_VibeDeployCorrection.ts";
+import Migration0188 from "./Migrations/188_VibeDeployCrashResume.ts";
 import Migration0189 from "./Migrations/189_VibeItemReleaseModel.ts";
 import Migration0161 from "./Migrations/161_VibeInspection.ts";
 import Migration0160 from "./Migrations/160_SharedConversationCheckpoints.ts";
@@ -402,6 +403,7 @@ export const migrationEntries = [
   [185, "VibeDeployPaused", Migration0185],
   [186, "ParallelDelegationRuns", Migration0186],
   [187, "VibeDeployCorrection", Migration0187],
+  [188, "VibeDeployCrashResume", Migration0188],
   [189, "VibeItemReleaseModel", Migration0189],
 ] as const;
 

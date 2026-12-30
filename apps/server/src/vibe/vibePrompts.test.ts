@@ -42,6 +42,7 @@ import {
   vibeAutoIntakePrompt,
   vibeBoardSteerPrompt,
   vibeDeployAgentPrompt,
+  vibeDeployAgentResumePrompt,
   vibeReleaseAgentPrompt,
   vibeRestartPendingPrompt,
   vibeReviewerFollowUpPrompt,
@@ -377,6 +378,40 @@ describe("vibeReleaseAgentPrompt", () => {
     expect(prompt).toContain('(Latest prior Vibe merge on `main` was "v1.9.9\\n- prior".)');
     expect(prompt).not.toContain("\n- injected");
     expect(prompt).not.toContain("\n- prior");
+  });
+});
+
+describe("vibeDeployAgentResumePrompt", () => {
+  const deploy = {
+    projectTitle: "Acme",
+    workspaceRoot: "/Users/me/acme",
+    releaseId: "rel-122",
+    releaseVersion: "v0.1.1012",
+    targetBranch: "main",
+    itemTitles: ["Polish header layout"],
+    landedCommits: ["abcdef1234567890"],
+    workflowFiles: [".agents/workflows/local-install.md"],
+    customPrompt: null,
+  };
+
+  it("restates the job and says why the chat is resumed", () => {
+    const crash = vibeDeployAgentResumePrompt({ ...deploy, cause: "crash" });
+    const usageLimit = vibeDeployAgentResumePrompt({
+      ...deploy,
+      cause: "usage-limit",
+      resumedWithModel: "Claude Opus",
+    });
+    for (const prompt of [crash, usageLimit]) {
+      expect(prompt).toContain("do NOT start over");
+      expect(prompt).toContain(vibeDeployAgentPrompt(deploy));
+    }
+    expect(crash).toContain("its last turn ended with a provider error");
+    expect(crash).toContain("Never repeat a push, tag, install, upload or publish");
+    expect(crash).not.toContain("usage-limit");
+    expect(usageLimit).toMatch(
+      /^Resuming this Deploy Agent chat on Claude Opus after a temporary provider usage-limit pause\.\n/u,
+    );
+    expect(usageLimit).not.toContain("Never repeat a push");
   });
 });
 

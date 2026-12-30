@@ -5869,6 +5869,10 @@ export function VibeBoardPage({
       setClearingInterruptHold(false);
     }
   };
+  const queueHoldTitle =
+    blocker && blockerKind
+      ? `Priority ${VIBE_BLOCKER_LABEL[blockerKind].toLowerCase()} · ${blocker.title}`
+      : "Queue held while chats stop";
   // The blocker goes on beside chats that are still stopping, so with a blocker they are only
   // mentioned when the owner has to confirm that they stopped, or when the server is an older one
   // that holds the blocker for all of them.
@@ -8262,12 +8266,8 @@ export function VibeBoardPage({
                   tone={queueHoldTone}
                   icon={<AlertTriangleIcon aria-hidden="true" className="size-4" />}
                   statusLabel="Queue hold"
-                  title={
-                    blocker && blockerKind
-                      ? `Priority ${VIBE_BLOCKER_LABEL[blockerKind].toLowerCase()} · ${blocker.title}`
-                      : "Queue held while chats stop"
-                  }
-                  titleProps={{ className: "line-clamp-2" }}
+                  title={queueHoldTitle}
+                  titleProps={{ className: "line-clamp-2", title: queueHoldTitle }}
                   detail={
                     <>
                       <div>{queueHoldMessage}</div>

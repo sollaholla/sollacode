@@ -660,7 +660,7 @@ describe("VibeScheduler Deploy Agent usage-limit pause and resume", () => {
   );
 
   it.effect(
-    "C1d: non-usage errors still fail the deploy and create a deploy-resolution hold exactly as today",
+    "C1d: non-usage errors never pause the deploy: it is resumed once, then fails without a deploy-resolution hold",
     () =>
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
@@ -675,6 +675,24 @@ describe("VibeScheduler Deploy Agent usage-limit pause and resume", () => {
           });
           yield* drainErrorGrace;
 
+          const resumed = yield* getRelease(releaseId);
+          assert.strictEqual(resumed.deployStatus, "running");
+          assert.isNull(resumed.deployPaused ?? null);
+          assert.ok(resumed.deployPromptMessageId);
+          assert.notStrictEqual(resumed.deployPromptMessageId, messageId);
+          assert.lengthOf(
+            turnStarts(world).filter((turn) => turn.threadId === threadId),
+            2,
+          );
+
+          yield* settleTurn(world, {
+            threadId,
+            messageId: resumed.deployPromptMessageId,
+            state: "error",
+            lastError: "Deploy script exited with code 1: missing signing certificate",
+          });
+          yield* drainErrorGrace;
+
           const failed = yield* getRelease(releaseId);
           assert.strictEqual(failed.deployStatus, "failed");
           assert.isNull(failed.deployPaused ?? null);
@@ -682,9 +700,9 @@ describe("VibeScheduler Deploy Agent usage-limit pause and resume", () => {
           assert.include(failed.deployError ?? "", "Deploy Agent turn ended with an error.");
 
           const items = yield* store.listItems(projectId);
-          assert.isTrue(
+          assert.isFalse(
             items.some((item) => item.itemId.startsWith("deploy-resolution-")),
-            "non-usage deploy failure must still create deploy-resolution hold",
+            "only a failed result from the Deploy Agent creates a deploy-resolution hold",
           );
         }),
       ),
