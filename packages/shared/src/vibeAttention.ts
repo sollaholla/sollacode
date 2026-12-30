@@ -136,6 +136,15 @@ const SIGN_IN_PATTERN =
 const RESTART_PATTERN = /^Solla restarted while\b/u;
 const ARCHIVE_PATTERN = /^Refused to auto-commit\b/u;
 
+/** Opens the note of a Builder that stopped again after Vibe told it to carry on. */
+export const VIBE_BUILDER_NUDGED_LEAD = "The Builder was nudged to carry on and stopped again.";
+
+const nudgedInVain = guide(
+  "The Builder was nudged to carry on but stopped again, so check its chat, then retry.",
+  "open-chat",
+  RETRY_HELPS,
+);
+
 const unknownReason = guide(
   "Solla does not know why this ticket stopped, so open its chat to check.",
   "open-chat",
@@ -421,6 +430,7 @@ function describeMergeBlocked(attention: VibeAttentionInput): VibeAttentionGuide
 
 function describeKind(attention: VibeAttentionInput): VibeAttentionGuide {
   const { kind, message } = attention;
+  if (message.startsWith(VIBE_BUILDER_NUDGED_LEAD)) return nudgedInVain;
   switch (kind) {
     case "setup-failed":
       return describeSetupFailed(message);

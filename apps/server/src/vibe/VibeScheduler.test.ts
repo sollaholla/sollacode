@@ -1450,29 +1450,6 @@ describe("VibeScheduler in a folder project", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
-  it.effect("needs the person when the agent stops without handing in", () => {
-    const world = newWorld();
-    return Effect.gen(function* () {
-      yield* setUp;
-      const item = yield* startItem(world);
-      assert.ok(item.workerThreadId && item.promptMessageId);
-      yield* settleTurn(world, {
-        threadId: item.workerThreadId,
-        messageId: item.promptMessageId,
-        state: "completed",
-        reply: "I have a question first.",
-      });
-      yield* drainSettled;
-      assert.strictEqual((yield* getItem(item.itemId)).status, "working", "within the grace");
-      yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS));
-      const scheduler = yield* VibeScheduler;
-      yield* scheduler.drain;
-      const waiting = yield* getItem(item.itemId);
-      assert.strictEqual(waiting.status, "needs-you");
-      assert.strictEqual(waiting.attention?.kind, "no-submit");
-    }).pipe(Effect.provide(makeLayer(world)));
-  });
-
   for (const state of ["pending", "sleeping", "cancelled"] as const) {
     it.effect(`respects ${state} provider delivery across Vibe stall windows`, () => {
       const world = newWorld();

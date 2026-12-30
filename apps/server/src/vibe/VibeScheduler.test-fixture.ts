@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   GitCommandError,
+  type MessageId,
   NonNegativeInt,
   ProjectId,
   VibeReleaseId,
@@ -24,6 +25,7 @@ import {
   type VibeDisciplineGrade,
 } from "@t3tools/contracts";
 import { recordServerTrace } from "../observability/serverTrace.test-fixture.ts";
+import { VIBE_MAX_BUILDER_NUDGES } from "./builderNudge.ts";
 import { VibeConnectedComputers } from "./connectedDeploys.ts";
 import { vi } from "vite-plus/test";
 import { reviewCriteria, reviewRevision } from "./reviewEvidence.ts";
@@ -795,6 +797,36 @@ export const settleTurn = (
     });
   });
 
+/** Writes a chat event as the server stores it, stamped with the test clock. */
+export const recordEvent = (
+  threadId: ThreadId,
+  version: number,
+  type:
+    | "thread.turn-start-requested"
+    | "thread.turn-interrupt-requested"
+    | "thread.session-stop-requested",
+  options: {
+    readonly messageId?: MessageId;
+    readonly turnId?: string;
+    readonly actor?: "client" | "server";
+  } = {},
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO orchestration_events
+        (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+         command_id, actor_kind, payload_json, metadata_json)
+      VALUES (${`event-${version}`}, 'thread', ${threadId}, ${version}, ${type}, ${DateTime.formatIso(yield* DateTime.now)},
+        ${`command-${version}`}, ${options.actor ?? "client"},
+        ${yield* encodeUnknownJson({
+          threadId,
+          messageId: options.messageId,
+          turnId: options.turnId,
+        })}, '{}')
+    `;
+  });
+
 export const turnStarts = (world: World) =>
   world.commands.filter(
     (command): command is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
@@ -814,6 +846,16 @@ export const getItem = (itemId: VibeItemId) =>
     const item = yield* store.getItem(itemId);
     assert.ok(Option.isSome(item));
     return item.value;
+  });
+
+/** Uses up the Builder's nudges, so its next stop without a hand-in goes to the owner. */
+export const useUpNudges = (itemId: VibeItemId) =>
+  Effect.gen(function* () {
+    const store = yield* VibeStore;
+    yield* store.saveItem({
+      ...(yield* getItem(itemId)),
+      builderNudges: NonNegativeInt.make(VIBE_MAX_BUILDER_NUDGES),
+    });
   });
 
 /** Makes the backup folder look like a drive of its own. `free` is what the two drives show. */

@@ -81,6 +81,7 @@ import {
   startItem,
   submitInspected,
   turnStarts,
+  useUpNudges,
   withReviewerEditRepo,
 } from "./VibeScheduler.test-fixture.ts";
 
@@ -5073,6 +5074,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           ],
         });
         const item = yield* startItem(world, "Shared benchmark");
+        yield* useUpNudges(item.itemId);
         const threadId = item.workerThreadId!;
         yield* boards.reviseItemResourceEstimates({
           threadId,
@@ -5201,6 +5203,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const scheduler = yield* VibeScheduler;
         const store = yield* VibeStore;
         const item = yield* startItem(world, "Long background benchmark");
+        yield* useUpNudges(item.itemId);
         const workerThreadId = item.workerThreadId!;
 
         // 1. Builder turn finishes while a shell-projected background task is running.

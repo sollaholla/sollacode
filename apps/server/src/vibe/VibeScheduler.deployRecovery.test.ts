@@ -78,6 +78,7 @@ import {
   sideCommit,
   startItem,
   turnStarts,
+  useUpNudges,
 } from "./VibeScheduler.test-fixture.ts";
 
 describe("VibeScheduler deploy failure recovery", () => {
@@ -3917,7 +3918,8 @@ describe("VibeBoards deploy-recovery hold decisions", () => {
         assert.strictEqual(backToBuilder.status, "working");
         assert.strictEqual(backToBuilder.activeReviewId, null);
 
-        // Builder stops without handing in while warm CLI stays idle -> moves to needs-you cleanly.
+        // A Builder that stops without handing in still counts as stopped beside a warm idle CLI.
+        yield* useUpNudges(created.itemId);
         assert.ok(backToBuilder.workerThreadId && backToBuilder.promptMessageId);
         yield* settleTurn(world, {
           threadId: backToBuilder.workerThreadId,

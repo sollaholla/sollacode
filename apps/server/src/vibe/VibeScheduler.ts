@@ -79,6 +79,12 @@ import {
   connectedWaitId,
   VibeConnectedComputers,
 } from "./connectedDeploys.ts";
+import {
+  isPassingProviderFailure,
+  nudgeCanHelp,
+  refusalInReply,
+  VIBE_MAX_BUILDER_NUDGES,
+} from "./builderNudge.ts";
 import { decideDeployReconciliation, type DeployWorkerEvidence } from "./deployReconciliation.ts";
 import {
   maxVibeDeployThreadTurns,
@@ -163,7 +169,7 @@ import {
   isVibeMergeCancelled,
   VIBE_RELEASE_RETEST_PREFIX,
 } from "@t3tools/shared/vibe";
-import { VIBE_BLOCKED_CHECK_PREFIX } from "@t3tools/shared/vibeAttention";
+import { VIBE_BLOCKED_CHECK_PREFIX, VIBE_BUILDER_NUDGED_LEAD } from "@t3tools/shared/vibeAttention";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -416,6 +422,7 @@ import {
   ownerSteeringFromNotes,
   vibeAdvisorStartPrompt,
   vibeAdvisorStuckPrompt,
+  vibeBuilderNudgePrompt,
   deployAttemptRule,
   vibeDeployAgentNudgePrompt,
   vibeDeployAgentPrompt,
@@ -754,6 +761,19 @@ type ChatObservation =
       readonly shell: OrchestrationThreadShell;
     };
 
+type SettledChat = Extract<ChatObservation, { readonly kind: "settled" }>;
+
+/** How a Builder stopped before it handed in. */
+interface BuilderStop {
+  readonly observed: SettledChat;
+  /** The provider's error, which decides whether carrying on can help. */
+  readonly error: string | null;
+  /** Ends the note about the nudge. Never holds the provider's own words. */
+  readonly why: string;
+  /** Leaves the chat this long to go on by itself first. */
+  readonly graceMs?: number;
+}
+
 // Keep raw provider diagnostics (which can include private host details) in the chat.
 function builderStartFailure(cancelled: boolean, reason: string | null): string {
   if (!cancelled)
@@ -800,14 +820,17 @@ function exhaustedBeforeStart(turn: VibePromptTurn | null) {
 
 function retryableExhaustion(detail: string | null) {
   const reason = exhaustedReason(detail);
-  if (
-    reason === null ||
-    isProviderAuthenticationFailure(reason) ||
-    isTerminalProviderRefusal(reason)
-  )
-    return false;
-  const pause = classifyThreadPause(reason);
-  return pause === "stopped" || pause === "provider-unavailable";
+  return reason !== null && isPassingProviderFailure(reason);
+}
+
+/** The error of the turn that settled, or null when the chat's error is not about that turn. */
+function settledTurnError({ builderTurnId, shell, state }: SettledChat): string | null {
+  const { latestTurn, session } = shell;
+  if (!latestTurn || !session || (builderTurnId && builderTurnId !== latestTurn.turnId))
+    return null;
+  // A chat that works again keeps its old error until the next one.
+  if (session.updatedAt < latestTurn.requestedAt) return null;
+  return state === "completed" && session.status !== "error" ? null : session.lastError;
 }
 
 /** The one reviewer start problem that Retry now fixes on its own. */
@@ -4471,6 +4494,112 @@ export const make = Effect.gen(function* () {
   });
 
   /**
+   * Tells a Builder that stopped without handing in to carry on, in the same chat. `capped` means
+   * it was told often enough, `ineligible` that telling it would not help or is not Vibe's call,
+   * and `later` that the next pass looks again.
+   */
+  const nudgeBuilder = Effect.fn("VibeScheduler.nudgeBuilder")(function* (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+    stop: BuilderStop,
+  ): Effect.fn.Return<
+    "nudged" | "capped" | "ineligible" | "later",
+    VibeError | ProjectionRepositoryError
+  > {
+    const { workerThreadId } = item;
+    if (workerThreadId === null || board.status !== "running" || board.autoDequeue === false)
+      return "ineligible";
+    if (!nudgeCanHelp(exhaustedReason(stop.error) ?? stop.error)) return "ineligible";
+    const checksCount = !item.mergeResolution && !resolveVibeFastMode(item, board);
+    if (checksCount && blockedCriteria(inspectionFor(item)).length > 0) return "ineligible";
+    const { builderTurnId, shell, settledForMs } = stop.observed;
+    const turnIds = new Set([builderTurnId, shell.latestTurn?.turnId]);
+    const personStopped = Effect.gen(function* () {
+      for (const turnId of turnIds) {
+        if (turnId && (yield* store.personStoppedTurn({ threadId: workerThreadId, turnId })))
+          return true;
+      }
+      return false;
+    });
+    const stopped = yield* personStopped.pipe(Effect.orElseSucceed(() => null));
+    if (stopped === null) return "later";
+    if (stopped) return "ineligible";
+    if ((item.builderNudges ?? 0) >= VIBE_MAX_BUILDER_NUDGES) return "capped";
+    if (settledForMs < (stop.graceMs ?? 0)) return "later";
+    const saved = yield* patchItem(
+      item,
+      (latest, now) => {
+        const nudges = latest.builderNudges ?? 0;
+        return sameBuilderAttempt(latest, item) && nudges < VIBE_MAX_BUILDER_NUDGES
+          ? {
+              ...latest,
+              builderNudges: NonNegativeInt.make(nudges + 1),
+              promptMessageId: null,
+              promptText: vibeBuilderNudgePrompt(),
+              promptDispatchedAt: null,
+              promptAttempts: 0,
+              updatedAt: now,
+            }
+          : null;
+      },
+      // The owner may have stopped the chat, paused the board or written in the chat by now.
+      () =>
+        Effect.gen(function* () {
+          const current = Option.getOrNull(yield* store.getBoard(item.projectId));
+          return (
+            current?.status === "running" &&
+            current.autoDequeue !== false &&
+            !(yield* builderStillEngaged(workerThreadId, true)) &&
+            !(yield* personStopped)
+          );
+        }).pipe(Effect.orElseSucceed(() => false)),
+      (next) =>
+        store.insertNote({
+          noteId: VibeNoteId.make(NodeCrypto.randomUUID()),
+          itemId: next.itemId,
+          kind: "system",
+          text: `Nudged the Builder to carry on (${next.builderNudges} of ${VIBE_MAX_BUILDER_NUDGES}): ${stop.why}.`,
+          createdAt: IsoDateTime.make(next.updatedAt),
+        }),
+    );
+    if (saved === null) return "later";
+    settleSeen.delete(workerThreadId);
+    yield* sendWorkerPrompt(saved, board, context);
+    return "nudged";
+  });
+
+  /** Nudges a Builder that stopped too early, or asks the owner once that cannot help. */
+  const nudgeOrAskOwner = Effect.fn("VibeScheduler.nudgeOrAskOwner")(function* (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+    stop: BuilderStop,
+    ask: {
+      readonly kind: "no-submit" | "stopped" | "turn-failed";
+      readonly message: string;
+      readonly cutByRestart?: boolean;
+    },
+  ) {
+    const outcome = yield* nudgeBuilder(item, board, context, stop);
+    if (outcome === "nudged" || outcome === "later") return;
+    yield* needsYou(
+      item,
+      ask.kind,
+      outcome === "capped" ? `${VIBE_BUILDER_NUDGED_LEAD} ${ask.message}` : ask.message,
+      { builderAttempt: true, cutByRestart: ask.cutByRestart === true },
+    );
+  });
+
+  const pauseForUsageLimit = (item: VibeItemRecord, detail: string | null) =>
+    needsYou(
+      item,
+      "usage-limit",
+      `Builder paused on a usage limit${detail ? `: ${detail}` : "."} Switch the Builder model or account to resume.`,
+      { builderAttempt: true },
+    );
+
+  /**
    * Solla's typecheck of a submitted commit, started here when the hand-in did
    * not go through the tool. It answers right away, "running" included, because
    * every board waits for this pass.
@@ -6439,13 +6568,38 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (observed.state === "interrupted" && cause !== "restart") {
-            yield* needsYou(
+            const silent = typeof cause === "number";
+            const message = silent
+              ? silenceRestartFailure(cause, "builder")
+              : "The builder was interrupted. No reason was recorded.";
+            if (!silent) {
+              const ended = yield* store
+                .reviewInterruption({
+                  threadId: item.workerThreadId,
+                  messageId: item.promptMessageId,
+                  allowAbsorbedFollowUps: true,
+                })
+                .pipe(Effect.orElseSucceed(() => null));
+              if (ended === null) return;
+              // Without a record of how the turn ended, a person may have stopped it.
+              if (ended !== "recoverable") {
+                yield* needsYou(item, "stopped", message, { builderAttempt: true });
+                return;
+              }
+            }
+            yield* nudgeOrAskOwner(
               item,
-              "stopped",
-              typeof cause === "number"
-                ? silenceRestartFailure(cause, "builder")
-                : "The builder was interrupted. No reason was recorded.",
-              { builderAttempt: true },
+              board,
+              context,
+              {
+                observed,
+                error: settledTurnError(observed),
+                why: silent
+                  ? "its provider went quiet and did not come back"
+                  : "its turn was cut off",
+                graceMs: VIBE_RESTART_RESUME_GRACE_MS,
+              },
+              { kind: "stopped", message },
             );
             return;
           }
@@ -6455,12 +6609,7 @@ export const make = Effect.gen(function* () {
                 ? null
                 : (observed.shell.session?.lastError ?? null);
             if (isUsageLockedError(lastError)) {
-              yield* needsYou(
-                item,
-                "usage-limit",
-                `Builder paused on a usage limit${lastError ? `: ${lastError}` : "."} Switch the Builder model or account to resume.`,
-                { builderAttempt: true },
-              );
+              yield* pauseForUsageLimit(item, lastError);
               return;
             }
             const priorSharedRecoveries = sharedRecoveryAttemptCount(item.promptText);
@@ -6529,11 +6678,18 @@ export const make = Effect.gen(function* () {
             }
             const failure = lastError ?? "The agent's turn failed.";
             const cutByRestart = cause === "restart";
-            yield* needsYou(
+            yield* nudgeOrAskOwner(
               item,
-              "turn-failed",
-              cutByRestart ? `${restartCutMessage("builder")} Last error: ${failure}` : failure,
-              { builderAttempt: true, cutByRestart },
+              board,
+              context,
+              { observed, error: lastError, why: "its turn ended in an error" },
+              {
+                kind: "turn-failed",
+                message: cutByRestart
+                  ? `${restartCutMessage("builder")} Last error: ${failure}`
+                  : failure,
+                cutByRestart,
+              },
             );
             return;
           }
@@ -6609,12 +6765,32 @@ export const make = Effect.gen(function* () {
             });
             return;
           }
+          const error = settledTurnError(observed);
+          const reply = Option.isSome(last) ? last.value.text : "";
+          const refusal = refusalInReply(reply);
+          if (isUsageLockedError(error) || refusal === "usage-limit") {
+            yield* pauseForUsageLimit(item, refusal === "usage-limit" ? reply.trim() : error);
+            return;
+          }
           if (yield* askAboutBlockedChecks(item, board)) return;
-          yield* needsYou(
+          const message = "The agent stopped without handing the work in for review.";
+          if (refusal !== null) {
+            yield* needsYou(item, "no-submit", message, { builderAttempt: true });
+            return;
+          }
+          yield* nudgeOrAskOwner(
             item,
-            "no-submit",
-            "The agent stopped without handing the work in for review.",
-            { builderAttempt: true },
+            board,
+            context,
+            {
+              observed,
+              error,
+              why:
+                observed.state === "completed"
+                  ? "it stopped without handing in"
+                  : "its turn was cut off",
+            },
+            { kind: "no-submit", message },
           );
           return;
         }
@@ -12325,7 +12501,9 @@ export const make = Effect.gen(function* () {
       !canAutoRecoverActiveNeedsYou(item) ||
       attention?.kind !== "turn-failed" ||
       attention.message === missingSharedReply ||
-      isUsageLockedError(attention.message)
+      isUsageLockedError(attention.message) ||
+      // It was told to carry on as often as allowed, so the owner decides now.
+      (item.builderNudges ?? 0) >= VIBE_MAX_BUILDER_NUDGES
     )
       return;
 
@@ -12542,6 +12720,17 @@ export const make = Effect.gen(function* () {
     !chat.archivedAt &&
     chat.settledOverride !== "settled";
 
+  /** An owner who wrote in a waiting ticket's chat sent its Builder on, so nudges start over. */
+  const nudgesAfterOwnerReply = (
+    item: VibeItemRecord,
+  ): Effect.Effect<Pick<VibeItemRecord, "builderNudges">> =>
+    !item.builderNudges || item.workerThreadId === null || item.attention === null
+      ? Effect.succeed({})
+      : store.hasHumanReplyAfter({ threadId: item.workerThreadId, since: item.attention.at }).pipe(
+          Effect.map((replied) => (replied ? { builderNudges: NonNegativeInt.make(0) } : {})),
+          Effect.orElseSucceed(() => ({})),
+        );
+
   /**
    * Automatically clears "Needs you" when the user manually resumes an item's
    * chat or switches the board's model/account for a usage-limited/errored item.
@@ -12727,6 +12916,7 @@ export const make = Effect.gen(function* () {
           (item.advisorThreadId !== null && (yield* isThreadActivelyWorking(item.advisorThreadId)));
         if (workerOrAdvisorActive) {
           const builderDispatch = item.attention?.kind === "dispatch-failed";
+          const nudges = yield* nudgesAfterOwnerReply(item);
           const saved = yield* patchItem(item, (latest, now) =>
             canAutoRecoverActiveNeedsYou(latest) &&
             latest.workerThreadId === item.workerThreadId &&
@@ -12741,6 +12931,7 @@ export const make = Effect.gen(function* () {
                   lastWorkerActivityAt: now,
                   consecutiveInterruptCount: NonNegativeInt.make(0),
                   promptDispatchedAt: builderDispatch ? latest.promptDispatchedAt : now,
+                  ...nudges,
                   resumeReviewId: null,
                   updatedAt: now,
                 }
@@ -12909,6 +13100,7 @@ export const make = Effect.gen(function* () {
           ? yield* hasBuilderDelivery(store, item).pipe(Effect.orElseSucceed(() => false))
           : active;
         if (resumed) {
+          const nudges = yield* nudgesAfterOwnerReply(item);
           const saved = yield* patchItem(item, (latest, now) =>
             canReconcileNeedsYou(latest) &&
             latest.workerThreadId === item.workerThreadId &&
@@ -12922,6 +13114,7 @@ export const make = Effect.gen(function* () {
                   lastWorkerActivityAt: now,
                   consecutiveInterruptCount: NonNegativeInt.make(0),
                   promptDispatchedAt: builderDispatch ? latest.promptDispatchedAt : now,
+                  ...nudges,
                   resumeReviewId: null,
                   updatedAt: now,
                 }
@@ -13041,6 +13234,8 @@ export const make = Effect.gen(function* () {
                 promptText: prompt,
                 promptDispatchedAt: null,
                 promptAttempts: 0,
+                // Only the owner changes the model, and that sends the Builder on.
+                ...(failedBuilderTurn ? {} : { builderNudges: NonNegativeInt.make(0) }),
                 updatedAt: now,
               }
             : null,

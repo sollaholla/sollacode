@@ -9630,6 +9630,7 @@ export const make = Effect.gen(function* () {
                     workerActivityState: "queued",
                     lastWorkerActivityAt: now,
                     consecutiveInterruptCount: 0,
+                    builderNudges: 0,
                     updatedAt: now,
                   };
             yield* store
@@ -10431,6 +10432,7 @@ export const make = Effect.gen(function* () {
                   workerActivityState: "queued",
                   lastWorkerActivityAt: now,
                   consecutiveInterruptCount: 0,
+                  builderNudges: 0,
                   updatedAt: now,
                 };
                 revivedNotice = shouldReviveAdvisor
@@ -13745,6 +13747,7 @@ export const make = Effect.gen(function* () {
         workerActivityState: "queued",
         lastWorkerActivityAt: IsoDateTime.make(now),
         consecutiveInterruptCount: NonNegativeInt.make(0),
+        builderNudges: NonNegativeInt.make(0),
         updatedAt: IsoDateTime.make(now),
       };
       delete (next as { inspection?: unknown }).inspection;
@@ -14448,6 +14451,7 @@ export const make = Effect.gen(function* () {
             workerActivityState: "running",
             lastWorkerActivityAt: now,
             consecutiveInterruptCount: 0,
+            builderNudges: 0,
             updatedAt: now,
           };
           yield* store
@@ -14582,6 +14586,7 @@ export const make = Effect.gen(function* () {
           workerActivityState: "queued",
           lastWorkerActivityAt: now,
           consecutiveInterruptCount: 0,
+          builderNudges: 0,
           updatedAt: now,
         });
         yield* store
@@ -15342,6 +15347,7 @@ export const make = Effect.gen(function* () {
           promptMessageId: messageId,
           promptDispatchedAt: now,
           promptAttempts: 0,
+          builderNudges: 0,
         };
         let nextItem = item;
         let cleanupReviewWorktreeItem: VibeItemRecord | null = null;

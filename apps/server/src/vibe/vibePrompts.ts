@@ -843,6 +843,18 @@ export function vibeReviewerFollowUpPrompt(input: {
   ].join("\n");
 }
 
+/** Tells a Builder that stopped without handing in to carry on, or to say what is in its way. */
+export function vibeBuilderNudgePrompt(): string {
+  return [
+    "Your last turn ended, but this work has not been handed in. Carry on where you left off, in the same checkout. Check what is already done first, and do not repeat finished actions.",
+    "Before you stop again, do one of these:",
+    "- The work is done and checked: call `vibe_submit_work` once.",
+    "- Something you need will arrive without a person: call `vibe_merge_wait`.",
+    "- Only a person can unblock you: ask with your question tool, and say in plain words what they have to do.",
+    "Then end with AGENT_STOP on its own line. Do not send AGENT_STOP before one of these: it counts as a hand-in.",
+  ].join("\n");
+}
+
 /** Reminds a reviewer that stopped without grading to submit. */
 export function vibeReviewerNudgePrompt(): string {
   return ["Your review has not been submitted yet.", reviewSubmissionPrompt].join("\n");

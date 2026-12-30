@@ -9,6 +9,7 @@ import {
 import {
   describeVibeAttention,
   isVibeSessionCleanupNote,
+  VIBE_BUILDER_NUDGED_LEAD,
   vibeSessionCleanupLead,
   vibeWaitChatGoneLead,
   vibeWaitExpiredLead,
@@ -193,6 +194,27 @@ const CASES: ReadonlyArray<Case> = [
     "The agent stopped without handing the work in for review.",
     "retry",
     /stopped before it was done/u,
+    true,
+  ],
+  [
+    "no-submit",
+    `${VIBE_BUILDER_NUDGED_LEAD} The agent stopped without handing the work in for review.`,
+    "open-chat",
+    /nudged to carry on but stopped again/u,
+    true,
+  ],
+  [
+    "stopped",
+    `${VIBE_BUILDER_NUDGED_LEAD} The provider sent nothing for 15 minutes.`,
+    "open-chat",
+    /nudged to carry on but stopped again/u,
+    true,
+  ],
+  [
+    "turn-failed",
+    `${VIBE_BUILDER_NUDGED_LEAD} Solla restarted while the builder was working. Last error: 503`,
+    "open-chat",
+    /nudged to carry on but stopped again/u,
     true,
   ],
   [

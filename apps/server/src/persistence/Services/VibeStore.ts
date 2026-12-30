@@ -172,6 +172,11 @@ export const VibeItemRecord = Schema.Struct({
   promptMessageId: Schema.NullOr(MessageId),
   promptDispatchedAt: Schema.NullOr(IsoDateTime),
   promptAttempts: NonNegativeInt,
+  /**
+   * How often in a row Vibe told the Builder to carry on after it stopped without handing in.
+   * Saved as 0 while the work is handed in, and set to 0 when the owner sends the item on.
+   */
+  builderNudges: Schema.optionalKey(NonNegativeInt),
   resumeNote: Schema.NullOr(Schema.String),
   submittedAt: Schema.NullOr(IsoDateTime),
   /**

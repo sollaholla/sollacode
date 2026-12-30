@@ -35,11 +35,11 @@ import {
   type World,
   deployRecoveryFixture,
   drainSettled,
-  encodeUnknownJson,
   getItem,
   launchTestDeploy,
   model,
   projectId,
+  recordEvent,
   settleTurn,
   startItem,
   turnStarts,
@@ -180,35 +180,6 @@ const queueOlderDeploy = (world: World, running: Deploy) =>
       deployExecution: (yield* releaseOf(running.releaseId)).deployExecution ?? null,
     });
     return releaseId;
-  });
-
-const recordEvent = (
-  threadId: ThreadId,
-  version: number,
-  type:
-    | "thread.turn-start-requested"
-    | "thread.turn-interrupt-requested"
-    | "thread.session-stop-requested",
-  options: {
-    readonly messageId?: MessageId;
-    readonly turnId?: string;
-    readonly actor?: "client" | "server";
-  } = {},
-) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`
-      INSERT INTO orchestration_events
-        (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
-         command_id, actor_kind, payload_json, metadata_json)
-      VALUES (${`event-${version}`}, 'thread', ${threadId}, ${version}, ${type}, ${yield* nowIso},
-        ${`command-${version}`}, ${options.actor ?? "client"},
-        ${yield* encodeUnknownJson({
-          threadId,
-          messageId: options.messageId,
-          turnId: options.turnId,
-        })}, '{}')
-    `;
   });
 
 describe("VibeScheduler Deploy Agent crash resume", () => {

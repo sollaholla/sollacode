@@ -47,6 +47,7 @@ import {
   vibeRestartPendingPrompt,
   vibeReviewerFollowUpPrompt,
   vibeReviewerPrompt,
+  vibeBuilderNudgePrompt,
   vibeReviewerNudgePrompt,
   VIBE_FAST_BUILDER_NOTE,
   VIBE_FINAL_CHECKS_LINE,
@@ -225,6 +226,17 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
     );
     expect(prompt).toContain("Stop piling on narrow patches");
     expect(prompt).toContain("Fix every [Blocker] and [Major] finding cleanly");
+  });
+});
+
+describe("vibeBuilderNudgePrompt", () => {
+  it("is short and names each way to end the turn properly", () => {
+    const prompt = vibeBuilderNudgePrompt();
+    expect(prompt).toContain("this work has not been handed in");
+    expect(prompt).toContain("do not repeat finished actions");
+    for (const way of ["`vibe_submit_work`", "`vibe_merge_wait`", "question tool", "AGENT_STOP"])
+      expect(prompt).toContain(way);
+    expect(prompt.length).toBeLessThan(800);
   });
 });
 
