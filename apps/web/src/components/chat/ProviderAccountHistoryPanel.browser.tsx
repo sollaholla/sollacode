@@ -169,20 +169,25 @@ it("lists past accounts, and says by tap and keyboard why they can't be used", a
     await expect.element(firstUse).toHaveFocus();
     await expect.poll(tooltip).toContain("This is a past account.");
 
-    // On a short phone the list scrolls: the last row's explanation still opens in view.
-    await page.viewport(320, 480);
-    await open("short");
-    const lastUse = page.getByRole("button", { name: /^Use account/u }).last();
-    await userEvent.click(lastUse, { force: true });
-    const explanation = document.getElementById(
-      lastUse.element().getAttribute("aria-controls") ?? "",
-    )!;
-    await expect.element(explanation).toBeVisible();
-    const popup = document.querySelector('[data-slot="popover-popup"]')!;
-    await expect
-      .poll(() => explanation.getBoundingClientRect().bottom - popup.getBoundingClientRect().bottom)
-      .toBeLessThanOrEqual(0);
-    await shoot("explained-short");
+    // On a small phone the list scrolls: the last row's explanation still opens in view.
+    for (const height of [640, 480]) {
+      await page.viewport(320, height);
+      await open(`small-${height}`);
+      const lastUse = page.getByRole("button", { name: /^Use account/u }).last();
+      await userEvent.click(lastUse, { force: true });
+      const explanation = document.getElementById(
+        lastUse.element().getAttribute("aria-controls") ?? "",
+      )!;
+      await expect.element(explanation).toBeVisible();
+      const popup = document.querySelector('[data-slot="popover-popup"]')!;
+      await expect
+        .poll(
+          () => explanation.getBoundingClientRect().bottom - popup.getBoundingClientRect().bottom,
+          { message: `explanation past the popup's edge at 320 x ${height}` },
+        )
+        .toBeLessThanOrEqual(0);
+      await shoot(`explained-320x${height}`);
+    }
   } finally {
     document.documentElement.classList.remove("dark");
     root.unmount();
