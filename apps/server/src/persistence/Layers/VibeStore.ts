@@ -42,6 +42,7 @@ import {
   VibeBoardStatus,
   VibeDeployAttempt,
   VibeDeployAttemptsInput,
+  VibeDeployCorrection,
   VibeDeployDrain,
   VibeDeployMode,
   VibeDeployQueuePolicy,
@@ -125,6 +126,7 @@ import {
   VibeDeployExecution,
   VibeItemResetState,
   VibeReleaseAudit,
+  VibeDeployFailureSource,
   VibeStoredDeployPause,
   VibeStoredDeployStatus,
   VibeDeployReservation,
@@ -344,6 +346,14 @@ const deployPausedOrNull = (json: string | null) =>
 const encodeDeployPause = (paused: VibeStoredDeployPause | null | undefined) =>
   paused ? JSON.stringify(paused) : null;
 
+const decodeDeployCorrection = Schema.decodeUnknownOption(
+  Schema.fromJsonString(VibeDeployCorrection),
+);
+const deployCorrectionOrNull = (json: string | null) =>
+  json === null ? null : Option.getOrNull(decodeDeployCorrection(json));
+const encodeDeployCorrection = (correction: VibeDeployCorrection | null | undefined) =>
+  correction ? JSON.stringify(correction) : null;
+
 const ReleaseDbRow = Schema.Struct({
   deployDrain: NullableString,
   deployPaused: NullableString,
@@ -382,6 +392,9 @@ const ReleaseDbRow = Schema.Struct({
   deployFailureRepairedCommit: NullableString,
   deployAbandonedAt: Schema.NullOr(IsoDateTime),
   deployAbandonNote: NullableString,
+  deployCorrection: NullableString,
+  // Read leniently so a value from a newer server never fails the whole row.
+  deployFailureSource: NullableString,
   latestArchivedDeployAttemptId: Schema.NullOr(NonNegativeInt),
   deployPromptMessageId: Schema.NullOr(MessageId),
   deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
@@ -396,6 +409,7 @@ const ReleaseDbRow = Schema.Struct({
 });
 type ReleaseDbRow = typeof ReleaseDbRow.Type;
 const isVibeReleaseVersionSkip = Schema.is(VibeReleaseVersionSkip);
+const isVibeDeployFailureSource = Schema.is(VibeDeployFailureSource);
 
 const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   releaseId: row.releaseId,
@@ -450,6 +464,13 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
         deployAbandonedAt: row.deployAbandonedAt,
         deployAbandonNote: nonEmptyOrNull(row.deployAbandonNote),
       }
+    : {}),
+  ...(() => {
+    const correction = deployCorrectionOrNull(row.deployCorrection);
+    return correction ? { deployCorrection: correction } : {};
+  })(),
+  ...(isVibeDeployFailureSource(row.deployFailureSource)
+    ? { deployFailureSource: row.deployFailureSource }
     : {}),
   ...(row.latestArchivedDeployAttemptId === null
     ? {}
@@ -1224,6 +1245,8 @@ const RELEASE_COLUMNS = `
   deploy_failure_repaired_commit AS "deployFailureRepairedCommit",
   deploy_abandoned_at AS "deployAbandonedAt",
   deploy_abandon_note AS "deployAbandonNote",
+  deploy_correction_json AS "deployCorrection",
+  deploy_failure_source AS "deployFailureSource",
   deploy_prompt_message_id AS "deployPromptMessageId",
   deploy_prompt_dispatched_at AS "deployPromptDispatchedAt",
   deploy_prompt_attempts AS "deployPromptAttempts",
@@ -1927,11 +1950,13 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       INSERT INTO vibe_deploy_attempts (
         release_id, deployed_commit, deploy_drain_json, deploy_status, deploy_thread_id, deploy_summary,
         deploy_error, deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
-        deploy_abandoned_at, deploy_abandon_note, deploy_stop_intent, deploy_stop_recorded_at
+        deploy_abandoned_at, deploy_abandon_note, deploy_stop_intent, deploy_stop_recorded_at,
+        deploy_correction_json
       )
       SELECT release_id, deployed_commit, deploy_drain_json, deploy_status, deploy_thread_id, deploy_summary,
         deploy_error, deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
-        deploy_abandoned_at, deploy_abandon_note, deploy_stop_intent, deploy_stop_recorded_at
+        deploy_abandoned_at, deploy_abandon_note, deploy_stop_intent, deploy_stop_recorded_at,
+        deploy_correction_json
       FROM vibe_releases
       WHERE release_id = ${releaseId} AND deploy_status IN ('succeeded', 'failed')
       RETURNING attempt_id AS "attemptId"
@@ -2054,7 +2079,11 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
 
     const listDeployAttemptRows = SqlSchema.findAll({
       Request: Schema.Struct({ ...VibeDeployAttemptsInput.fields, limit: NonNegativeInt }),
-      Result: Schema.Struct({ ...VibeDeployAttempt.fields, deployDrain: NullableString }),
+      Result: Schema.Struct({
+        ...VibeDeployAttempt.fields,
+        deployDrain: NullableString,
+        deployCorrection: NullableString,
+      }),
       execute: ({ projectId, releaseId, beforeAttemptId, limit }) => sql`
       SELECT attempt_id AS "attemptId", attempts.deploy_status AS "deployStatus",
         attempts.deploy_thread_id AS "deployThreadId", attempts.deploy_summary AS "deploySummary",
@@ -2063,13 +2092,37 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         attempts.deployed_commit AS "deployedCommit", attempts.deploy_drain_json AS "deployDrain",
         attempts.deploy_failure_acknowledged_at AS "deployFailureAcknowledgedAt",
         attempts.deploy_abandoned_at AS "deployAbandonedAt",
-        attempts.deploy_abandon_note AS "deployAbandonNote"
+        attempts.deploy_abandon_note AS "deployAbandonNote",
+        attempts.deploy_correction_json AS "deployCorrection"
       FROM vibe_deploy_attempts AS attempts
       JOIN vibe_releases AS release ON release.release_id = attempts.release_id
       WHERE release.project_id = ${projectId} AND attempts.release_id = ${releaseId}
       ${beforeAttemptId === undefined ? sql`` : sql`AND attempt_id < ${beforeAttemptId}`}
       ORDER BY attempt_id DESC
       LIMIT ${limit}
+    `,
+    });
+
+    const listDeployAttemptsStartedAfterRows = SqlSchema.findAll({
+      Request: Schema.Struct({ projectId: ProjectId, startedAt: IsoDateTime }),
+      Result: Schema.Struct({
+        releaseId: VibeReleaseId,
+        deployThreadId: Schema.NullOr(ThreadId),
+        releaseVersion: NullableString,
+        workspaceRoot: NullableString,
+        baseBranch: NullableString,
+      }),
+      execute: ({ projectId, startedAt }) => sql`
+      SELECT release_id AS "releaseId", deploy_thread_id AS "deployThreadId",
+        release_version AS "releaseVersion", workspace_root AS "workspaceRoot", base_branch AS "baseBranch"
+      FROM vibe_releases
+      WHERE project_id = ${projectId} AND deploy_started_at > ${startedAt}
+      UNION
+      SELECT release.release_id, attempts.deploy_thread_id,
+        release.release_version, release.workspace_root, release.base_branch
+      FROM vibe_deploy_attempts AS attempts
+      JOIN vibe_releases AS release ON release.release_id = attempts.release_id
+      WHERE release.project_id = ${projectId} AND attempts.deploy_started_at > ${startedAt}
     `,
     });
 
@@ -4940,6 +4993,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         abandonNote = null,
         stopIntent = null,
         stopRecordedAt = null,
+        failureSource = null,
+        correction = null,
       }) =>
         sql
           .withTransaction(
@@ -4960,11 +5015,18 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
                   deploy_abandoned_at = ${abandonedAt},
                   deploy_abandon_note = ${abandonNote},
                   deploy_stop_intent = COALESCE(${stopIntent}, deploy_stop_intent),
-                  deploy_stop_recorded_at = COALESCE(${stopRecordedAt}, deploy_stop_recorded_at)
+                  deploy_stop_recorded_at = COALESCE(${stopRecordedAt}, deploy_stop_recorded_at),
+                  deploy_failure_source = ${nextStatus === "failed" ? failureSource : null},
+                  deploy_correction_json = ${encodeDeployCorrection(correction)}
               WHERE release_id = ${releaseId}
                 AND project_id = ${projectId}
                 AND deploy_status = ${expectedStatus}
                 AND deploy_thread_id IS ${deployThreadId}
+                ${
+                  correction === null
+                    ? sql``
+                    : sql`AND deploy_completed_at IS ${correction.failedAt} AND deploy_abandoned_at IS NULL`
+                }
               RETURNING release_id AS "releaseId"
             `;
               const currentRow = yield* getReleaseRow({ releaseId });
@@ -5522,15 +5584,31 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       listDeployAttempts: (input, limit) =>
         listDeployAttemptRows({ ...input, limit }).pipe(
           Effect.map((rows) =>
-            rows.map(({ deployAbandonedAt, deployAbandonNote, ...row }) => ({
-              ...row,
-              deployDrain: deployDrainOrNull(row.deployDrain),
-              ...(deployAbandonedAt
-                ? { deployAbandonedAt, deployAbandonNote: deployAbandonNote ?? null }
-                : {}),
-            })),
+            rows.map(({ deployAbandonedAt, deployAbandonNote, deployCorrection, ...row }) => {
+              const correction = deployCorrectionOrNull(deployCorrection);
+              return {
+                ...row,
+                deployDrain: deployDrainOrNull(row.deployDrain),
+                ...(deployAbandonedAt
+                  ? { deployAbandonedAt, deployAbandonNote: deployAbandonNote ?? null }
+                  : {}),
+                ...(correction ? { deployCorrection: correction } : {}),
+              };
+            }),
           ),
           Effect.mapError(mapStoreError("VibeStore.listDeployAttempts")),
+        ),
+      listDeployAttemptsStartedAfter: (projectId, startedAt) =>
+        listDeployAttemptsStartedAfterRows({ projectId, startedAt }).pipe(
+          Effect.map((rows) =>
+            rows.map((row) => ({
+              ...row,
+              releaseVersion: nonEmptyOrNull(row.releaseVersion),
+              workspaceRoot: nonEmptyOrNull(row.workspaceRoot),
+              baseBranch: nonEmptyOrNull(row.baseBranch),
+            })),
+          ),
+          Effect.mapError(mapStoreError("VibeStore.listDeployAttemptsStartedAfter")),
         ),
       queueDeploy: (next) =>
         archiveDeployAttempt(next.releaseId).pipe(
@@ -5562,7 +5640,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           deploy_prompt_message_id,
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at,
           deploy_crash_resumes, deploy_crash_resumed_at,
-          deploy_stop_intent, deploy_stop_recorded_at, deploy_reconcile_token, deploy_reconciled_at
+          deploy_stop_intent, deploy_stop_recorded_at, deploy_reconcile_token, deploy_reconciled_at,
+          deploy_correction_json, deploy_failure_source
         ) VALUES (
           ${release.deployNotBefore ?? null}, ${release.deployedCommit ?? null},
           ${encodeDeployDrain(release.deployDrain)},
@@ -5590,7 +5669,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ${release.deployPromptAttempts ?? 0}, ${release.deployNudgedAt ?? null},
           ${release.deployCrashResumes ?? 0}, ${release.deployCrashResumedAt ?? null},
           ${release.deployStopIntent ?? null}, ${release.deployStopRecordedAt ?? null},
-          ${release.deployReconcileToken ?? null}, ${release.deployReconciledAt ?? null}
+          ${release.deployReconcileToken ?? null}, ${release.deployReconciledAt ?? null},
+          ${encodeDeployCorrection(release.deployCorrection)}, ${release.deployFailureSource ?? null}
         )
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.insertRelease"))),
       saveRelease: (release) =>
@@ -5675,6 +5755,16 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             WHEN ${release.deployStatus ?? null} = 'queued' AND deploy_status IS NOT 'queued' THEN NULL
             WHEN ${release.deployReconciledAt ?? null} IS NOT NULL THEN ${release.deployReconciledAt ?? null}
             ELSE deploy_reconciled_at
+          END,
+          deploy_correction_json = CASE
+            WHEN ${release.deployStatus ?? null} = 'queued' AND deploy_status IS NOT 'queued' THEN NULL
+            WHEN ${encodeDeployCorrection(release.deployCorrection)} IS NOT NULL THEN ${encodeDeployCorrection(release.deployCorrection)}
+            ELSE deploy_correction_json
+          END,
+          deploy_failure_source = CASE
+            WHEN ${release.deployStatus ?? null} = 'queued' AND deploy_status IS NOT 'queued' THEN NULL
+            WHEN ${release.deployFailureSource ?? null} IS NOT NULL THEN ${release.deployFailureSource ?? null}
+            ELSE deploy_failure_source
           END
         WHERE release_id = ${release.releaseId}
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveRelease"))),

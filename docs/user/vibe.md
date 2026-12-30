@@ -122,7 +122,7 @@ The item that holds the board has a red tag, first in its row of tags and beside
 
 ## When all workers are busy
 
-Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or merge commit also holds a slot. A worktree item that only [waits for a busy computer](./vibe-review-pauses.md#when-the-computer-is-too-busy-to-check-a-review) in **Needs you** does not. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.
+Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or merge commit also holds a slot. A worktree item that only [waits for a busy computer](./vibe-review-pauses.md#when-the-computer-is-too-busy-to-check-a-review) does not. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.
 
 **The builder exhausted its provider retries** means the provider never confirmed a turn for that prompt. Open the builder chat to check the delivery error. The warning alone does not identify the cause.
 
@@ -555,7 +555,28 @@ If the new deploy cannot start, for example because the board is paused or has n
 
 The brief states the structured failure reason and identifies the latest failed attempt handled by that item. Select **Open Merge History** to jump directly to the matching merge's full error details and **Retry Deploy**, or select **Open Deploy chat** when a deploy chat exists. If **Retry Deploy** succeeds while that merge's hold is active, Vibe automatically clears that merge's hold (without clearing holds for any other unresolved merges). If you retry the deploy after a recovery item finishes and it fails, Vibe reopens that item for another repair. If the automatic deploy of the merged fix fails, the item reopens in **Needs you** instead, so the same repair is not repeated without you. A deployment that includes unrelated changes gets its own recovery item.
 
-A merge containing only recovery work escalates to **Needs you** after a failed deploy. Inspect the latest result and choose **Retry recovery** if you want another repair pass, or run **Retry Deploy** from **Merge History** to clear the hold automatically on success. If you handle the failure separately, release the hold with **Cancel blocker** or **Abandon deploy & delete** (see [Stop or abandon a failed deploy](#stop-or-abandon-a-failed-deploy)). A plain **Delete** of an item that holds a failed deploy is refused, vetoed or not, and the refusal names the merge and the way out. Otherwise the hold clears once a later deploy of that merge succeeds or the recovery item finishes. At the 500-item limit, Vibe uses one shared manual hold for additional failures; select **View unresolved merges** to inspect every held merge (including older failures beyond the 20 most recent merges). Once every held merge succeeds on retry, the shared hold clears automatically, or you can cancel or abandon the hold after handling any remaining failures separately.
+A merge containing only recovery work escalates to **Needs you** after a failed deploy. Inspect the latest result and choose **Retry recovery** if you want another repair pass, or run **Retry Deploy** from **Merge History** to clear the hold automatically on success. If that release is already live, [mark it as deployed](#mark-a-live-release-as-deployed) instead. If you handle the failure separately, release the hold with **Cancel blocker** or **Abandon deploy & delete** (see [Stop or abandon a failed deploy](#stop-or-abandon-a-failed-deploy)). A plain **Delete** of an item that holds a failed deploy is refused, vetoed or not, and the refusal names the merge and the way out. Otherwise the hold clears once a later deploy of that merge succeeds or the recovery item finishes. At the 500-item limit, Vibe uses one shared manual hold for additional failures; select **View unresolved merges** to inspect every held merge (including older failures beyond the 20 most recent merges). Once every held merge succeeds on retry, the shared hold clears automatically, or you can cancel or abandon the hold after handling any remaining failures separately.
+
+### Mark a live release as deployed
+
+A deploy can be marked failed although its release went live, for example when the Deploy Agent stops after the install but before it reports the result. Deploying again would then be wasted, or fail because that version is already published. Check that the release is live, then select **Mark as deployed** on the failed deploy. The button is in **Merge → Deploy**, in **Merge → History** and on the recovery item under **Deploy recovery**.
+
+The confirmation names the version and the commit. A deploy is tied to one commit only when the deploy queue is set to **Newest only**. Otherwise the confirmation lists the commits that landed and says that the exact deployed commit wasn't recorded. You can add a short note, such as how you know the release is live.
+
+Confirming deploys nothing and starts no agent. It has the same effect as a successful **Retry Deploy**: the alert clears, the hold is released and the recovery item is marked done, which stops an agent still working on that repair. Older failed deploys of the same target count as replaced. **History** shows when the deploy was first marked failed and with which error, then that it was recorded as deployed, when, and by whom. You can still deploy that merge again.
+
+**Mark as deployed** is not offered, or is refused with the reason, when:
+
+- another deploy of the same target is queued or running, including a retry of the same merge
+- a newer merge of the same target has already deployed
+- the deploy was abandoned
+- the failure on your screen is no longer the latest attempt
+
+A shared hold at the 500-item limit covers several merges, so its item only offers **View unresolved merges**. Mark each live merge there.
+
+If the Deploy Agent reports success after Solla itself marked its deploy failed, Vibe accepts that and shows it as recorded by the Deploy Agent. This works only for that same attempt, and only until another deploy of the target starts. An agent can't take back a failure it reported itself, or one you recorded. Once a deploy is marked failed, its chat can't start another turn. The refusal points to **Mark as deployed** and **Retry Deploy**.
+
+From `vibe_board`, a chat you are steering can pass on your decision with `mark_release_deployed`. It needs `releaseId`, `deployCompletedAt` and `deployThreadId` of the failure you decided on, as `release_history` lists them, and takes an optional `deployNote`. Vibe's own Builder, Reviewer, Advisor, Merge and Deploy chats can't call it.
 
 ### When a Deploy Agent turn crashes
 
@@ -570,7 +591,7 @@ Vibe doesn't resume a chat that you stopped, a deploy that was superseded or can
 
 ### Stop or abandon a failed deploy
 
-Acknowledging a failure in **Merge History** only clears the alert. The recovery item keeps holding the board until a deploy of that merge succeeds or you release the hold. Two actions release it, and they differ in what happens to the item and the failure:
+Acknowledging a failure in **Merge History** only clears the alert. The recovery item keeps holding the board until a deploy of that merge succeeds, you [mark it as deployed](#mark-a-live-release-as-deployed), or you release the hold. Two actions release it without a deployed merge, and they differ in what happens to the item and the failure:
 
 - **Cancel blocker** keeps the work. The item becomes ordinary (a capacity hold is removed instead), the hold is dropped, and the failure stays unresolved in **Merge History** for you to retry or acknowledge later. Use it when the repair is still worth finishing or you will fix the deploy another way. It is offered while the item holds the board or its hold is vetoed.
 - **Abandon deploy & delete** gives up on the deploy. Use it when that merge will never be deployed: open the recovery item and choose it. The confirmation names the failed merges. Confirming deletes the item, releases its board hold, and marks each held failure **Deploy abandoned** in **Merge History**, with the time and the reason. Nothing is retried or redeployed. If **Keep worktree** is on, the worktree and branch stay. Otherwise they are removed, including commits that never merged. To keep a repair, merge it first or turn on **Keep worktree** before deleting. A deploy that is queued or running cannot be abandoned until it finishes. From `vibe_board`, call `delete_item` with `abandonDeploy: true`. Without it, deleting an item that holds a failed deploy is refused, and the refusal names the merge. It is the only way to delete a non-blocking deploy alert that still holds a failure.
@@ -684,7 +705,7 @@ When a newer deploy for the same project, workspace, and branch is pending, queu
 
 When a deploy-recovery item's repair merges on a **Manual deploy** board, Vibe also clears the red alert automatically for every failed merge that repair covers—removing it from the menu dot, the **Merge** button, the board status badge, the Merge dialog, the Vibe overview, failure toasts, and `vibe_board`'s failure count. Failures on another workspace or branch keep their own alert. Instead of a red alert, the board shows a calm **Fix merged. Deploy when you're ready.** bar with the **Deploy** action, which clears once a newer deploy of that target is queued. **History** keeps the original failed outcome (labelled **Deploy failed (fix merged)**), error, timestamps, and deploy chat, without marking it acknowledged by a person. Clearing is tied to that failed attempt: if the same merge or a newer merge fails afterwards, Vibe raises a fresh red alert. Ending a recovery without a merged repair (**Cancel blocker** or **Veto hold**), or pausing in **Needs you** because an automatic redeploy could not start, leaves the red alert in place.
 
-**History** keeps the original outcome and logs. Clearing an alert by hand leaves recovery items and holds unchanged; to release a hold, [decide on it](#decide-on-a-recovery-hold) or [abandon it](#stop-or-abandon-a-failed-deploy).
+**History** keeps the original outcome and logs. Clearing an alert by hand leaves recovery items and holds unchanged; to release a hold, [decide on it](#decide-on-a-recovery-hold), [mark the release as deployed](#mark-a-live-release-as-deployed) if it is live, or [abandon it](#stop-or-abandon-a-failed-deploy).
 
 Open **Merge → Deploy** to find failures that still need attention, including older merges. Select **Clear deploy alert** to clear the alert for everyone on the board. The merge keeps its error, summary, timestamps, and deploy chat.
 

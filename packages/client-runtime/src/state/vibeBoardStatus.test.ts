@@ -28,6 +28,13 @@ describe("countActiveVibeAgentsFromSummary", () => {
     expect(countActiveVibeAgentsFromSummary({ ...counts, awaitingRedeploy: 5 })).toBe(1);
   });
 
+  it("leaves out tickets that only wait for the computer", () => {
+    const counts = { working: 1, reviewing: 2, needsYou: 1 };
+    expect(countActiveVibeAgentsFromSummary({ ...counts, awaitingComputer: 2 })).toBe(2);
+    // A stale subset never cancels out other work.
+    expect(countActiveVibeAgentsFromSummary({ ...counts, awaitingComputer: 9 })).toBe(1);
+  });
+
   it("sanitizes non-finite and fractional counts independently without wiping out the sibling count", () => {
     expect(countActiveVibeAgentsFromSummary({ working: Number.NaN, reviewing: 2 })).toBe(2);
     expect(

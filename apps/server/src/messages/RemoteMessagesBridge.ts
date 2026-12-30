@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   VmAgentMessagesError,
   VmAgentMessagesContact,
+  MessagesTextingNote,
   type MessagesRemoteAgent,
   type MessagesRemoteAgentSetInput,
   type RelayedEnvironmentSource,
@@ -31,6 +32,7 @@ import { prepareInboundBridgeImages } from "./remoteMessagesImages.ts";
 import { makeRemoteMessagesStore } from "./RemoteMessagesStore.ts";
 import {
   REMOTE_MESSAGES_MAX_INPUT_LENGTH,
+  REMOTE_MESSAGES_MAX_REPLACED_ROUTES,
   REMOTE_MESSAGES_CONTACT_PREFIX,
   RemoteMessagesAgent,
   RemoteMessagesNotificationCursor,
@@ -54,6 +56,10 @@ const AssignedContact = Schema.Struct({
 });
 type AssignedContact = typeof AssignedContact.Type;
 
+/**
+ * One stretch of texting for a connected agent. Turning texting on always makes
+ * a new route, so its id also names the note that tells the agent about it.
+ */
 const RemoteRoute = Schema.Struct({
   id: Schema.String.check(Schema.isUUID()),
   environmentId: EnvironmentId,
@@ -62,6 +68,10 @@ const RemoteRoute = Schema.Struct({
   afterText: Schema.Int,
   contacts: Schema.optional(Schema.Array(AssignedContact)),
   disabled: Schema.optional(Schema.Boolean),
+  /** Set until the agent's computer confirms that it passes on whether texting is on. */
+  note: Schema.optional(MessagesTextingNote),
+  /** Earlier routes that computer may still hold; dropped with the first answer. */
+  replaces: Schema.optional(Schema.Array(Schema.String.check(Schema.isUUID()))),
   afterNotification: RemoteMessagesNotificationCursor,
 });
 type RemoteRoute = typeof RemoteRoute.Type;
@@ -186,6 +196,7 @@ export const makeRemoteMessagesBridge = Effect.fn("RemoteMessages.makeBridge")(f
         enabled: route.disabled !== true,
         online: false,
         ...(route.disabled === true ? {} : { address: simpleAddress(route) }),
+        ...(route.note === undefined ? {} : { textingNote: route.note }),
         contacts: (route.contacts ?? []).map(({ contact }) => {
           const normalized = normalizeHandle(contact.handle);
           const resolvedName = names.get(normalized)?.slice(0, 120);
@@ -217,38 +228,137 @@ export const makeRemoteMessagesBridge = Effect.fn("RemoteMessages.makeBridge")(f
     return [...result.values()];
   });
 
+  /**
+   * Records an answer to `sent`: `told` when that computer's Solla Code tells
+   * agents about the change, false when it is too old to. A route turned off
+   * since `sent` keeps waiting for its own answer. Call it holding `lock`.
+   */
+  const settle = Effect.fn("RemoteMessages.settle")(function* (sent: RemoteRoute, told: boolean) {
+    const current = routes.get(sent.id);
+    if (current?.note === undefined || current.disabled !== sent.disabled) return;
+    if (told && current.disabled === true && !current.contacts?.length) {
+      yield* sql`DELETE FROM vm_agent_messages_state WHERE key = ${PREFIX + current.id}`;
+      routes.delete(current.id);
+      return;
+    }
+    const note = told ? undefined : ("outdated" as const);
+    if (note === current.note && current.replaces === undefined) return;
+    const next: RemoteRoute = { ...current, note, replaces: undefined };
+    yield* sql`UPDATE vm_agent_messages_state SET value = ${encodeRoute(next)} WHERE key = ${PREFIX + next.id}`;
+    routes.set(next.id, next);
+  });
+
+  const revoke = (source: RelayedEnvironmentSource, route: RemoteRoute, routeId: string) =>
+    transport
+      .request(source, { action: "revoke", routeId, vmAgentId: route.agent.vmAgentId })
+      .pipe(
+        Effect.flatMap((result) =>
+          result.kind === "ok"
+            ? Effect.succeed(result.textingNudge === true)
+            : Effect.fail(fail("The computer didn't turn off texting for the agent.")),
+        ),
+      );
+
+  /**
+   * Ends a route and any it replaced, and says whether that computer tells the
+   * agent. It holds one of them at most, so the agent hears about it once.
+   */
+  const turnOff = Effect.fn("RemoteMessages.turnOff")(function* (
+    source: RelayedEnvironmentSource,
+    route: RemoteRoute,
+  ) {
+    for (const routeId of route.replaces ?? []) yield* revoke(source, route, routeId);
+    return yield* revoke(source, route, route.id);
+  });
+
+  /**
+   * Repeats every turn-off an agent wasn't told about. A computer that doesn't
+   * answer is asked once per pass, and never while holding `lock`: incoming
+   * texts need it.
+   */
+  const retryTurnOffs = Effect.fn("RemoteMessages.retryTurnOffs")(function* () {
+    const untold = [...routes.values()].filter(
+      (route) => route.disabled === true && route.note !== undefined,
+    );
+    yield* Effect.forEach(
+      Map.groupBy(untold, (route) => route.environmentId),
+      ([environmentId, ofComputer]) =>
+        Effect.gen(function* () {
+          const source = yield* transport.relays.get(environmentId);
+          if (Option.isNone(source)) return;
+          for (const route of ofComputer) {
+            // Turned back on while another agent's was being repeated.
+            if (routes.get(route.id) !== route) continue;
+            const told = yield* turnOff(source.value, route);
+            yield* lock.withPermits(1)(settle(route, told));
+          }
+        }).pipe(Effect.ignore),
+      { concurrency: 3, discard: true },
+    );
+  });
+
+  const register = Effect.fn("RemoteMessages.register")(function* (
+    source: RelayedEnvironmentSource,
+    route: RemoteRoute,
+    more: Pick<Extract<RemoteMessagesRequest, { action: "sync" }>, "contacts" | "historyBridge">,
+  ) {
+    const request = transport.request(source, {
+      action: "sync",
+      routeId: route.id,
+      vmAgentId: route.agent.vmAgentId,
+      afterText: route.afterText,
+      ...(route.replaces === undefined ? {} : { replaces: route.replaces }),
+      ...(route.note === undefined ? {} : { announce: true as const }),
+      ...more,
+      afterNotification: route.afterNotification,
+    });
+    const result = yield* request;
+    if (result.kind !== "error" || route.replaces === undefined) return result;
+    // An older build ignores `replaces` and turns the route away: end those one by one.
+    for (const routeId of route.replaces) yield* revoke(source, route, routeId);
+    return yield* request;
+  });
+
   const sync = (
     source: RelayedEnvironmentSource,
     route: RemoteRoute,
     names: ReadonlyMap<string, string>,
   ) =>
-    transport
-      .request(source, {
-        action: "sync",
-        routeId: route.id,
-        vmAgentId: route.agent.vmAgentId,
-        afterText: route.afterText,
-        historyBridge: true,
-        contacts: (route.contacts ?? []).map((entry) => ({
-          id: entry.id,
-          label: contactLabel(entry, names),
-          mode: entry.contact.mode,
-        })),
-        afterNotification: route.afterNotification,
-      })
-      .pipe(
-        Effect.flatMap((result) =>
-          result.kind === "updates" && result.agent.vmAgentId === route.agent.vmAgentId
-            ? Effect.succeed(result)
-            : Effect.fail(
-                fail(
-                  result.kind === "error"
-                    ? result.detail
-                    : "The computer returned unexpected Messages settings.",
-                ),
+    register(source, route, {
+      historyBridge: true,
+      contacts: (route.contacts ?? []).map((entry) => ({
+        id: entry.id,
+        label: contactLabel(entry, names),
+        mode: entry.contact.mode,
+      })),
+    }).pipe(
+      Effect.flatMap((result) =>
+        result.kind === "updates" && result.agent.vmAgentId === route.agent.vmAgentId
+          ? Effect.succeed(result)
+          : Effect.fail(
+              fail(
+                result.kind === "error"
+                  ? result.detail
+                  : "The computer returned unexpected Messages settings.",
               ),
-        ),
-      );
+            ),
+      ),
+    );
+
+  const findAgent = Effect.fn("RemoteMessages.findAgent")(function* (
+    source: Option.Option<RelayedEnvironmentSource>,
+    vmAgentId: RemoteMessagesAgent["vmAgentId"],
+  ) {
+    if (Option.isNone(source))
+      return yield* fail("Connect the agent's computer in Settings › Connections first.");
+    const found = yield* transport.request(source.value, { action: "list" });
+    const agent =
+      found.kind === "agents"
+        ? found.agents.find((entry) => entry.vmAgentId === vmAgentId)
+        : undefined;
+    if (agent === undefined) return yield* fail("Couldn't find the agent on the other computer.");
+    return { agent, environmentLabel: source.value.label };
+  });
 
   const setAgent = (input: MessagesRemoteAgentSetInput) =>
     lock
@@ -277,60 +387,46 @@ export const makeRemoteMessagesBridge = Effect.fn("RemoteMessages.makeBridge")(f
           if (!input.enabled && (current === undefined || current.disabled === true)) return;
           const source = yield* transport.relays.get(input.environmentId);
           if (!input.enabled && current !== undefined) {
-            const disabled = { ...current, disabled: true };
+            const disabled: RemoteRoute = { ...current, disabled: true, note: "waiting" };
             yield* sql.withTransaction(
               Effect.gen(function* () {
-                if (current.contacts?.length) {
-                  yield* sql`UPDATE vm_agent_messages_state SET value = ${encodeRoute(disabled)} WHERE key = ${PREFIX + current.id}`;
-                } else {
-                  yield* sql`DELETE FROM vm_agent_messages_state WHERE key = ${PREFIX + current.id}`;
-                }
+                yield* sql`UPDATE vm_agent_messages_state SET value = ${encodeRoute(disabled)} WHERE key = ${PREFIX + current.id}`;
                 yield* queue.removeThrough("to-agent", current.id, Number.MAX_SAFE_INTEGER);
               }),
             );
-            if (current.contacts?.length) routes.set(current.id, disabled);
-            else routes.delete(current.id);
+            routes.set(current.id, disabled);
             if (Option.isSome(source)) {
-              yield* transport
-                .request(source.value, {
-                  action: "revoke",
-                  routeId: current.id,
-                  vmAgentId: input.vmAgentId,
-                })
-                .pipe(Effect.ignore);
+              // Texting is off here whatever happens next, and `retryTurnOffs` repeats a failure.
+              yield* turnOff(source.value, disabled).pipe(
+                Effect.flatMap((told) => settle(disabled, told)),
+                Effect.ignore,
+              );
             }
             return;
           }
 
           if (activeRoutes().length >= MAX_ROUTES)
             return yield* fail("Too many agents are connected to Messages on this Mac.");
-          if (Option.isNone(source))
-            return yield* fail("Connect the agent's computer in Settings › Connections first.");
-          if (current !== undefined) {
-            yield* transport
-              .request(source.value, {
-                action: "revoke",
-                routeId: current.id,
-                vmAgentId: input.vmAgentId,
-              })
-              .pipe(Effect.ignore);
-          }
-          const found = yield* transport.request(source.value, { action: "list" });
-          const agent =
-            found.kind === "agents"
-              ? found.agents.find((entry) => entry.vmAgentId === input.vmAgentId)
-              : undefined;
-          if (agent === undefined)
-            return yield* fail("Couldn't find the agent on the other computer.");
+          // A turn-off that never got through can be taken back without the agent's computer.
+          const { agent, environmentLabel } =
+            current?.note === "waiting" ? current : yield* findAgent(source, input.vmAgentId);
           const now = yield* Clock.currentTimeMillis;
           const contacts = updatedContacts ?? current?.contacts;
           const next: RemoteRoute = {
             id: NodeCrypto.randomUUID(),
             environmentId: input.environmentId,
-            environmentLabel: source.value.label,
+            environmentLabel,
             agent,
             afterText: 0,
             ...(contacts === undefined ? {} : { contacts }),
+            note: "waiting",
+            ...(current === undefined
+              ? {}
+              : {
+                  replaces: [...(current.replaces ?? []), current.id].slice(
+                    -REMOTE_MESSAGES_MAX_REPLACED_ROUTES,
+                  ),
+                }),
             afterNotification: { createdAt: DateTime.formatIso(DateTime.makeUnsafe(now)), id: "" },
           };
           // Save the binding so a lost registration response can be retried with the same ID.
@@ -341,16 +437,16 @@ export const makeRemoteMessagesBridge = Effect.fn("RemoteMessages.makeBridge")(f
               yield* sql`INSERT INTO vm_agent_messages_state (key, value) VALUES (${PREFIX + next.id}, ${encodeRoute(next)})`;
             }),
           );
-          const registration = yield* transport
-            .request(source.value, {
-              action: "sync",
-              routeId: next.id,
-              vmAgentId: next.agent.vmAgentId,
-              afterText: next.afterText,
-              afterNotification: next.afterNotification,
-            })
-            .pipe(Effect.option);
-          if (Option.isSome(registration) && registration.value.kind === "error") {
+          if (current !== undefined) routes.delete(current.id);
+          routes.set(next.id, next);
+          if (Option.isNone(source)) return;
+          // The person and incoming texts wait for this; `poll` repeats one that takes longer.
+          const registration = yield* register(source.value, next, {}).pipe(
+            Effect.timeout("5 seconds"),
+            Effect.option,
+          );
+          if (Option.isNone(registration)) return;
+          if (registration.value.kind === "error") {
             yield* sql.withTransaction(
               Effect.gen(function* () {
                 yield* sql`DELETE FROM vm_agent_messages_state WHERE key = ${PREFIX + next.id}`;
@@ -358,10 +454,12 @@ export const makeRemoteMessagesBridge = Effect.fn("RemoteMessages.makeBridge")(f
                   yield* sql`INSERT INTO vm_agent_messages_state (key, value) VALUES (${PREFIX + current.id}, ${encodeRoute(current)})`;
               }),
             );
+            routes.delete(next.id);
+            if (current !== undefined) routes.set(current.id, current);
             return yield* fail(registration.value.detail);
           }
-          if (current !== undefined) routes.delete(current.id);
-          routes.set(next.id, next);
+          if (registration.value.kind === "updates")
+            yield* settle(next, registration.value.textingNudge === true).pipe(Effect.ignore);
         }),
       )
       .pipe(
@@ -445,7 +543,7 @@ export const makeRemoteMessagesBridge = Effect.fn("RemoteMessages.makeBridge")(f
       }),
     );
 
-  const poll = Effect.fn("RemoteMessages.poll")(function* (
+  const exchange = Effect.fn("RemoteMessages.exchange")(function* (
     connected: () => boolean,
     rules: () => string,
     contactNames: Effect.Effect<ReadonlyMap<string, string>>,
@@ -477,6 +575,10 @@ export const makeRemoteMessagesBridge = Effect.fn("RemoteMessages.makeBridge")(f
           const active = () => connected() && isActive(initial.id);
           if (!active()) return;
           const changes = yield* sync(source.value, initial, names);
+          if (initial.note !== undefined)
+            yield* lock
+              .withPermits(1)(settle(initial, changes.textingNudge === true))
+              .pipe(Effect.ignore);
           const route = { ...initial, agent: changes.agent, environmentLabel: source.value.label };
           for (const history of changes.history ?? []) {
             yield* lock
@@ -632,6 +734,10 @@ export const makeRemoteMessagesBridge = Effect.fn("RemoteMessages.makeBridge")(f
       { concurrency: 3, discard: true },
     );
   });
+
+  /** One pass over every connected computer. Turn-offs are repeated even while Messages is paused. */
+  const poll = (...args: Parameters<typeof exchange>) =>
+    Effect.all([retryTurnOffs(), exchange(...args)], { concurrency: 2, discard: true });
 
   const owner = (
     handle: string,

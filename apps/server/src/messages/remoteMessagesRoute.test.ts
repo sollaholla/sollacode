@@ -2,7 +2,6 @@ import {
   AuthSessionId,
   AuthStandardClientScopes,
   AuthVmOperateScope,
-  type OrchestrationCommand,
   ThreadId,
   VmAgentId,
   VmId,
@@ -13,7 +12,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpRouter } from "effect/unstable/http";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { it } from "@effect/vitest";
 import { expect } from "vite-plus/test";
@@ -31,7 +29,8 @@ import {
   REMOTE_MESSAGES_PATH,
   RemoteMessagesResponse,
 } from "./remoteMessagesProtocol.ts";
-import { handleRemoteMessages, remoteMessagesRouteLayer } from "./remoteMessagesRoute.ts";
+import { remoteMessagesRouteLayer } from "./remoteMessagesRoute.ts";
+import { makeConnectedAgentHost } from "./testing/connectedAgentHost.ts";
 
 const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
 
@@ -94,6 +93,8 @@ it("requires agent and chat operation scopes before handling remote Messages req
     const result = await list("Bearer paired");
     expect(result.status).toBe(200);
     expect(await result.json()).toEqual({ kind: "agents", agents: [] });
+    // A newer Mac may add fields this build doesn't know.
+    expect((await list("Bearer paired", '{"action":"list","later":true}')).status).toBe(200);
   } finally {
     await app.dispose();
   }
@@ -195,74 +196,30 @@ it.effect("returns history requests and accepts results only on the agent's regi
   }),
 );
 
-/** An agent's computer whose engine writes through the same database, as the real one does. */
 const makeAgentHost = Effect.fn("makeAgentHost")(function* (status: "running" | "stopped") {
-  const vmAgentId = VmAgentId.make("studio-agent");
-  const threadId = ThreadId.make("studio-thread");
-  const nudges: Array<Extract<OrchestrationCommand, { type: "thread.turn.start" }>> = [];
-  const database = yield* Layer.build(Layer.fresh(NodeSqliteClient.layerMemory()));
-  const services = yield* Layer.build(
-    Layer.mergeAll(
-      remoteMessagesHistoryLayer,
-      VmAgentStoreLive,
-      Layer.mock(ProjectionSnapshotQuery)({
-        getThreadShellById: () =>
-          Effect.succeed(
-            Option.some({ runtimeMode: "full-access", interactionMode: "default" } as never),
-          ),
-      }),
-      Layer.unwrap(
-        Effect.map(Effect.service(SqlClient.SqlClient), (sql) =>
-          Layer.mock(OrchestrationEngineService)({
-            // One connection: this never returns while a caller still holds a transaction.
-            dispatch: (command) =>
-              sql.withTransaction(sql`SELECT 1`).pipe(
-                Effect.orDie,
-                Effect.map(() => {
-                  if (command.type === "thread.turn.start") nudges.push(command);
-                  return { sequence: nudges.length };
-                }),
-              ),
-          }),
-        ),
-      ),
-    ).pipe(Layer.provideMerge(Layer.succeedContext(database))),
-  );
-  yield* runMigrations().pipe(Effect.provide(services));
-  const agents = yield* Effect.service(VmAgentStore).pipe(Effect.provide(services));
-  yield* agents.insert({
-    vmAgentId,
-    threadId,
-    vmId: VmId.make("studio-vm"),
-    name: "Studio agent",
-    handle: "studio",
-    purpose: "Test the texting nudges.",
-    icon: null,
-    status,
-    controlMode: "agent",
-    guestIp: null,
-    lastError: null,
-    createdAt: "2026-11-01T12:00:00.000Z",
-    updatedAt: "2026-11-01T12:00:00.000Z",
-  });
+  const host = yield* makeConnectedAgentHost(status);
+  const { vmAgentId } = host;
   return {
-    threadId,
-    nudges,
-    sync: (routeId: string) =>
-      handleRemoteMessages({
+    ...host,
+    sync: (
+      routeId: string,
+      more: { readonly announce?: true; readonly replaces?: ReadonlyArray<string> } = {},
+    ) =>
+      host.handle({
         action: "sync",
         vmAgentId,
         routeId,
         afterText: 0,
         afterNotification: { id: "", createdAt: "" },
-      }).pipe(Effect.provide(services)),
-    revoke: (routeId: string) =>
-      handleRemoteMessages({ action: "revoke", vmAgentId, routeId }).pipe(Effect.provide(services)),
+        ...more,
+      }),
+    revoke: (routeId: string) => host.handle({ action: "revoke", vmAgentId, routeId }),
   };
 });
 
 const ROUTE = "16a6f713-ab76-451b-916f-2fad4d8e38d1";
 const OTHER_ROUTE = "d4b9f968-1a1a-491d-812b-2aaa9e2210dc";
+const THIRD_ROUTE = "7c0d8a52-3f0e-4f5e-9d0b-6b1a0a4f2c11";
 
 it.effect(
   "nudges the agent once when a Mac turns its texting on, and once when it turns it off",
@@ -272,10 +229,10 @@ it.effect(
       const ids = () => nudges.map(({ message }) => message.messageId);
 
       // Nothing to turn off yet.
-      expect(yield* revoke(ROUTE)).toEqual({ kind: "ok" });
+      expect(yield* revoke(ROUTE)).toEqual({ kind: "ok", textingNudge: true });
       expect(ids()).toEqual([]);
 
-      expect(yield* sync(ROUTE)).toMatchObject({ kind: "updates" });
+      expect(yield* sync(ROUTE)).toMatchObject({ kind: "updates", textingNudge: true });
       expect(ids()).toEqual([`texting-enabled:${ROUTE}`]);
       expect(nudges[0]).toMatchObject({ threadId, message: { inputOrigin: "agent-loop" } });
       expect(nudges[0]?.message.senderThreadId).toBeUndefined();
@@ -309,11 +266,43 @@ it.effect(
     }),
 );
 
+it.effect("tells the agent again when the Mac asks, under an id the engine runs once", () =>
+  Effect.gen(function* () {
+    const { nudges, sync } = yield* makeAgentHost("running");
+    const ids = () => nudges.map(({ commandId }) => commandId);
+    yield* sync(ROUTE);
+    yield* sync(ROUTE, { announce: true });
+    expect(ids()).toEqual([`texting-enabled:${ROUTE}`, `texting-enabled:${ROUTE}`]);
+
+    // Another Mac's route is turned away, and announces nothing.
+    expect(yield* sync(OTHER_ROUTE, { announce: true })).toMatchObject({ kind: "error" });
+    expect(ids()).toHaveLength(2);
+  }),
+);
+
+it.effect("swaps a Mac's earlier route for a new one without saying texting was off", () =>
+  Effect.gen(function* () {
+    const { nudges, sync, revoke } = yield* makeAgentHost("running");
+    const ids = () => nudges.map(({ commandId }) => commandId);
+    yield* sync(ROUTE);
+    expect(yield* sync(OTHER_ROUTE, { replaces: [ROUTE] })).toMatchObject({ kind: "updates" });
+    expect(ids()).toEqual([`texting-enabled:${ROUTE}`, `texting-enabled:${OTHER_ROUTE}`]);
+
+    // A turn-off of the old route that was still on its way changes nothing.
+    yield* revoke(ROUTE);
+    yield* sync(OTHER_ROUTE);
+    expect(ids()).toHaveLength(2);
+    // Naming a route of this agent's that isn't registered takes nothing from the one that is.
+    expect(yield* sync(THIRD_ROUTE, { replaces: [ROUTE] })).toMatchObject({ kind: "error" });
+  }),
+);
+
 it.effect("leaves a stopped agent alone when a Mac turns its texting on or off", () =>
   Effect.gen(function* () {
     const { nudges, sync, revoke } = yield* makeAgentHost("stopped");
-    expect(yield* sync(ROUTE)).toMatchObject({ kind: "updates" });
-    expect(yield* revoke(ROUTE)).toEqual({ kind: "ok" });
+    expect(yield* sync(ROUTE)).toMatchObject({ kind: "updates", textingNudge: true });
+    yield* sync(ROUTE, { announce: true });
+    expect(yield* revoke(ROUTE)).toEqual({ kind: "ok", textingNudge: true });
     expect(nudges).toEqual([]);
   }),
 );

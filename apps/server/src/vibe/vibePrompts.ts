@@ -1079,12 +1079,18 @@ const alsoOn = (computers: VibeDeployDrain["computers"]) =>
     ? ` or on ${computers.map((computer) => JSON.stringify(computer.label)).join(", ")}`
     : "";
 
+/** Every prompt that asks for a deploy result includes this: the Deploy chat is reused, so a result names its attempt. */
+export const deployAttemptRule = (attempt: string): string =>
+  `- Pass \`attempt: "${attempt}"\` with the result, exactly as written.`;
+
 /** Deploy Agent prompt: executes configured workflow file(s) and/or custom prompt for a shipped release. */
 export function vibeDeployAgentPrompt(input: {
   readonly resources?: readonly VibeResourceEstimate[];
   readonly projectTitle: string;
   readonly workspaceRoot: string;
   readonly releaseId: string;
+  /** Names this attempt, so its result can be told from another attempt's in the same chat. */
+  readonly attempt?: string;
   readonly releaseVersion: string | null;
   readonly targetBranch: string | null;
   readonly itemTitles: ReadonlyArray<string>;
@@ -1152,6 +1158,7 @@ export function vibeDeployAgentPrompt(input: {
     "Deploy context:",
     `- Workspace: ${input.workspaceRoot}`,
     `- Merge ID: ${input.releaseId}`,
+    ...(input.attempt ? [`- Deploy attempt: \`${input.attempt}\``] : []),
     ...(input.resources?.length
       ? [
           "- Reserved for this deployment until it ends: " +
@@ -1265,6 +1272,7 @@ export function vibeDeployAgentPrompt(input: {
       : "When finished, verify the deployment outcome and call the t3-code MCP tool `vibe_submit_deploy_result` exactly once:",
     '- On success: `status: "succeeded"` with a concise `summary` of what was deployed and how it was verified.',
     '- On failure: `status: "failed"` with a `failureCategory`, a concise `summary`, and an actionable `error` explaining what failed.',
+    ...(input.attempt ? [deployAttemptRule(input.attempt)] : []),
     "Then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
@@ -1337,10 +1345,11 @@ export function vibeRestartPendingPrompt(input: {
 }
 
 /** Reminds a Deploy Agent that stopped without reporting its result. */
-export function vibeDeployAgentNudgePrompt(): string {
+export function vibeDeployAgentNudgePrompt(attempt: string): string {
   return [
     "Your deploy result has not been submitted yet.",
     'Call the t3-code MCP tool `vibe_submit_deploy_result` now with `status: "succeeded"` (and `summary`) or `status: "failed"` (with `summary`, `error`, and `failureCategory`), then end with AGENT_STOP on its own line.',
+    deployAttemptRule(attempt),
   ].join("\n");
 }
 

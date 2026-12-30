@@ -302,6 +302,66 @@ describe("AgentMessagesToggle", () => {
     expect(toggle?.getAttribute("aria-checked")).toBe("false");
   });
 
+  it("says when a connected agent wasn't told, in a toast and in the switch's description", async () => {
+    const remote = (enabled: boolean, textingNote?: "waiting" | "outdated") => ({
+      _tag: "Success" as const,
+      value: makeOverview({
+        agents: [],
+        remoteAgents: [
+          {
+            environmentId: pcEnvId,
+            environmentLabel: "studio-pc.example.test",
+            vmAgentId: nova.vmAgentId,
+            name: "Nova",
+            handle: "nova",
+            enabled,
+            online: true,
+            ...(textingNote === undefined ? {} : { textingNote }),
+          },
+        ],
+      }),
+    });
+    mocks.loadOverview.mockResolvedValue(remote(false));
+    mocks.saveRemoteAgent
+      .mockResolvedValueOnce(remote(true, "outdated"))
+      .mockResolvedValueOnce(remote(false, "waiting"))
+      .mockResolvedValueOnce(remote(true));
+
+    act(() => root.render(<AgentMessagesToggle environmentId={pcEnvId} agent={nova} />));
+    await flushMicrotasks();
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="agent-messages-toggle"]',
+    )!;
+    const click = async () => {
+      await act(async () => toggle.click());
+      await flushMicrotasks();
+    };
+
+    await click();
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(mocks.toastAdd).toHaveBeenLastCalledWith({
+      type: "warning",
+      title: "Texting is on, but Nova wasn't told",
+      description: "Solla Code on its computer needs an update.",
+    });
+    expect(toggle.title).toBe(
+      "Texting is on, but Nova wasn't told. Solla Code on its computer needs an update. Messages is on for Nova. Click to turn off.",
+    );
+
+    await click();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(mocks.toastAdd).toHaveBeenLastCalledWith({
+      type: "warning",
+      title: "Texting is off, but Nova hasn't been told yet",
+      description: "It will be told when its computer reconnects.",
+    });
+
+    // Told: nothing to say.
+    await click();
+    expect(mocks.toastAdd).toHaveBeenCalledTimes(2);
+    expect(toggle.title).toBe("Messages is on for Nova. Click to turn off.");
+  });
+
   it("renders nothing when no Mac Messages host is connected", async () => {
     mocks.macs = [];
     act(() => root.render(<AgentMessagesToggle environmentId={pcEnvId} agent={nova} />));

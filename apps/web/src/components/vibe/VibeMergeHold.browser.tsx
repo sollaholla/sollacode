@@ -870,3 +870,53 @@ describe("the blocker tag in a ticket's details", () => {
     await act(async () => root.unmount());
   });
 });
+
+describe("the wait for a busy computer in a ticket's details", () => {
+  beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+    document.documentElement.classList.remove("dark");
+  });
+
+  it.each([1280, 430, 320])("fits, with a compact Retry now, at %ipx", async (width) => {
+    await page.viewport(width, 760);
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;inset:0;display:flex;justify-content:flex-end;";
+    document.body.append(host);
+    const root = createRoot(host);
+    const item: VibeItem = {
+      ...ITEM,
+      status: "merging",
+      computerWait: { since: new Date(Date.now() - 12 * 60_000 - 5_000).toISOString() },
+    };
+    await act(async () => root.render(<Details item={item} onClose={() => undefined} />));
+    await settle(300);
+    const section = document.querySelector<HTMLElement>(
+      '[data-testid="vibe-detail-computer-wait"]',
+    )!;
+    section.scrollIntoView({ block: "center" });
+    expect(section.textContent).toContain("It will carry on by itself. Waiting 12 min.");
+    const bounds = section.getBoundingClientRect();
+    expect(bounds.left).toBeGreaterThanOrEqual(0);
+    expect(bounds.right).toBeLessThanOrEqual(width);
+    const text = section.querySelector("p")!;
+    const retry = section.querySelector("button")!;
+    expect(retry.textContent).toBe("Retry now");
+    expect(retry.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+    for (const element of [text, retry]) {
+      expect(element.getBoundingClientRect().right).toBeLessThanOrEqual(bounds.right);
+      expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
+    }
+    if (import.meta.env.VITE_CAPTURE_COMPUTER_WAIT === "1") {
+      for (const dark of [false, true]) {
+        document.documentElement.classList.toggle("dark", dark);
+        await settle(50);
+        await page.screenshot({
+          path: `../../../../../.solla-cache/computer-wait/details-${width}-${dark ? "dark" : "light"}.png`,
+        });
+      }
+    }
+    await act(async () => root.unmount());
+  });
+});

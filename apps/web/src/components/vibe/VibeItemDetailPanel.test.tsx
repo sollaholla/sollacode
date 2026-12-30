@@ -58,6 +58,7 @@ const fixture = vi.hoisted(() => ({
   rejectReleaseItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   cancelMerge: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   decideHold: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  markReleaseDeployed: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   steerItem: vi.fn(
     async (_args?: unknown) =>
       ({
@@ -153,6 +154,7 @@ vi.mock("../../state/vibe", () => ({
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
     revokeResourceLease: { _tag: "revokeResourceLease" },
     decideHold: { _tag: "decideHold" },
+    markReleaseDeployed: { _tag: "markReleaseDeployed" },
   },
 }));
 
@@ -175,6 +177,7 @@ vi.mock("../../state/use-atom-command", () => ({
         rejectReleaseItem: fixture.rejectReleaseItem,
         cancelMerge: fixture.cancelMerge,
         decideHold: fixture.decideHold,
+        markReleaseDeployed: fixture.markReleaseDeployed,
         startItem: fixture.startItem,
         clearMergeWait: fixture.clearMergeWait,
         continueAnyway: fixture.continueAnyway,
@@ -286,6 +289,7 @@ async function renderPanel({
   fallbackFocus,
   onOpenRelease,
   onOpenDeployHistory,
+  nowMs,
   activationHold,
   acceptHold,
   releaseApproval,
@@ -311,6 +315,7 @@ async function renderPanel({
   mobileLayoutOverride,
 }: {
   readonly item?: VibeItem;
+  readonly nowMs?: number;
   readonly notes?: ReadonlyArray<VibeNote>;
   readonly reviews?: ReadonlyArray<VibeReview>;
   readonly onClose?: () => void;
@@ -366,6 +371,7 @@ async function renderPanel({
             onClose={onClose}
             onOpenRelease={onOpenRelease}
             onOpenDeployHistory={onOpenDeployHistory}
+            nowMs={nowMs}
             activationHold={activationHold ?? null}
             {...(acceptHold !== undefined ? { acceptHold } : {})}
             releaseApproval={releaseApproval}
@@ -3342,7 +3348,59 @@ describe("VibeItemDetailPanel review cards", () => {
     }
   });
 
-  it("offers Retry now but no queue move while an item waits for a busy computer", async () => {
+  it("says calmly that an item waits for a busy computer, and offers Retry now and Accept", async () => {
+    fixture.retryItem.mockClear();
+    const since = "2026-12-11T10:00:00.000Z";
+    const graded = makeReview({
+      status: "paused",
+      targetGrade: "A-",
+      grades: [{ discipline: "Engineering", grade: "A", findings: "Good." }],
+      completedAt: null,
+    });
+    const panel = await renderPanel({
+      item: makeItem({
+        status: "reviewing",
+        reviewRound: graded.round,
+        computerWait: { since },
+      }),
+      nowMs: Date.parse(since) + 12 * 60_000,
+      reviews: [graded],
+    });
+    try {
+      const section = panel.container.querySelector('[data-testid="vibe-detail-computer-wait"]')!;
+      expect(section.textContent).toBe(
+        "Waiting for this computer to have time to check the work. It will carry on by itself. Waiting 12 min.Retry now",
+      );
+      // Nothing is wrong, so nothing looks like a warning, and its round is not called paused.
+      expect(panel.container.innerHTML).not.toContain("lucide-triangle-alert");
+      expect(section.outerHTML).not.toMatch(/amber|rose|destructive/u);
+      expect(panel.container.textContent).toContain(`Round ${graded.round} · waiting`);
+      const button = (label: string) =>
+        [...panel.container.querySelectorAll("button")].find((entry) =>
+          entry.textContent?.includes(label),
+        );
+      expect(button(`Accept Round ${graded.round} (A)`)?.disabled).toBe(false);
+      await act(async () => button("Retry now")!.click());
+      expect(fixture.retryItem).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID },
+      });
+    } finally {
+      await panel.unmount();
+    }
+
+    const merging = await renderPanel({
+      item: makeItem({ status: "merging", computerWait: { since } }),
+    });
+    try {
+      expect(merging.container.textContent).toContain("Waiting to merge");
+      expect(merging.container.textContent).toContain("Accept as Staged");
+    } finally {
+      await merging.unmount();
+    }
+  });
+
+  it("offers Retry now but no queue move on a pause an older version made for a busy computer", async () => {
     const panel = await renderPanel({
       item: makeItem({
         status: "needs-you",
@@ -5356,6 +5414,79 @@ describe("VibeItemDetailPanel ways out of a stuck merge or deploy hold", () => {
         environmentId: ENV_ID,
         input: { itemId: ITEM_ID, abandonDeploy: true },
       });
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("records the failed deploy a recovery item repairs as deployed", async () => {
+    fixture.markReleaseDeployed.mockClear();
+    const releaseId = "rel-acme-0118" as never;
+    const deployRecovery = {
+      releaseId,
+      targetBranch: "main",
+      deployThreadId: "vibe-deploy:acme" as ThreadId,
+      failedAt: "2026-12-10T09:00:00.000Z",
+      reason: "The Deploy Agent stopped before it reported a result.",
+      manual: false,
+    };
+    const release = {
+      releaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v1.0.18" as never,
+      status: "shipped" as const,
+      autoApproved: false,
+      itemIds: [],
+      itemTitles: [],
+      landedCommits: [],
+      createdAt: "2026-12-10T08:00:00.000Z",
+      shippedAt: "2026-12-10T08:00:00.000Z",
+      deployStatus: "failed" as const,
+      deployThreadId: "vibe-deploy:acme" as ThreadId,
+      deploySummary: null,
+      deployError: "Exit code 1",
+      deployStartedAt: "2026-12-10T08:30:00.000Z",
+      deployCompletedAt: "2026-12-10T09:00:00.000Z",
+      deployFailureAcknowledgedAt: null,
+      deployedCommit: "d".repeat(40) as never,
+      canMarkDeployed: true,
+    };
+    const item = makeItem({ status: "working", mergePriority: true, deployRecovery });
+    const panel = await renderPanel({
+      item,
+      recentReleases: [release],
+      onOpenDeployHistory: () => {},
+    });
+    try {
+      const section = panel.container.querySelector<HTMLElement>('[aria-label="Deploy recovery"]')!;
+      expect(buttonLabels(section)).toEqual(
+        expect.arrayContaining(["Open Merge History", "Mark as deployed"]),
+      );
+      await click(section, "Mark as deployed");
+      const dialog = document.body.querySelector<HTMLElement>(
+        "[data-testid='vibe-mark-deployed-dialog']",
+      )!;
+      expect(dialog.textContent).toContain("Mark v1.0.18 as deployed?");
+      expect(dialog.textContent).toContain("d".repeat(40));
+      await click(dialog, "Mark as deployed");
+      expect(fixture.markReleaseDeployed).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          releaseId,
+          deployCompletedAt: release.deployCompletedAt,
+          deployThreadId: release.deployThreadId,
+        },
+      });
+
+      // Merge History keeps the choice for a shared hold, and a finished item needs none.
+      await panel.rerender({
+        item: { ...item, deployRecovery: { ...deployRecovery, capacityHold: true } },
+      });
+      expect(buttonLabels(panel.container)).not.toContain("Mark as deployed");
+      await panel.rerender({ item: { ...item, status: "done" } });
+      expect(buttonLabels(panel.container)).not.toContain("Mark as deployed");
     } finally {
       await panel.unmount();
     }

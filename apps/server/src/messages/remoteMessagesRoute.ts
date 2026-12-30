@@ -93,7 +93,7 @@ export const handleRemoteMessages = Effect.fn("RemoteMessages.handle")(function*
         .pipe(Effect.orElseSucceed(Option.none));
       if (Option.isSome(revoked)) yield* nudgeRemoteAgent(revoked.value, input.routeId, false);
     }
-    return { kind: "ok" as const };
+    return { kind: "ok" as const, textingNudge: true as const };
   }
   const agent = yield* agents.getById(input.vmAgentId);
   if (Option.isNone(agent) || agent.value.threadId === null) {
@@ -103,13 +103,14 @@ export const handleRemoteMessages = Effect.fn("RemoteMessages.handle")(function*
   const now = yield* Clock.currentTimeMillis;
   if (input.action === "sync") {
     const history = yield* RemoteMessagesHistory;
-    const { activated, response } = yield* sql.withTransaction(
+    const { news, response } = yield* sql.withTransaction(
       Effect.gen(function* () {
+        for (const routeId of input.replaces ?? []) yield* store.revoke(input.vmAgentId, routeId);
         const previousSender = yield* store.sender(input.vmAgentId, now);
         yield* store.register(input.vmAgentId, input.routeId, now);
         if ((yield* store.sender(input.vmAgentId, now)) !== input.routeId) {
           return {
-            activated: false,
+            news: false,
             response: refusal("This agent already uses Messages through another Mac."),
           };
         }
@@ -140,6 +141,7 @@ export const handleRemoteMessages = Effect.fn("RemoteMessages.handle")(function*
           kind: "updates" as const,
           contactBridge: true as const,
           imageBridge: true as const,
+          textingNudge: true as const,
           ...(input.historyBridge
             ? { history: history.pending(input.routeId, input.vmAgentId) }
             : {}),
@@ -168,10 +170,10 @@ export const handleRemoteMessages = Effect.fn("RemoteMessages.handle")(function*
               .slice(0, MAX_OUTBOUND_TEXT_LENGTH),
           })),
         };
-        return { activated: previousSender === null, response: updates };
+        return { news: previousSender === null || input.announce === true, response: updates };
       }),
     );
-    if (activated) yield* nudgeRemoteAgent(agent.value, input.routeId, true);
+    if (news) yield* nudgeRemoteAgent(agent.value, input.routeId, true);
     return response;
   }
 

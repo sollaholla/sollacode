@@ -25,7 +25,7 @@ import {
 import { POLL_CHANGED_ATTRIBUTE } from "../observability/routinePollSpans.ts";
 import { PERSON_ONLY_QUESTION_REQUEST_ID_PREFIX } from "@t3tools/shared/userQuestionPrompt";
 import { VIBE_WORKTREE_QUESTION_NOTE } from "@t3tools/shared/userMessagePresentation";
-import { isVibeComputerBusyPause } from "@t3tools/shared/vibe";
+import { VIBE_COMPUTER_BUSY_PREFIX } from "@t3tools/shared/vibe";
 import { reviewRevision } from "./reviewEvidence.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -46,7 +46,7 @@ import { recordOwnerAnswer } from "./ownerDecisions.ts";
 import { VIBE_PARKED_QUESTION_QUIET_MS } from "./reviewerOpenQuestion.ts";
 import { makeInitialReleaseRecord, VIBE_PROMPT_START_STALL_MS, VibeBoards } from "./VibeBoards.ts";
 import {
-  VIBE_RUNNER_RETRY_MAX_MS,
+  VIBE_SETTLE_STABLE_MS,
   VIBE_MERGE_WAIT_NOTE_MS,
   VIBE_NO_SUBMIT_GRACE_MS,
   VIBE_TURN_ERROR_GRACE_MS,
@@ -4357,7 +4357,10 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
     },
   );
 
-  it.effect("a resolved merge waits for a silent gate instead of a new review round", () => {
+  it.effect.each([
+    ["a resolved merge waits for a silent gate instead of a new review round", false],
+    ["a resolved merge an older version paused goes on without a new review round", true],
+  ] as const)("%s", ([, olderPause]) => {
     const world = newWorld();
     const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-merge-busy-"));
     const repo = NodePath.join(scratch, "repo");
@@ -4398,20 +4401,36 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
 
         runner.state.silent = true;
         yield* scheduler.drain; // sees the turn settle
-        yield* TestClock.adjust(Duration.millis(VIBE_RUNNER_RETRY_MAX_MS));
-        for (let attempt = 0; attempt < 20; attempt++) {
-          yield* runner.throughTimeout(scheduler.drain);
-          if ((yield* getItem(kicked.itemId)).status !== "working") break;
-          yield* TestClock.adjust(Duration.millis(VIBE_RUNNER_RETRY_MAX_MS));
+        yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS + 1_000));
+        yield* runner.throughTimeout(scheduler.drain);
+        for (let passes = 0; passes < 12; passes++) {
+          yield* TestClock.adjust(Duration.minutes(5));
+          yield* scheduler.drain;
         }
-        const paused = yield* getItem(kicked.itemId);
-        assert.isTrue(isVibeComputerBusyPause(paused));
-        assert.strictEqual(paused.reviewRound, kicked.reviewRound);
+        const waiting = yield* getItem(kicked.itemId);
+        assert.strictEqual(waiting.status, "working");
+        assert.isNull(waiting.attention);
+        assert.strictEqual(waiting.reviewRound, kicked.reviewRound);
         assert.lengthOf(yield* store.listItemReviews(kicked.itemId), reviews);
 
         runner.state.silent = false;
-        assert.strictEqual((yield* boards.retryItem(kicked.itemId, "front")).status, "working");
-        yield* drainSettled;
+        if (olderPause) {
+          yield* store.saveItem({
+            ...waiting,
+            status: "needs-you",
+            attention: {
+              kind: "scheduler-timeout",
+              message: `${VIBE_COMPUTER_BUSY_PREFIX} to check this item's verification receipts.`,
+              at: waiting.updatedAt,
+            },
+          });
+        }
+        // The attempt that runs now still has to run out of time, and rest once more.
+        for (let passes = 0; passes < 20; passes++) {
+          yield* TestClock.adjust(Duration.minutes(1));
+          yield* scheduler.drain;
+          if ((yield* getItem(kicked.itemId)).status === "merging") break;
+        }
         const merging = yield* getItem(kicked.itemId);
         assert.strictEqual(merging.status, "merging");
         assert.strictEqual(merging.reviewRound, kicked.reviewRound);

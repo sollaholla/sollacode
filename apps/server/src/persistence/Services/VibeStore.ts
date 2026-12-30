@@ -25,6 +25,7 @@ import {
   VibeItem,
   VibeNote,
   type VibeDeployAttempt,
+  type VibeDeployCorrection,
   type VibeDeployDrain,
   VibeDeployPause,
   VibeDeployStopIntent,
@@ -396,6 +397,22 @@ export const VibeStoredDeployPause = Schema.Struct({
 });
 export type VibeStoredDeployPause = typeof VibeStoredDeployPause.Type;
 
+/**
+ * Who marked a deploy failed: Solla itself (for example after a crashed turn), the Deploy
+ * Agent, or the owner. Only a failure Solla recorded can be corrected by the Deploy Agent.
+ */
+export const VibeDeployFailureSource = Schema.Literals(["solla", "agent", "owner"]);
+export type VibeDeployFailureSource = typeof VibeDeployFailureSource.Type;
+
+/** A deploy attempt that started, from a release's current row or its archive. */
+export interface VibeStartedDeployAttempt {
+  readonly releaseId: VibeReleaseId;
+  readonly deployThreadId: ThreadId | null;
+  readonly releaseVersion: string | null;
+  readonly workspaceRoot: string | null;
+  readonly baseBranch: string | null;
+}
+
 /** A release history entry as stored, including Deploy Agent scheduler bookkeeping. */
 export const VibeReleaseRecord = Schema.Struct({
   ...VibeReleaseHistoryEntry.fields,
@@ -418,6 +435,8 @@ export const VibeReleaseRecord = Schema.Struct({
   deployReconciledAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   /** Merged repair commit recorded when a manual-deploy recovery cleared this failure. */
   deployFailureRepairedCommit: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Absent on failures recorded before Vibe kept their source. */
+  deployFailureSource: Schema.optionalKey(Schema.NullOr(VibeDeployFailureSource)),
 });
 export type VibeReleaseRecord = typeof VibeReleaseRecord.Type;
 
@@ -1362,12 +1381,15 @@ export interface VibeStoreShape {
    * Atomically finalize a deploy attempt against exact `(projectId, releaseId, deployThreadId)`
    * and expected status, distinguishing first authoritative completion from identical
    * duplicate retries and late/conflicting submissions across concurrent hosts.
+   *
+   * `correction` turns a `failed` attempt into `succeeded`. It applies only while the failure
+   * recorded at `correction.failedAt` is still the current one and was not abandoned.
    */
   readonly completeDeployAtomic: (input: {
     readonly projectId: ProjectId;
     readonly releaseId: VibeReleaseId;
     readonly deployThreadId: ThreadId | null;
-    readonly expectedStatus: "queued" | "running";
+    readonly expectedStatus: "queued" | "running" | "failed";
     readonly nextStatus: "succeeded" | "failed";
     readonly summary: string | null;
     readonly error: string | null;
@@ -1377,6 +1399,8 @@ export interface VibeStoreShape {
     readonly abandonNote?: string | null;
     readonly stopIntent?: VibeDeployStopIntent | null;
     readonly stopRecordedAt?: IsoDateTime | null;
+    readonly failureSource?: VibeDeployFailureSource | null;
+    readonly correction?: VibeDeployCorrection | null;
   }) => Effect.Effect<
     {
       readonly outcome: "applied" | "idempotent-duplicate" | "conflict-or-stale";
@@ -1612,6 +1636,11 @@ export interface VibeStoreShape {
     input: VibeDeployAttemptsInput,
     limit: typeof NonNegativeInt.Type,
   ) => Effect.Effect<ReadonlyArray<VibeDeployAttempt>, ProjectionRepositoryError>;
+  /** Every deploy attempt of the project, current or archived, that started after `startedAt`. */
+  readonly listDeployAttemptsStartedAfter: (
+    projectId: ProjectId,
+    startedAt: IsoDateTime,
+  ) => Effect.Effect<ReadonlyArray<VibeStartedDeployAttempt>, ProjectionRepositoryError>;
   /** Archive the current completed attempt and queue a new one in the same transaction. */
   readonly queueDeploy: (
     release: VibeReleaseRecord,

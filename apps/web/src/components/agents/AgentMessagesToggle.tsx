@@ -1,4 +1,7 @@
-import { describeAgentMessagesToggle } from "@t3tools/client-runtime/state/agent-messages";
+import {
+  describeAgentMessagesToggle,
+  describeTextingNote,
+} from "@t3tools/client-runtime/state/agent-messages";
 import type { EnvironmentId, VmAgent } from "@t3tools/contracts";
 import { LoaderCircleIcon, MessageCircleIcon, MessageCircleOffIcon } from "lucide-react";
 
@@ -29,6 +32,7 @@ export function AgentMessagesToggle(props: {
     bridgeConnected,
     canToggle,
   });
+  const note = state.kind === "remote" ? describeTextingNote(state.remoteAgent) : null;
 
   return (
     <button
@@ -37,7 +41,7 @@ export function AgentMessagesToggle(props: {
       aria-checked={enabled}
       aria-label={copy.ariaLabel}
       aria-busy={busy || undefined}
-      title={copy.title}
+      title={note === null ? copy.title : `${note.title}. ${note.detail} ${copy.title}`}
       disabled={busy || !canToggle}
       data-toolbar-control=""
       data-testid="agent-messages-toggle"

@@ -508,7 +508,7 @@ function describeKind(attention: VibeAttentionInput): VibeAttentionGuide {
     case "scheduler-timeout":
       return message.startsWith(VIBE_COMPUTER_BUSY_PREFIX)
         ? guide(
-            "This computer is too busy to check the work, so close heavy programs, then retry.",
+            "This computer was too busy to check the work, so retry when it has time for it.",
             "retry",
           )
         : guide("This step took too long and was stopped, so retry it.", "retry");

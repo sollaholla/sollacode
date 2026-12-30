@@ -57,7 +57,7 @@ describe("list_projects", () => {
 });
 
 describe("read_board", () => {
-  it("says a ticket's wait for a chat or a time out loud", () => {
+  it("says a ticket's wait for a chat, a time or a busy computer out loud", () => {
     const waiting = (target: VibeItemWait["target"]) =>
       ({
         status: "waiting-merge",
@@ -78,6 +78,13 @@ describe("read_board", () => {
     expect(ticketWaitsFor(waiting({ kind: "time", at: "2026-06-02T09:00:00.000Z" }))).toBe(
       "2026-06-02 09:00 UTC: ten scans are still running",
     );
+    expect(
+      ticketWaitsFor({
+        status: "reviewing",
+        attention: null,
+        computerWait: { since: "2026-06-01T12:00:00.000Z" },
+      } as unknown as VibeItem),
+    ).toBe("this computer to have time to check it, then it goes on by itself");
   });
 
   it.effect("says what each open ticket waits for, and what was finished last", () =>

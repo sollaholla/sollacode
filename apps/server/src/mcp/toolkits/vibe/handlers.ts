@@ -237,6 +237,7 @@ export const handleVibeSubmitDeployResult = Effect.fn("VibeToolkit.submitDeployR
       summary: input.summary,
       error: input.error ?? undefined,
       failureCategory: input.failureCategory,
+      attempt: input.attempt?.trim(),
     })
     .pipe(Effect.mapError(toToolError(threadId)));
   yield* boards.wake;
@@ -1714,6 +1715,29 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         })
         .pipe(Effect.mapError(mapErr));
       return { action: input.action, detail: "Loaded merge history.", releaseHistory };
+    }
+    case "mark_release_deployed": {
+      if (input.releaseId == null || input.deployCompletedAt === undefined) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "releaseId and deployCompletedAt are required for mark_release_deployed.",
+        });
+      }
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const release = yield* boards
+        .markReleaseDeployed({
+          projectId,
+          releaseId: input.releaseId,
+          deployCompletedAt: input.deployCompletedAt,
+          deployThreadId: input.deployThreadId ?? null,
+          ...(input.deployNote ? { note: input.deployNote } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Recorded ${release.releaseVersion ?? release.releaseId} as deployed. Nothing was deployed.`,
+        release,
+      };
     }
     case "acknowledge_deploy_failure": {
       if (input.releaseId == null || input.deployCompletedAt === undefined) {

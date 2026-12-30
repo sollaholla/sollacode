@@ -6,9 +6,20 @@ import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 
 import { sha256Hex } from "./files.ts";
-import { computeCommitInputHash, diffInputManifests } from "./inputHash.ts";
+import * as InputHash from "./inputHash.ts";
 import { resolveGitBinary, runGit } from "./integration.test-fixture.ts";
-import type { GitSource } from "./snapshot.ts";
+import {
+  type GitSource,
+  GitUnanswered,
+  type ObjectSource,
+  createCommitTreeReader,
+  openObjectBatch,
+  openObjectStore,
+  readVerifiedObjects,
+  resolveCommitIn,
+} from "./snapshot.ts";
+
+const { diffInputManifests } = InputHash;
 
 let root: string;
 let repo: string;
@@ -29,6 +40,28 @@ function commitAll(message = "commit"): string {
   runGit(repo, "commit", "-q", "--allow-empty", "-m", message);
   return runGit(repo, "rev-parse", "HEAD");
 }
+
+/**
+ * Every fingerprint in this file is worked out twice, once from one git for the
+ * whole commit and once from one git per lookup, and must come out the same.
+ */
+const computeCommitInputHash: typeof InputHash.computeCommitInputHash = async (
+  source,
+  commit,
+  options,
+) => {
+  const fingerprint = await InputHash.computeCommitInputHash(source, commit, options);
+  const store = await openObjectStore(source);
+  const identity = await resolveCommitIn(store, commit);
+  const oneGitPerLookup: ObjectSource = {
+    read: (oids, type, max) =>
+      readVerifiedObjects(store, identity.objectFormat, oids, type, undefined, max),
+    close: () => Promise.resolve(),
+  };
+  const reader = createCommitTreeReader(store, identity, undefined, oneGitPerLookup);
+  NodeAssert.deepEqual(fingerprint, await InputHash.computeInputHash({ ...options, reader }));
+  return fingerprint;
+};
 
 beforeEach(() => {
   root = NodeFS.realpathSync.native(
@@ -993,5 +1026,56 @@ describe("fail-closed fallbacks", () => {
     });
     NodeAssert.equal(truncatedDiff.truncated, true);
     NodeAssert.deepEqual(truncatedDiff.changedInputs, []);
+  });
+});
+
+describe("a busy computer", () => {
+  it("never changes a fingerprint: each unanswered read ends the attempt", async () => {
+    writeFile("package.json", JSON.stringify({ name: "acme", workspaces: ["packages/*"] }));
+    writeFile("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+    writeFile("tsconfig.json", JSON.stringify({ compilerOptions: { baseUrl: "." } }));
+    writeFile(
+      "packages/shared/package.json",
+      JSON.stringify({ name: "@acme/shared", exports: { ".": "./src/index.ts" } }),
+    );
+    writeFile("packages/shared/src/index.ts", "export const one = 1;\n");
+    writeFile("assets/logo.txt", "logo\n");
+    writeFile(
+      "test/one.test.ts",
+      'import { one } from "@acme/shared";\nimport "./setup";\nexport const ok = one === 1;\n',
+    );
+    writeFile("test/setup.ts", "export {};\n");
+    const store = await openObjectStore(gitSource);
+    const identity = await resolveCommitIn(store, commitAll());
+    /** Fingerprints the commit with the `failing`th read of the store unanswered. */
+    const attempt = async (failing: number) => {
+      const batch = openObjectBatch(store, identity.objectFormat);
+      let reads = 0;
+      const reader = createCommitTreeReader(store, identity, undefined, {
+        read: (...request) =>
+          ++reads === failing
+            ? Promise.reject(new GitUnanswered("git cat-file timed out"))
+            : batch.read(...request),
+        close: () => batch.close(),
+      });
+      try {
+        const { inputHash } = await InputHash.computeInputHash({
+          commandHash: baseCmdHash,
+          argv: ["/opt/example/node", "node_modules/vite-plus/bin/vp", "test", "test/one.test.ts"],
+          watchPaths: ["assets"],
+          reader,
+        });
+        return { reads, inputHash };
+      } catch (error) {
+        NodeAssert.ok(error instanceof GitUnanswered, String(error));
+        return { reads, inputHash: undefined };
+      } finally {
+        await reader.close();
+      }
+    };
+    const { reads } = await attempt(0);
+    NodeAssert.ok(reads > 8, `only ${reads} reads`);
+    for (let failing = 1; failing <= reads; failing++)
+      NodeAssert.equal((await attempt(failing)).inputHash, undefined, `read ${failing}`);
   });
 });

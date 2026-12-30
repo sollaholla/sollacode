@@ -1754,6 +1754,89 @@ it.effect(
 );
 
 it.effect(
+  "vibe_board mark_release_deployed passes on the attempt the owner saw and refuses every Vibe role chat",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const calls: Array<unknown> = [];
+      const layerFor = (threadId: ThreadId) =>
+        Layer.mergeAll(
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-test"),
+            threadId,
+            providerSessionId: "session-test",
+            providerInstanceId: ProviderInstanceId.make("mock-provider"),
+            capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "vibe"]),
+            issuedAt: 1_700_000_000_000,
+          }),
+          Layer.mock(ProjectionSnapshotQuery)({
+            getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+          }),
+          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(VibeBoards)({
+            store: {} as VibeBoardsShape["store"],
+            git: {} as VibeBoardsShape["git"],
+            markReleaseDeployed: (input) => {
+              calls.push(input);
+              return input.deployCompletedAt === "2026-12-29T10:00:00.000Z"
+                ? Effect.succeed({ releaseId: input.releaseId, releaseVersion: "v1.2.3" } as never)
+                : Effect.fail(
+                    new VibeInvalidRequestError({
+                      detail: "This deploy failure is no longer current.",
+                    }),
+                  );
+            },
+          }),
+        );
+      const request = {
+        action: "mark_release_deployed" as const,
+        releaseId: "rel-1" as never,
+        deployCompletedAt: "2026-12-29T10:00:00.000Z",
+        deployThreadId: ThreadId.make("vibe-deploy:project-acme"),
+        deployNote: "The owner checked the version page.",
+      };
+      const asOwnerChat = Effect.provide(layerFor(ThreadId.make("user-thread-owner")));
+
+      const recorded = yield* handleVibeBoard(request).pipe(asOwnerChat);
+      assert.strictEqual(recorded.detail, "Recorded v1.2.3 as deployed. Nothing was deployed.");
+      assert.deepStrictEqual(calls, [
+        {
+          projectId,
+          releaseId: "rel-1",
+          deployCompletedAt: "2026-12-29T10:00:00.000Z",
+          deployThreadId: "vibe-deploy:project-acme",
+          note: "The owner checked the version page.",
+        },
+      ]);
+
+      const outdated = yield* handleVibeBoard({
+        ...request,
+        deployCompletedAt: "2026-12-29T09:00:00.000Z",
+      }).pipe(asOwnerChat, Effect.flip);
+      assert.include(outdated.message, "no longer current");
+      const { deployCompletedAt: _omitted, ...unguarded } = request;
+      const missing = yield* handleVibeBoard(unguarded).pipe(asOwnerChat, Effect.flip);
+      assert.include(missing.message, "deployCompletedAt");
+      assert.lengthOf(calls, 2);
+
+      for (const threadId of [
+        "vibe-item:item-owner-1",
+        "vibe-review:item-owner-1:r1",
+        "vibe-advisor:item-owner-1",
+        "vibe-release:release-1",
+        "vibe-deploy:project-acme",
+      ]) {
+        const refused = yield* handleVibeBoard(request).pipe(
+          Effect.provide(layerFor(ThreadId.make(threadId))),
+          Effect.flip,
+        );
+        assert.strictEqual(refused._tag, "VibeToolError", threadId);
+      }
+      assert.lengthOf(calls, 2, "refused chats never reach the board");
+    }),
+);
+
+it.effect(
   "vibe_board surfaces the named priority blocker in accept_item detail and start_item errors",
   () =>
     Effect.gen(function* () {

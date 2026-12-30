@@ -53,7 +53,6 @@ import {
   type ServerProvider,
   type TurnId,
   type VibeAttentionKind,
-  type VibeAttentionResumeStatus,
   type VibeBoard,
   type VibeDeployDrain,
   type VibeDisciplineGrade,
@@ -116,6 +115,7 @@ import {
   VibeVerification,
   evaluateCommitChecksForPrompt,
   runnerGateFor,
+  type RunnerGateInput,
 } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
@@ -136,7 +136,6 @@ import {
   compareVibeReleaseOrder,
   lowestVibeGrade,
   sameVibeWorkspacePath,
-  VIBE_COMPUTER_BUSY_PREFIX,
   vibeItemHasBlockedCheckoutCommit,
   vibeGradeRank,
   vibeItemAwaitsReviewerEditDecision,
@@ -318,6 +317,7 @@ import {
   listPriorityPauseOrder,
   CLEARED_RELEASE_AUDIT_FIELDS,
   clearCancelledVibeDeploy,
+  vibeDeployAttempt,
   releaseLabel,
   hasBuilderDelivery,
   isLatestReleaseCheck,
@@ -344,6 +344,14 @@ import {
   type VibeReviewNextItem,
   type VibeSchedulerStep,
 } from "./VibeBoards.ts";
+import {
+  type ComputerWait,
+  computerWaitAttemptMs,
+  currentComputerWait,
+  endComputerWait,
+  restComputerWait,
+  VIBE_RUNNER_ATTEMPTS_AT_ONCE,
+} from "./computerWaits.ts";
 import {
   branchHasCommit,
   buildVibeGroupCandidate,
@@ -408,6 +416,7 @@ import {
   ownerSteeringFromNotes,
   vibeAdvisorStartPrompt,
   vibeAdvisorStuckPrompt,
+  deployAttemptRule,
   vibeDeployAgentNudgePrompt,
   vibeDeployAgentPrompt,
   vibeDeployAgentResumePrompt,
@@ -469,17 +478,6 @@ export const VIBE_MERGE_WAIT_NOTE_MS = 60_000;
 export { VIBE_MERGE_STALL_MS };
 /** Consecutive failed merge steps before the item goes to Needs you with the error. */
 export const VIBE_MERGE_STEP_FAILURE_LIMIT = 3;
-
-/**
- * How long an item waits before it asks a verification gate that gave no
- * answer again. It doubles up to the maximum, so a busy computer is not made
- * busier. After `VIBE_MERGE_WAIT_NOTE_MS` one note names the wait, and after
- * `VIBE_MERGE_STALL_MS` the owner is asked.
- */
-export const VIBE_RUNNER_RETRY_MS = 15_000;
-export const VIBE_RUNNER_RETRY_MAX_MS = 5 * 60_000;
-/** Unanswered attempts before the owner is asked, so one after a sleep is not enough. */
-const VIBE_RUNNER_WAIT_MIN_ATTEMPTS = 5;
 
 /** Why a merging item's step returned without moving its merge forward. */
 type VibeMergeWaitReason =
@@ -671,9 +669,10 @@ const parsePrefixedSharedRecoveryAttempt = (
 const VIBE_REVIEW_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-shared-recovery:`;
 const VIBE_DEPLOY_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-shared-recovery:`;
 const VIBE_DEPLOY_CRASH_RESUME_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-crash-resume:`;
-const VIBE_DEPLOY_SHARED_RECOVERY =
+const vibeDeploySharedRecovery = (attempt: string) =>
   sharedReplyMissingLead +
-  " Continue the deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.";
+  " Continue the deployment in this thread. Check persisted history, live state, and your deploy workflow's resume/idempotency check first. Never repeat an already-triggered install or `vibe_submit_deploy_result`. Finish any remaining work, then call `vibe_submit_deploy_result` once and end with AGENT_STOP.\n" +
+  deployAttemptRule(attempt);
 const VIBE_RELEASE_SHARED_RECOVERY_PREFIX = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release-shared-recovery:`;
 const VIBE_RELEASE_SHARED_RECOVERY =
   sharedReplyMissingLead +
@@ -982,6 +981,7 @@ export const make = Effect.gen(function* () {
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry);
   const connectedComputers = yield* Effect.serviceOption(VibeConnectedComputers);
   const store = boards.store;
+  const computerWaits = yield* boards.computerWaits;
   const started = yield* Ref.make(false);
   /** A turn that ended before this with no recorded cause was cut short by the restart. */
   const schedulerStartedAt = yield* Clock.currentTimeMillis;
@@ -1411,18 +1411,6 @@ export const make = Effect.gen(function* () {
   const reviewHeldThisStep = new Set<VibeItemId>();
   /** Projects the last pickup found removed. Their items keep a slot but run nothing. */
   let removedProjects: ReadonlySet<string> = new Set();
-  /** Per item: how long its verification gate has given no answer, and when to ask again. */
-  const runnerWaits = new Map<
-    VibeItemId,
-    {
-      /** The hand-in, review or merge that waits; any other starts its own wait. */
-      readonly key: string;
-      readonly sinceMs: number;
-      readonly attempts: number;
-      readonly retryAtMs: number;
-      readonly noted: boolean;
-    }
-  >();
   const MAX_DONE_SETTLE_ATTEMPTS = 5;
   const VIBE_ARCHIVED_CHAT_SUMMARY_MAX_LENGTH = 1_200;
 
@@ -2051,104 +2039,61 @@ export const make = Effect.gen(function* () {
       );
     });
 
-  const runnerWaitKey = (item: VibeItemRecord) =>
-    JSON.stringify([item.status, item.submittedAt, item.activeReviewId]);
-
-  /**
-   * Asks the owner about a gate that stayed unanswered. The item keeps its
-   * review, grades and round, so Retry repeats the same check.
-   */
-  const pauseForBusyComputer = Effect.fn("VibeScheduler.pauseForBusyComputer")(function* (
-    item: VibeItemRecord,
-    waitedMs: number,
-  ) {
-    const resumeStatus: VibeAttentionResumeStatus | null =
-      item.status === "reviewing" ? "reviewing" : item.status === "merging" ? "merging" : null;
-    const kept =
-      resumeStatus === "merging"
-        ? "The review still stands and nothing was merged."
-        : resumeStatus === "reviewing"
-          ? "The review and its grades are saved."
-          : "The finished work is saved.";
-    const message = `${VIBE_COMPUTER_BUSY_PREFIX} to check this item's verification receipts. Vibe tried for ${Math.round(waitedMs / 60_000)} minutes. ${kept} Close heavy programs or wait until it is quieter, then choose Retry now.`;
-    const saved = yield* boards
-      .withLock(
-        store.withTransaction(
-          Effect.gen(function* () {
-            const current = Option.getOrNull(yield* store.getItem(item.itemId));
-            if (current === null || runnerWaitKey(current) !== runnerWaitKey(item)) return null;
-            const review =
-              current.status === "reviewing" && current.activeReviewId !== null
-                ? Option.getOrNull(
-                    yield* store.getReview(VibeReviewId.make(current.activeReviewId)),
-                  )
-                : null;
-            if (review?.status === "running")
-              yield* store.saveReview({ ...review, status: "paused", completedAt: null });
-            const now = yield* nowIso;
-            const next: VibeItemRecord = {
-              ...current,
-              status: "needs-you",
-              attention: {
-                kind: "scheduler-timeout",
-                message,
-                at: now,
-                ...(resumeStatus === null ? {} : { resumeStatus }),
-              },
-              updatedAt: now,
-            };
-            yield* store.saveItem(next);
-            return next;
-          }),
-        ),
-      )
-      .pipe(Effect.mapError(storeFailure("pausing for a busy computer")));
-    if (saved === null) return;
-    yield* note(saved, `Needs you: ${message}`);
-    yield* boards.changed(item.projectId);
-  });
-
   /**
    * The verification gate gave no answer, which says nothing about the work:
-   * the item stays where it is and asks again later. One note names the wait,
-   * and only a gate that stays silent brings in the owner.
+   * the item stays at its step for as long as it takes. It then asks in the
+   * background, so it holds up no other item. One note names the wait.
    */
-  const waitForRunner = (item: VibeItemRecord) =>
+  const waitForComputer = (item: VibeItemRecord, gate: RunnerGateInput) =>
     Effect.gen(function* () {
       const nowMs = yield* Clock.currentTimeMillis;
-      const key = runnerWaitKey(item);
-      const prior = runnerWaits.get(item.itemId);
-      const wait = prior?.key === key ? prior : { sinceMs: nowMs, attempts: 0, noted: false };
-      const attempts = wait.attempts + 1;
+      const started = currentComputerWait(computerWaits, item) === undefined;
+      const wait = restComputerWait(computerWaits, item, gate, nowMs);
       const waitedMs = nowMs - wait.sinceMs;
-      if (waitedMs >= VIBE_MERGE_STALL_MS && attempts >= VIBE_RUNNER_WAIT_MIN_ATTEMPTS) {
-        yield* pauseForBusyComputer(item, waitedMs);
-        runnerWaits.delete(item.itemId);
-        return;
-      }
-      const noteNow = !wait.noted && waitedMs >= VIBE_MERGE_WAIT_NOTE_MS;
-      runnerWaits.set(item.itemId, {
-        key,
-        sinceMs: wait.sinceMs,
-        attempts,
-        retryAtMs:
-          nowMs +
-          Math.min(VIBE_RUNNER_RETRY_MAX_MS, VIBE_RUNNER_RETRY_MS * 2 ** Math.min(attempts - 1, 8)),
-        noted: wait.noted || noteNow,
-      });
       yield* Effect.logWarning("vibe.scheduler.runner-gate-unanswered", {
         itemId: item.itemId,
         status: item.status,
-        attempts,
+        attempts: wait.attempts,
         waitedMs,
       });
-      if (noteNow) {
+      if (!wait.noted && waitedMs >= VIBE_MERGE_WAIT_NOTE_MS) {
+        wait.noted = true;
         yield* note(
           item,
-          "This computer is busy, so checking the verification receipts is taking a while. Nothing is wrong with the work. Vibe keeps trying.",
+          "This computer is busy, so checking the verification receipts is taking a while. Nothing is wrong with the work. It carries on by itself once the check is done.",
         );
         yield* boards.changed(item.projectId);
+      } else if (started) {
+        yield* boards.changed(item.projectId);
       }
+    });
+
+  const computerChecks = yield* Semaphore.make(VIBE_RUNNER_ATTEMPTS_AT_ONCE);
+  /**
+   * Asks a waiting item's gate again without holding up the pass. The gate
+   * remembers what it worked out, so once this gets an answer the item's own
+   * step gets the same one at once and goes on.
+   */
+  const checkInBackground = (item: VibeItemRecord, wait: ComputerWait) =>
+    Effect.gen(function* () {
+      wait.phase = "checking";
+      const attempt = Effect.gen(function* () {
+        const answered = yield* runnerGateFor(wait.gate, computerWaitAttemptMs(wait)).pipe(
+          Semaphore.withPermits(computerChecks, 1),
+          Effect.as(true),
+          Effect.catchTag("RunnerGateUnanswered", () => Effect.succeed(false)),
+          // Any other failure is the step's to report.
+          Effect.catchDefect(() => Effect.succeed(true)),
+        );
+        // Accepted or moved on meanwhile.
+        if (wait.phase !== "checking" || computerWaits.get(item.itemId) !== wait) return;
+        wait.stop = undefined;
+        if (!answered) return yield* waitForComputer(item, wait.gate);
+        wait.phase = "answered";
+        yield* boards.wake;
+      });
+      const fiber = yield* Effect.forkDetach(attempt.pipe(Effect.ignoreCause({ log: true })));
+      wait.stop = () => fiber.interruptUnsafe();
     });
 
   const pauseForReviewerEdit = Effect.fn("VibeScheduler.pauseForReviewerEdit")(function* (
@@ -4592,7 +4537,11 @@ export const make = Effect.gen(function* () {
             other.workspaceKind === "worktree" &&
             !reviewsHeldForMemory.has(other.itemId),
         );
-        const [holder] = listPriorityPauseOrder(blocker, others, yield* Ref.get(inFlightItems));
+        const [holder] = listPriorityPauseOrder(
+          blocker,
+          others,
+          new Set([...(yield* Ref.get(inFlightItems)), ...computerWaits.keys()]),
+        );
         if (holder === undefined) return null;
         const swap = yield* store.withTransaction(
           boards.returnSwappedItem({
@@ -10856,16 +10805,25 @@ export const make = Effect.gen(function* () {
       // Neither do they let one ticket of a group merge without the others.
       if (record.status === "merging" && record.mergeGroupId != null) {
         if (!(yield* boards.admitGroupMerge(record.itemId))) return;
+      }
+      const wait = currentComputerWait(computerWaits, record);
+      if (wait !== undefined && wait.phase !== "answered") {
+        if (wait.phase === "resting" && (yield* Clock.currentTimeMillis) >= wait.retryAtMs) {
+          yield* checkInBackground(record, wait);
+        }
+        return;
+      }
+      if (record.status === "merging") {
+        // Read after the wait: the group's admission or an Accept while it waited changes the
+        // merge this pass listed.
         const latest = yield* store
           .getItem(record.itemId)
           .pipe(Effect.mapError(storeFailure("loading the item")));
         if (Option.isNone(latest) || latest.value.status !== "merging") return;
         record = latest.value;
       }
-      const runnerWait = runnerWaits.get(record.itemId);
-      if (runnerWait) {
-        if (runnerWait.key !== runnerWaitKey(record)) runnerWaits.delete(record.itemId);
-        else if ((yield* Clock.currentTimeMillis) < runnerWait.retryAtMs) return;
+      if (currentComputerWait(computerWaits, record) === undefined) {
+        endComputerWait(computerWaits, record.itemId);
       }
       if (
         record.mergePriority &&
@@ -10916,7 +10874,7 @@ export const make = Effect.gen(function* () {
           paused.kind === "low-disk" ? "low-disk" : "setup-failed",
           paused.message,
         );
-      const stepped = yield* Effect.gen(function* () {
+      const unanswered = yield* Effect.gen(function* () {
         switch (item.status) {
           case "working":
             yield* stepWorking(item, board, context);
@@ -10944,18 +10902,25 @@ export const make = Effect.gen(function* () {
             return;
         }
       }).pipe(
-        Effect.as("done" as const),
-        Effect.catchTag("RunnerGateUnanswered", () => Effect.succeed("unanswered" as const)),
+        Effect.as(null),
+        Effect.catchTag("RunnerGateUnanswered", ({ input }) => Effect.succeed(input)),
       );
       if (!reviewHeldThisStep.has(item.itemId)) yield* endReviewMemoryHold(item);
-      if (stepped === "unanswered") {
+      if (unanswered !== null) {
         // The step had the merge lock, so any earlier merge wait is over.
         mergeWaits.delete(item.itemId);
-        yield* waitForRunner(item);
-      } else if (!mergeWaitedThisStep.has(item.itemId)) {
-        runnerWaits.delete(item.itemId);
+        yield* waitForComputer(item, unanswered);
       }
     }).pipe(
+      // A step that did not have to wait again has ended the wait, however it went.
+      Effect.ensuring(
+        Effect.suspend(() => {
+          const wait = computerWaits.get(loaded.itemId);
+          if (wait?.phase !== "answered") return Effect.void;
+          endComputerWait(computerWaits, loaded.itemId);
+          return boards.changed(loaded.projectId);
+        }),
+      ),
       Effect.withSpan("VibeScheduler.stepItem", {
         attributes: {
           itemId: loaded.itemId,
@@ -11308,9 +11273,11 @@ export const make = Effect.gen(function* () {
                 ...(yield* store.listProjectItemsByStatus(projectId, ["working", "reviewing"])),
               );
             }
-            // An item started in this very pass has no chat to stop yet.
+            // An item started in this very pass has no chat to stop yet, and one that waits for
+            // the computer has no slot to give.
             const busy = new Set<VibeItemId>([
               ...(yield* Ref.get(inFlightItems)),
+              ...computerWaits.keys(),
               ...started.map(({ item }) => item.itemId),
             ]);
             return listPriorityPauseOrder(run, items, busy);
@@ -12609,6 +12576,13 @@ export const make = Effect.gen(function* () {
       // gate says; an open question shows there as the Question tag.
       for (const item of items) {
         if (item.attention?.kind === "owner-question") yield* returnOwnerQuestionToLane(item);
+        // Older versions also parked items here when the computer was too busy to check them.
+        // One that cannot go back yet is tried again on the next pass.
+        if (isVibeComputerBusyPause(item)) {
+          yield* boards
+            .resumeComputerBusyPause(item.itemId)
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
       }
       // Active auto-recovery reconciliation: if a paused/interrupted/stalled
       // item's Builder, Advisor, Reviewer, or Release chat is already actively
@@ -13897,6 +13871,7 @@ export const make = Effect.gen(function* () {
       projectTitle: context.title,
       workspaceRoot,
       releaseId: release.releaseId,
+      attempt: vibeDeployAttempt(release),
       releaseVersion: release.deployedCommit
         ? displayDeployRef(release.releaseVersion?.slice(0, 160) ?? null)
         : (release.releaseVersion ?? null),
@@ -14680,7 +14655,7 @@ export const make = Effect.gen(function* () {
               commandId: `vibe-deploy-reattach:${deployThreadId}:${randomSuffix()}`,
               threadId: deployThreadId,
               messageId: reattachMsgId,
-              text: "A verified surviving deploy worker for this deploy and commit is still running after a host interruption. Reattach to that existing worker without launching a duplicate deployment, wait for its final status, then call `vibe_submit_deploy_result` and end with AGENT_STOP.",
+              text: `A verified surviving deploy worker for this deploy and commit is still running after a host interruption. Reattach to that existing worker without launching a duplicate deployment, wait for its final status, then call \`vibe_submit_deploy_result\` and end with AGENT_STOP.\n${deployAttemptRule(vibeDeployAttempt(release))}`,
               modelSelection: deployModel,
               stillCurrent: deployAttemptCurrent(release),
             }).pipe(Effect.result);
@@ -14970,7 +14945,7 @@ export const make = Effect.gen(function* () {
             commandId: `vibe-deploy-shared-recovery:${deployThreadId}:attempt-${nextAttempt}:${randomSuffix()}`,
             threadId: deployThreadId,
             messageId: recoveryMsgId,
-            text: VIBE_DEPLOY_SHARED_RECOVERY,
+            text: vibeDeploySharedRecovery(vibeDeployAttempt(release)),
             modelSelection: deployModel,
             stillCurrent: deployAttemptCurrent(release),
           }).pipe(Effect.result);
@@ -15089,7 +15064,7 @@ export const make = Effect.gen(function* () {
           commandId: `vibe-deploy-nudge:${deployThreadId}:${randomSuffix()}`,
           threadId: deployThreadId,
           messageId: nudgeId,
-          text: vibeDeployAgentNudgePrompt(),
+          text: vibeDeployAgentNudgePrompt(vibeDeployAttempt(release)),
           modelSelection: deployModel,
           stillCurrent: deployAttemptCurrent(release),
         }).pipe(Effect.result);
@@ -15515,8 +15490,8 @@ export const make = Effect.gen(function* () {
     for (const itemId of mergeStepFailures.keys()) {
       if (!activeItemIds.has(itemId)) mergeStepFailures.delete(itemId);
     }
-    for (const itemId of runnerWaits.keys()) {
-      if (!activeItemIds.has(itemId)) runnerWaits.delete(itemId);
+    for (const itemId of computerWaits.keys()) {
+      if (!activeItemIds.has(itemId)) endComputerWait(computerWaits, itemId);
     }
     for (const [itemId, projectId] of reviewsHeldForMemory) {
       if (!activeItemIds.has(itemId)) yield* endReviewMemoryHold({ itemId, projectId });
@@ -15713,6 +15688,11 @@ export const make = Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
       if (!shouldStart) return;
       yield* Effect.addFinalizer(() => Ref.set(started, false));
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const itemId of computerWaits.keys()) endComputerWait(computerWaits, itemId);
+        }),
+      );
       const platform = yield* HostProcessPlatform;
       yield* Effect.acquireRelease(
         Effect.sync(() => watchProcessShutdown(platform)),

@@ -37,6 +37,7 @@ const fixture = vi.hoisted(() => ({
   acknowledgeCommand: vi.fn(async () => ({ _tag: "Success" })),
   resumePausedCommand: vi.fn(async () => ({ _tag: "Success" })),
   stopPausedCommand: vi.fn(async () => ({ _tag: "Success" })),
+  markDeployedCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   lastChatMarkdownProps: null as Record<string, unknown> | null,
 }));
@@ -74,6 +75,7 @@ vi.mock("../../state/vibe", () => ({
     updateBoard: { _tag: "updateBoard" },
     deployRelease: { _tag: "deployRelease" },
     acknowledgeDeployFailure: { _tag: "acknowledgeDeployFailure" },
+    markReleaseDeployed: { _tag: "markReleaseDeployed" },
     resumePausedDeploy: { _tag: "resumePausedDeploy" },
     stopPausedDeploy: { _tag: "stopPausedDeploy" },
   },
@@ -84,6 +86,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (command === "vibe-test-path-exists") return fixture.browseRequest;
     const tag = (command as { _tag?: string } | undefined)?._tag;
     if (tag === "acknowledgeDeployFailure") return fixture.acknowledgeCommand;
+    if (tag === "markReleaseDeployed") return fixture.markDeployedCommand;
     if (tag === "resumePausedDeploy") return fixture.resumePausedCommand;
     if (tag === "stopPausedDeploy") return fixture.stopPausedCommand;
     return fixture.noopCommand;
@@ -2565,6 +2568,254 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
       container.remove();
     }
+  });
+
+  describe("Mark as deployed", () => {
+    const markable: VibeReleaseHistoryEntry = { ...FAILED_RELEASE, canMarkDeployed: true };
+
+    const openDialog = async (
+      tab: "deploy" | "history",
+      entry: VibeReleaseHistoryEntry,
+      attempts: VibeDeployAttemptsPage["attempts"] = [],
+    ) => {
+      const pageAtom = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage, never>>(
+        AsyncResult.success({ releases: [entry], next: null }),
+      );
+      fixture.releaseHistoryAtom.mockImplementation(() => pageAtom);
+      const attemptsAtom = Atom.make(
+        AsyncResult.success<VibeDeployAttemptsPage>({ attempts, nextBeforeAttemptId: null }),
+      );
+      fixture.deployAttemptsAtom.mockImplementation(() => attemptsAtom);
+      const registry = AtomRegistry.make();
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      const render = (current: VibeReleaseHistoryEntry) =>
+        act(async () => {
+          registry.set(pageAtom, AsyncResult.success({ releases: [current], next: null }));
+          root.render(
+            <RegistryContext.Provider value={registry}>
+              <TooltipProvider>
+                <VibeReleaseDialog
+                  open
+                  initialTab={tab}
+                  deployMode="manual"
+                  deployPrompt="Run deploy verification."
+                  recentReleases={[current]}
+                  failedDeployTotal={current.deployStatus === "failed" ? 1 : 0}
+                  onOpenChange={() => {}}
+                  environmentId={ENV_ID}
+                  projectId={PROJECT_ID}
+                  projectTitle="Acme Demo"
+                  workspaceRoot="/Users/me/acme"
+                  releaseApproval="manual"
+                />
+              </TooltipProvider>
+            </RegistryContext.Provider>,
+          );
+        });
+      await render(entry);
+      return {
+        render,
+        row: () => document.body.querySelector<HTMLElement>("[data-slot='release-history-row']")!,
+        trigger: () =>
+          document.body.querySelector<HTMLButtonElement>(
+            'button[aria-label="Mark as deployed: merge v2.0.0"]',
+          ),
+        confirmation: () =>
+          document.body.querySelector<HTMLElement>("[data-testid='vibe-mark-deployed-dialog']"),
+        press: (scope: HTMLElement, label: string) =>
+          act(async () => {
+            [...scope.querySelectorAll<HTMLButtonElement>("button")]
+              .find((button) => button.textContent?.trim() === label)!
+              .click();
+          }),
+        unmount: async () => {
+          await act(async () => root.unmount());
+          container.remove();
+        },
+      };
+    };
+
+    beforeEach(() => {
+      fixture.markDeployedCommand.mockReset();
+      fixture.markDeployedCommand.mockResolvedValue({ _tag: "Success" });
+      fixture.noopCommand.mockClear();
+    });
+
+    it.each(["deploy", "history"] as const)(
+      "records the failed attempt on screen from the %s tab after one confirmation",
+      async (tab) => {
+        const commit = "c".repeat(40);
+        const dialog = await openDialog(tab, { ...markable, deployedCommit: commit });
+        try {
+          await act(async () => dialog.trigger()!.click());
+          const confirmation = dialog.confirmation()!;
+          expect(confirmation.textContent).toContain("Mark v2.0.0 as deployed?");
+          expect(confirmation.textContent).toContain(commit);
+          expect(confirmation.textContent).not.toContain("wasn't recorded");
+          expect(confirmation.textContent).toContain("Nothing is deployed and no agent starts.");
+          expect(confirmation.textContent).toContain("open recovery item, that is marked done");
+          expect(fixture.markDeployedCommand).not.toHaveBeenCalled();
+
+          const note = confirmation.querySelector("textarea")!;
+          expect(confirmation.querySelector(`label[for="${note.id}"]`)?.textContent).toBe(
+            "Note (optional)",
+          );
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+              note,
+              "  Checked the version page.  ",
+            );
+            note.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+          await act(async () => {
+            const confirm = [...confirmation.querySelectorAll<HTMLButtonElement>("button")].find(
+              (button) => button.textContent?.trim() === "Mark as deployed",
+            )!;
+            confirm.click();
+            confirm.click();
+          });
+          expect(fixture.markDeployedCommand).toHaveBeenCalledTimes(1);
+          expect(fixture.markDeployedCommand).toHaveBeenCalledWith({
+            environmentId: ENV_ID,
+            input: {
+              projectId: PROJECT_ID,
+              releaseId: markable.releaseId,
+              deployCompletedAt: markable.deployCompletedAt,
+              deployThreadId: markable.deployThreadId,
+              note: "Checked the version page.",
+            },
+          });
+          expect(fixture.noopCommand).not.toHaveBeenCalled();
+          expect(dialog.confirmation()).toBeNull();
+        } finally {
+          await dialog.unmount();
+        }
+      },
+    );
+
+    it("lists landed commits without naming one as deployed when the attempt had no pin", async () => {
+      const dialog = await openDialog("history", markable);
+      try {
+        await act(async () => dialog.trigger()!.click());
+        const text = dialog.confirmation()!.textContent;
+        expect(text).toContain("Landed commits");
+        expect(text).toContain("abcdef12");
+        expect(text).toContain("The exact commit this deploy built from wasn't recorded.");
+        await dialog.press(dialog.confirmation()!, "Cancel");
+        expect(dialog.confirmation()).toBeNull();
+        expect(fixture.markDeployedCommand).not.toHaveBeenCalled();
+      } finally {
+        await dialog.unmount();
+      }
+    });
+
+    it("keeps the confirmation open with the server's reason when it refuses", async () => {
+      fixture.markDeployedCommand.mockResolvedValue({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("A newer deploy of this target (v2.0.1) is running.")),
+      });
+      const dialog = await openDialog("history", markable);
+      try {
+        await act(async () => dialog.trigger()!.click());
+        await dialog.press(dialog.confirmation()!, "Mark as deployed");
+        expect(dialog.confirmation()!.querySelector("[role='alert']")?.textContent).toBe(
+          "A newer deploy of this target (v2.0.1) is running.",
+        );
+      } finally {
+        await dialog.unmount();
+      }
+    });
+
+    it("is not offered unless the server allows it", async () => {
+      const dialog = await openDialog("history", FAILED_RELEASE);
+      try {
+        expect(dialog.row().textContent).toContain("Retry Deploy");
+        expect(dialog.trigger()).toBeNull();
+      } finally {
+        await dialog.unmount();
+      }
+    });
+
+    it("shows the original failure, then who recorded the deploy and when", async () => {
+      const corrected: VibeReleaseHistoryEntry = {
+        ...FAILED_RELEASE,
+        deployStatus: "succeeded",
+        deployError: null,
+        deployCompletedAt: "2026-12-11T09:00:00.000Z",
+        deployCorrection: {
+          failedAt: FAILED_RELEASE.deployCompletedAt,
+          error: "Solla lost the Deploy Agent.",
+          recordedAt: "2026-12-11T09:00:00.000Z",
+          recordedBy: "owner",
+          note: "Checked the version page.",
+        },
+      };
+      const dialog = await openDialog("history", corrected);
+      try {
+        const text = dialog.row().textContent!;
+        expect(text).toContain("Deployed");
+        expect(text).toContain("Marked failed");
+        expect(text).not.toContain("Completed");
+        expect(text).toContain("Original failure");
+        expect(text).toContain("Solla lost the Deploy Agent.");
+        expect(dialog.row().querySelector("[data-slot='deploy-correction']")?.textContent).toMatch(
+          /^Recorded as deployed .+ by the owner: Checked the version page\.$/u,
+        );
+        expect(text.indexOf("Original failure")).toBeLessThan(text.indexOf("Recorded as deployed"));
+        // It can still be deployed again.
+        expect(text).toContain("Redeploy");
+
+        await dialog.render({
+          ...corrected,
+          deployCorrection: {
+            ...corrected.deployCorrection!,
+            recordedBy: "deploy-agent",
+            note: null,
+          },
+        });
+        expect(dialog.row().querySelector("[data-slot='deploy-correction']")?.textContent).toMatch(
+          / by the Deploy Agent\.$/u,
+        );
+      } finally {
+        await dialog.unmount();
+      }
+    });
+
+    it("keeps the correction on a previous attempt after the merge is deployed again", async () => {
+      const dialog = await openDialog(
+        "history",
+        { ...FAILED_RELEASE, hasPreviousDeployAttempts: true },
+        [
+          {
+            attemptId: NonNegativeInt.make(1),
+            deployStatus: "succeeded",
+            deployThreadId: null,
+            deploySummary: null,
+            deployError: null,
+            deployStartedAt: "2026-12-09T10:06:00.000Z",
+            deployCompletedAt: "2026-12-09T12:00:00.000Z",
+            deployFailureAcknowledgedAt: null,
+            deployCorrection: {
+              failedAt: "2026-12-09T10:07:00.000Z",
+              error: "First failure.",
+              recordedAt: "2026-12-09T12:00:00.000Z",
+              recordedBy: "owner",
+              note: null,
+            },
+          },
+        ],
+      );
+      try {
+        await dialog.press(dialog.row(), "Previous deploy attempts");
+        const text = dialog.row().textContent!;
+        expect(text).toContain("First failure.");
+        expect(text).toMatch(/Recorded as deployed .+ by the owner\./u);
+      } finally {
+        await dialog.unmount();
+      }
+    });
   });
 
   it("uses server-computed supersededByDeploy across paginated history, Deploy failures, focused/held views, and redeploy-in-progress without flicker", async () => {

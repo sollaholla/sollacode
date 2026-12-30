@@ -526,6 +526,11 @@ describe("what a row says an item is waiting on", () => {
       "Its schedule, which is paused",
     ],
     [
+      "time on a busy computer",
+      { status: "merging", computerWait: { since: "2026-12-09T23:48:00.000Z" } },
+      "Waiting for this computer to have time to check the work. It will carry on by itself. Waiting 12 min.",
+    ],
+    [
       "nothing, once finished",
       { status: "done", spaceWait: { message: "x", neededBytes: null, freeBytes: null } },
       undefined,

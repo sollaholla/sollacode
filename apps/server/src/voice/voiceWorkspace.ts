@@ -96,6 +96,7 @@ export function ticketWaitsFor(item: VibeItem, stuck?: VibeStuckWait): string | 
   if (isVibeWaitingForMergeGroup(item)) return clip(describeVibeMergeGroup(item), 200);
   if (item.resourceWait?.state === "waiting")
     return `${item.resourceWait.resource}, number ${item.resourceWait.position} in line`;
+  if (item.computerWait) return "this computer to have time to check it, then it goes on by itself";
   return item.spaceWait === undefined ? null : "free disk space";
 }
 

@@ -173,6 +173,7 @@ import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { usePendingActionGuard } from "./usePendingActionGuard";
 import { VibeBlockerTag } from "./VibeBlockerTag";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeMarkDeployedDialog } from "./VibeMarkDeployedDialog";
 import { resolveDeployRecoveryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
 import { VibeRoleChatButtonContent, VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
@@ -214,6 +215,7 @@ import {
   vibeWaitBadgeLabel,
   VibeWaitSection,
 } from "./VibeItemWait";
+import { announceVibeComputerCheck, VibeComputerWaitSection } from "./VibeComputerWait";
 import { VibeContainedInSection } from "./VibeContainedIn";
 import { VibeMergeGroupSection } from "./VibeMergeGroup";
 import { VibeMergeHoldSection } from "./VibeMergeHold";
@@ -344,6 +346,9 @@ function statusMeta(
         className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
       };
     case "merging":
+      if (item.computerWait && !mergeHeld) {
+        return { label: "Waiting to merge", className: "bg-muted text-muted-foreground" };
+      }
       return mergeHeld
         ? {
             label: "Waiting to merge",
@@ -619,6 +624,7 @@ function VibeReviewCard({
   markdownCwd,
   review,
   defaultExpanded,
+  waitsForComputer,
   canAccept,
   acceptDisabledReason,
   acceptTooltip,
@@ -628,6 +634,8 @@ function VibeReviewCard({
   readonly markdownCwd: string | undefined;
   readonly review: VibeReview;
   readonly defaultExpanded: boolean;
+  /** The round is open only because its ticket waits for a busy computer. */
+  readonly waitsForComputer: boolean;
   readonly canAccept: boolean;
   readonly acceptDisabledReason?: string | null | undefined;
   readonly acceptTooltip?: string | undefined;
@@ -653,21 +661,25 @@ function VibeReviewCard({
     canAccept &&
     onAcceptReview !== undefined &&
     hasGrades &&
-    review.status !== "running" &&
     review.status !== "invalid" &&
-    review.status !== "paused";
+    (waitsForComputer || (review.status !== "running" && review.status !== "paused"));
 
-  const statusLabel = review.status === "invalid" ? "interrupted" : review.status;
-  const statusIcon =
-    review.status === "passed" ? (
-      <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
-    ) : review.status === "paused" ? (
-      <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
-    ) : review.status === "invalid" ? (
-      <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-    ) : review.status === "failed" ? (
-      <XCircleIcon className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
-    ) : null;
+  const statusLabel = waitsForComputer
+    ? "waiting"
+    : review.status === "invalid"
+      ? "interrupted"
+      : review.status;
+  const statusIcon = waitsForComputer ? (
+    <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+  ) : review.status === "passed" ? (
+    <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
+  ) : review.status === "paused" ? (
+    <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+  ) : review.status === "invalid" ? (
+    <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+  ) : review.status === "failed" ? (
+    <XCircleIcon className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
+  ) : null;
 
   const headerContent = (
     <>
@@ -926,6 +938,7 @@ export function VibeItemDetailPanel({
   item,
   onKeepWorktreeChange,
   savingRetention,
+  nowMs,
   activationHold,
   stuckWait,
   onUnblock,
@@ -968,6 +981,8 @@ export function VibeItemDetailPanel({
   readonly item: VibeItem;
   readonly onKeepWorktreeChange?: ((keep: boolean) => void) | undefined;
   readonly savingRetention?: boolean;
+  /** The board's clock. Set only while the item shows a time that moves. */
+  readonly nowMs?: number | undefined;
   readonly activationHold?: string | null;
   /** Set while nothing on the board will end this item's wait by itself. */
   readonly stuckWait?: VibeStuckCardWait | undefined;
@@ -1142,6 +1157,18 @@ export function VibeItemDetailPanel({
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const inspectReleaseButtonRef = useRef<HTMLButtonElement>(null);
   const deployHistoryButtonRef = useRef<HTMLButtonElement>(null);
+  const markDeployedButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [markDeployedEntry, setMarkDeployedEntry] = useState<VibeReleaseHistoryEntry | null>(null);
+  // The button goes away once the deploy is recorded, so focus moves on to its neighbour.
+  const bindMarkDeployedButton = useCallback((button: HTMLButtonElement | null) => {
+    markDeployedButtonRef.current = button;
+    return () => {
+      markDeployedButtonRef.current = null;
+      if (button !== null && document.activeElement === button) {
+        deployHistoryButtonRef.current?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
   const setPanelRef = useCallback((node: HTMLElement | null) => {
     panelRef.current = node;
   }, []);
@@ -1466,6 +1493,13 @@ export function VibeItemDetailPanel({
       }),
     [heldDeployReleaseIds, recentReleases],
   );
+  /** The failed deploy this item repairs, while the owner can still record it as deployed. */
+  const markableRelease =
+    item.deployRecovery && !item.deployRecovery.capacityHold && item.status !== "done"
+      ? recentReleases?.find(
+          (entry) => entry.releaseId === item.deployRecovery?.releaseId && entry.canMarkDeployed,
+        )
+      : undefined;
   const abandonsDeploy = heldDeployLabels.length > 0;
   const deleteConsequence = !item.worktreePath
     ? null
@@ -2130,6 +2164,8 @@ export function VibeItemDetailPanel({
               ? failure.message
               : "Could not retry this item.",
           );
+        } else if (item.computerWait) {
+          announceVibeComputerCheck(item);
         }
       } finally {
         setSaving(false);
@@ -3364,6 +3400,15 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
+          {item.computerWait ? (
+            <VibeComputerWaitSection
+              wait={item.computerWait}
+              nowMs={nowMs ?? Date.now()}
+              disabled={saving}
+              onRetry={() => void handleRetry()}
+            />
+          ) : null}
+
           {item.spaceWait ? (
             <section
               aria-label="Waiting to start"
@@ -3546,6 +3591,18 @@ export function VibeItemDetailPanel({
                     <VibeRoleChatButtonContent role="deploy">
                       Open Deploy chat
                     </VibeRoleChatButtonContent>
+                  </Button>
+                ) : null}
+                {markableRelease ? (
+                  <Button
+                    ref={bindMarkDeployedButton}
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    className={detailActionNeutralClass}
+                    onClick={() => setMarkDeployedEntry(markableRelease)}
+                  >
+                    Mark as deployed
                   </Button>
                 ) : null}
               </div>
@@ -4356,6 +4413,11 @@ export function VibeItemDetailPanel({
                             markdownCwd={markdownCwd}
                             review={review}
                             defaultExpanded={index === 0}
+                            waitsForComputer={
+                              item.computerWait !== undefined &&
+                              item.computerWait.agentRunning !== true &&
+                              (review.status === "running" || review.status === "paused")
+                            }
                             canAccept={reviewAcceptable}
                             acceptDisabledReason={acceptHeld ? effectiveAcceptHold : null}
                             acceptTooltip={reviewAcceptOutcome?.buttonTooltip}
@@ -4731,6 +4793,15 @@ export function VibeItemDetailPanel({
           </div>
         ) : null}
       </Surface>
+
+      {markDeployedEntry ? (
+        <VibeMarkDeployedDialog
+          environmentId={environmentId}
+          entry={markDeployedEntry}
+          finalFocus={() => markDeployedButtonRef.current ?? deployHistoryButtonRef.current}
+          onClose={() => setMarkDeployedEntry(null)}
+        />
+      ) : null}
 
       <Dialog
         open={effectivePendingAcceptReview !== null}

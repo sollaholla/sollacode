@@ -104,6 +104,23 @@ environment because the selected connection already determines its authority bou
     `remoteMessagesRoute.ts` there sends it when a `sync` registers a route where
     none was active, and when a `revoke` removes one. It goes out after the
     transaction commits, because the engine writes on the same connection.
+    - Those two replies carry `textingNudge: true`. It means that build tells
+      agents, not that a note was sent, so a stopped agent settles the change
+      too. A reply without it comes from a build that is too old.
+    - The Mac keeps `note` on the saved route (`RemoteMessagesBridge.ts`) until a
+      reply with the flag arrives: `waiting` before any answer, `outdated` after
+      one without the flag. The overview passes it on as `textingNote`. Routes
+      saved before this existed have none, and show nothing.
+    - `poll` repeats the `revoke` of every turned-off route that has a `note`,
+      also while Messages is paused, one request at a time per computer and
+      without holding `lock`. While an active route has one, its `sync` sends
+      `announce`, which asks for the note again; the command id keeps it single.
+    - Turning texting on always makes a new route, and `replaces` names the
+      agent's earlier ones. The other computer swaps them in one transaction
+      without an "off" note, so a turn-off that never arrived is cancelled, and
+      a late `revoke` of an old route finds nothing. A build that ignores
+      `replaces` turns the new route away; the Mac then revokes the old ones and
+      registers again.
     - Message ids start with `texting-enabled:` or `texting-disabled:`, which
       clients fold into chips. A local id ends in a new UUID for each flip. A
       remote one ends in the route id, so repeated registrations are

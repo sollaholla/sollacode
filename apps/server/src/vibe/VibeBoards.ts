@@ -124,6 +124,7 @@ import {
   type VibeClearDoneResult,
   type VibeDeployAttemptsInput,
   type VibeDeployAttemptsPage,
+  type VibeDeployCorrectionSource,
   type VibeDeployStopIntent,
   type VibeDisciplineGrade,
   type VibeReviewEvidence,
@@ -160,6 +161,7 @@ import {
   type VibeReleaseAcknowledgeDeployFailureInput,
   type VibeReleaseDeployInput,
   type VibeReleaseHistoryEntry,
+  type VibeReleaseMarkDeployedInput,
   type VibeResumePausedDeployInput,
   type VibeStopPausedDeployInput,
   type VibeReleaseHistoryInput,
@@ -206,6 +208,12 @@ import {
   type VibeMergeGroup,
   type VibeMergeGroupedItem,
 } from "@t3tools/contracts";
+import {
+  type ComputerWait,
+  type ComputerWaits,
+  currentComputerWait,
+  endComputerWait,
+} from "./computerWaits.ts";
 import { deployComputerLabel, VibeConnectedComputers } from "./connectedDeploys.ts";
 import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
@@ -430,6 +438,7 @@ import * as DateTime from "effect/DateTime";
 import * as Ref from "effect/Ref";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -492,6 +501,8 @@ import {
   VibeStore,
   VIBE_PAUSE_COMMAND_PREFIX,
   type VibeActiveDeploySummary,
+  type VibeDeployFailureSource,
+  type VibeStartedDeployAttempt,
   type VibeDeployExecution,
   type VibeAutoIntakeRunRecord,
   type VibeCarryCandidate,
@@ -1427,6 +1438,14 @@ export interface VibeBoardsShape {
     stage: VibeSpaceWaitStage,
     wait: Omit<WorktreePause, "kind"> | null,
   ) => Effect.Effect<void>;
+  /** The items that wait for this computer to have time to check their work. */
+  readonly computerWaits: Effect.Effect<ComputerWaits>;
+  /**
+   * Returns an item an older version sent to Needs you for a busy computer to the step it was
+   * at, where it goes on by itself. It runs no agent, so it needs no free slot and passes a
+   * board's hold; the item's own step still waits for that. False when the item cannot move yet.
+   */
+  readonly resumeComputerBusyPause: (itemId: VibeItemId) => Effect.Effect<boolean, VibeError>;
   /** Replaces the waits of a board's queued items; `null` keeps an item's current one. */
   readonly syncQueuedSpaceWaits: (
     projectId: ProjectId,
@@ -1511,6 +1530,13 @@ export interface VibeBoardsShape {
   ) => Effect.Effect<VibeDeployAttemptsPage, VibeError>;
   readonly acknowledgeDeployFailure: (
     input: VibeReleaseAcknowledgeDeployFailureInput,
+  ) => Effect.Effect<VibeReleaseHistoryEntry, VibeError>;
+  /**
+   * Records a deploy that was marked failed as deployed, on the owner's word that its release
+   * is live. Nothing is deployed and no provider turn starts.
+   */
+  readonly markReleaseDeployed: (
+    input: VibeReleaseMarkDeployedInput,
   ) => Effect.Effect<VibeReleaseHistoryEntry, VibeError>;
   readonly resumePausedDeploy: (
     input: VibeResumePausedDeployInput,
@@ -1597,9 +1623,14 @@ export interface VibeBoardsShape {
   ) => Effect.Effect<void, VibeError>;
   /** Clears unconfirmed pending-interrupt holds after the person verifies the chats are stopped. */
   readonly clearInterruptHold: (projectId: ProjectId) => Effect.Effect<void, VibeError>;
-  /** MCP: the Deploy Agent submits the final outcome of a release deployment. */
+  /**
+   * MCP: the Deploy Agent submits the final outcome of a release deployment. After Solla itself
+   * marked the attempt failed, a `succeeded` that names that same `attempt` still corrects it.
+   */
   readonly submitDeployResult: (input: {
     readonly threadId: ThreadId;
+    /** The attempt named in the deploy prompt, see `vibeDeployAttempt`. */
+    readonly attempt?: string | undefined;
     readonly status: "succeeded" | "failed";
     readonly summary: string;
     readonly error?: string | undefined;
@@ -1619,6 +1650,7 @@ export interface VibeBoardsShape {
   >;
   readonly readLeaseTurn: ReadLeaseTurn;
   readonly blockerCanGoOn: NonNullable<LeaseReaders["blockerCanGoOn"]>;
+  readonly waitsForComputer: NonNullable<LeaseReaders["waitsForComputer"]>;
   /** Called under the board lock when a transient failure clears. */
   readonly saveResumedBuilder: (item: VibeItemRecord) => Effect.Effect<void, VibeError>;
   /** Reconciles host-wide FIFO resource leases against item states and the process registry. */
@@ -2260,6 +2292,9 @@ function compactOverflowRelease(release: VibeReleaseHistoryEntry, index: number)
         landedCommits: [],
         deploySummary: null,
         deployError: null,
+        ...(release.deployCorrection
+          ? { deployCorrection: { ...release.deployCorrection, error: null, note: null } }
+          : {}),
       };
 }
 
@@ -2369,6 +2404,7 @@ export function toVibeReleaseHistoryEntry(
     /** Label of the newer deployed release, used when no retirement label was persisted. */
     readonly supersededBy?: string | null | undefined;
     readonly blockedByNewerDeploy?: boolean | undefined;
+    readonly canMarkDeployed?: boolean | undefined;
   },
 ): VibeReleaseHistoryEntry {
   // Rows retired before the label was persisted fall back to the stable carrier, then to
@@ -2457,6 +2493,10 @@ export function toVibeReleaseHistoryEntry(
           deployAbandonNote: record.deployAbandonNote ?? null,
         }
       : {}),
+    ...(record.deployStatus === "succeeded" && record.deployCorrection
+      ? { deployCorrection: record.deployCorrection }
+      : {}),
+    ...(options?.canMarkDeployed ? { canMarkDeployed: true } : {}),
     ...(options?.supersededByDeploy !== undefined
       ? { supersededByDeploy: options.supersededByDeploy }
       : {}),
@@ -2472,6 +2512,14 @@ export function toVibeReleaseHistoryEntry(
       : { latestArchivedDeployAttemptId: record.latestArchivedDeployAttemptId }),
   };
 }
+
+/**
+ * Names one attempt of a release for its Deploy Agent, which returns it with the result. The
+ * Deploy chat is reused, so the chat alone does not say which attempt a late result is for.
+ */
+export const vibeDeployAttempt = (
+  release: Pick<VibeReleaseRecord, "releaseId" | "deployStartedAt">,
+): string => `${release.releaseId}@${release.deployStartedAt ?? "not-started"}`;
 
 export function makeInitialReleaseRecord(
   input: Pick<
@@ -5141,6 +5189,11 @@ export const make = Effect.gen(function* () {
       };
     }).pipe(Effect.mapError(storeFailure("reading the board hold")));
 
+  const chatStillWorks = (shell: OrchestrationThreadShell, nowMs: number) =>
+    vibeThreadHasActiveTurn(shell) ||
+    hasActiveSharedBuilder(shell.id) ||
+    liveBackgroundTasks(shell, nowMs) !== null;
+
   /**
    * Whether a merging item's Release Agent is running, or its prompt is on the way
    * to one. The board's hold stops the merge step but not an audit already sent,
@@ -5154,13 +5207,7 @@ export const make = Effect.gen(function* () {
     const shell = Option.getOrNull(yield* projections.getThreadShellById(threadId));
     if (shell === null || shell.archivedAt !== null) return false;
     const now = yield* Clock.currentTimeMillis;
-    if (
-      vibeThreadHasActiveTurn(shell) ||
-      hasActiveSharedBuilder(threadId) ||
-      liveBackgroundTasks(shell, now) !== null
-    ) {
-      return true;
-    }
+    if (chatStillWorks(shell, now)) return true;
     // A decision proves the prompt arrived, so only the chat itself matters after one.
     if (item.releasePromptMessageId === null || item.releaseDecision !== null) return false;
     const prompt = Option.getOrNull(
@@ -5177,6 +5224,48 @@ export const make = Effect.gen(function* () {
       prompt.state !== "blocked-authentication"
     );
   });
+
+  const computerWaits: ComputerWaits = new Map();
+  const waitsForComputer: VibeBoardsShape["waitsForComputer"] = (item) =>
+    Effect.sync(() => currentComputerWait(computerWaits, item) !== undefined);
+
+  const describeComputerWait = Effect.fn("VibeBoards.describeComputerWait")(function* (
+    item: VibeItemRecord,
+    wait: ComputerWait,
+  ) {
+    const agentRunning = yield* Effect.gen(function* () {
+      if (yield* releaseAuditRunning(item)) return true;
+      const review =
+        item.activeReviewId === null
+          ? null
+          : Option.getOrNull(yield* store.getReview(VibeReviewId.make(item.activeReviewId)));
+      const now = yield* Clock.currentTimeMillis;
+      for (const threadId of [
+        item.workerThreadId,
+        item.advisorThreadId,
+        review?.reviewerThreadId ?? null,
+      ]) {
+        if (threadId === null) continue;
+        const shell = Option.getOrNull(yield* projections.getThreadShellById(threadId));
+        if (shell !== null && chatStillWorks(shell, now)) return true;
+      }
+      return false;
+      // A slot must not be given away on a failed read.
+    }).pipe(Effect.orElseSucceed(() => true));
+    return {
+      computerWait: {
+        since: IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(wait.sinceMs))),
+        ...(agentRunning ? { agentRunning } : {}),
+      },
+    };
+  });
+  /** What an item shows while it waits for this computer, or nothing. */
+  const computerWaitField = (
+    item: VibeItemRecord,
+  ): Effect.Effect<Pick<VibeItem, "computerWait">> => {
+    const wait = currentComputerWait(computerWaits, item);
+    return wait === undefined ? Effect.succeed({}) : describeComputerWait(item, wait);
+  };
 
   /**
    * Whether a model change may restart a paused item now. A usage-limit pause also
@@ -5206,7 +5295,8 @@ export const make = Effect.gen(function* () {
       // Only merges can be parked, so other rows skip the gate read.
       const blockerId = item.status === "merging" ? yield* blockerOf(item.projectId) : null;
       const auditing = blockerId !== null && (yield* releaseAuditRunning(item));
-      if (vibeItemTakesAgentSlot({ ...item, releaseAuditRunning: auditing }, blockerId)) {
+      const live = { releaseAuditRunning: auditing, ...(yield* computerWaitField(item)) };
+      if (vibeItemTakesAgentSlot({ ...item, ...live }, blockerId)) {
         holders.push(item);
       }
     }
@@ -5351,7 +5441,7 @@ export const make = Effect.gen(function* () {
         (yield* findUsagePauseKeepingBlocker(blocker)) === null
       );
     });
-  const leaseReaders: LeaseReaders = { readLeaseTurn, blockerCanGoOn };
+  const leaseReaders: LeaseReaders = { readLeaseTurn, blockerCanGoOn, waitsForComputer };
 
   const validateResourceIncrease = (
     item: VibeItemRecord,
@@ -6714,6 +6804,23 @@ export const make = Effect.gen(function* () {
         latestDeployedByScope,
         latestActiveByScope,
         resolveWorkspaceRoot,
+        activeDeploys: inLine,
+        /**
+         * Whether another deploy lands where `release` does: the same folder and branch, or an
+         * owner's workspace deploy, which has no version, in the same folder.
+         */
+        sharesTarget: (
+          release: VibeReleaseRecord,
+          other: Pick<VibeStartedDeployAttempt, "releaseVersion" | "workspaceRoot" | "baseBranch">,
+        ) => {
+          const folder = (entry: { readonly workspaceRoot?: string | null | undefined }) =>
+            entry.workspaceRoot || original?.deployWorkspaceRoot || context.deployWorkspaceRoot;
+          return (
+            vibeReleaseDeployScopeKey(other, scope) === vibeReleaseDeployScopeKey(release, scope) ||
+            ((other.releaseVersion === null || release.releaseVersion === null) &&
+              sameVibeWorkspacePath(folder(other), folder(release)))
+          );
+        },
         findSuperseding: (release: VibeReleaseRecord | VibeCarryCandidate) =>
           findSupersedingDeployedReleaseFromMap(release, latestDeployedByScope, scope),
         findNewerActive: (release: VibeReleaseRecord) =>
@@ -6755,6 +6862,44 @@ export const make = Effect.gen(function* () {
         },
       };
     });
+
+  /**
+   * Why a deploy that was marked failed cannot be recorded as deployed, or `null`. The owner
+   * also waits for a queued deploy of the target. The Deploy Agent's own late result only
+   * yields to one that started, which its caller checks against past attempts too.
+   */
+  const deployCorrectionRefusal = (
+    release: VibeReleaseRecord,
+    deployState: Effect.Success<ReturnType<typeof loadDeployScopeState>>,
+    recordedBy: VibeDeployCorrectionSource,
+  ): string | null => {
+    if (release.deployAbandonedAt) {
+      return "This deploy was abandoned, so it can't be recorded as deployed. Use Retry Deploy to deploy the merge again.";
+    }
+    if (release.status !== "shipped") {
+      return "This merge has not finished, so it can't be recorded as deployed.";
+    }
+    if (release.duplicateOf) {
+      return `This duplicate was superseded by merge ${release.duplicateOf}, so it can't be recorded as deployed.`;
+    }
+    if (release.deploySupersededBy) {
+      return `This merge was superseded by ${release.deploySupersededBy}, so it can't be recorded as deployed.`;
+    }
+    const active = deployState.activeDeploys.find(
+      (entry) =>
+        entry.releaseId !== release.releaseId &&
+        (entry.deployStatus === "running" || recordedBy === "owner") &&
+        deployState.sharesTarget(release, entry),
+    );
+    if (active !== undefined) {
+      return `A newer deploy of this target (${heldReleaseLabel(active)}) is ${active.deployStatus}. Wait for its result.`;
+    }
+    const superseding = deployState.findSuperseding(release);
+    if (superseding !== null) {
+      return `A newer merge (${heldReleaseLabel(superseding)}) has already deployed to this target, so this one can't be recorded as deployed.`;
+    }
+    return null;
+  };
 
   const enrichReleaseHistory = (
     releases: ReadonlyArray<VibeReleaseRecord>,
@@ -6841,6 +6986,9 @@ export const make = Effect.gen(function* () {
             supersededByDeploy: superseding !== null,
             supersededBy: superseding ? releaseLabel(superseding) : null,
             blockedByNewerDeploy: isShipped && deployState.findNewerActive(release) !== null,
+            canMarkDeployed:
+              release.deployStatus === "failed" &&
+              deployCorrectionRefusal(release, deployState, "owner") === null,
           }),
           workspaceRoot,
           deployConfigured: hasVibeDeployConfig(
@@ -7982,6 +8130,11 @@ export const make = Effect.gen(function* () {
           auditingIds.add(item.itemId);
         }
       }
+      const computerWaitFields = new Map<VibeItemId, Pick<VibeItem, "computerWait">>();
+      for (const item of items) {
+        if (!computerWaits.has(item.itemId)) continue;
+        computerWaitFields.set(item.itemId, yield* computerWaitField(item));
+      }
       const openQuestionsById = yield* resolveOpenQuestions(projectId, items, reviews);
       const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
@@ -8024,6 +8177,7 @@ export const make = Effect.gen(function* () {
                 }
               : {}),
             ...liveCheckoutFields(item, finishedTotal),
+            ...computerWaitFields.get(item.itemId),
             ...(auditingIds.has(item.itemId) || autoRecoveredStatus === "merging"
               ? { releaseAuditRunning: true }
               : {}),
@@ -8181,6 +8335,20 @@ export const make = Effect.gen(function* () {
       if (item.status !== "merging") continue;
       slotMergesByProject.set(item.projectId, (slotMergesByProject.get(item.projectId) ?? 0) + 1);
     }
+    // Merges that wait for the computer are left out of `merging` already.
+    const awaitingComputerByProject = new Map<ProjectId, number>();
+    for (const itemId of computerWaits.keys()) {
+      if (activeIds.has(itemId)) continue;
+      const item = Option.getOrNull(
+        yield* store.getItem(itemId).pipe(Effect.mapError(storeFailure("reading the boards"))),
+      );
+      if (item === null || item.status === "merging") continue;
+      if (currentComputerWait(computerWaits, item) === undefined) continue;
+      awaitingComputerByProject.set(
+        item.projectId,
+        (awaitingComputerByProject.get(item.projectId) ?? 0) + 1,
+      );
+    }
     const scheduledByProject = new Map(scheduledCounts.map((row) => [row.projectId, row.count]));
     const routingByProject = new Map<ProjectId, number>();
     if (runningAutoIntakeRuns.length > 0) {
@@ -8313,6 +8481,7 @@ export const make = Effect.gen(function* () {
       const awaitingRedeploy = itemCounts
         .filter((row) => row.status === "needs-you" && row.mergedCommit !== null)
         .reduce((total, row) => total + row.count, 0);
+      const awaitingComputer = awaitingComputerByProject.get(board.projectId) ?? 0;
       const scheduled = scheduledByProject.get(board.projectId) ?? 0;
       const routing = routingByProject.get(board.projectId) ?? 0;
       const reviews = (status: string) =>
@@ -8371,6 +8540,7 @@ export const make = Effect.gen(function* () {
           done,
           needsYou: Math.max(0, count("needs-you") - (recoveredDelta?.needsYou ?? 0)),
           ...(awaitingRedeploy > 0 ? { awaitingRedeploy } : {}),
+          ...(awaitingComputer > 0 ? { awaitingComputer } : {}),
         },
         reviewsPassed: reviews("passed"),
         reviewsFailed: reviews("failed"),
@@ -13898,30 +14068,26 @@ export const make = Effect.gen(function* () {
     return settled.item;
   });
 
+  const refuseQueueingCheck = Effect.fail(
+    new VibeInvalidRequestError({
+      detail:
+        "This item's work is finished and only waits for a check, so there is nothing to queue. Choose Retry now.",
+    }),
+  );
+
   /**
-   * Repeats the receipt check a busy computer never answered. The item goes back
-   * to the step it paused in with its review, grades and release as they were.
-   * The check runs no agent, so it needs no free slot.
+   * Returns an item that an older version paused for a busy computer to the step
+   * it was at, with its review, grades and release as they were. That step asks
+   * for the receipts again; it runs no agent, so it needs no free slot.
    */
-  const retryBusyCheck = Effect.fn("vibe.retryBusyCheck")(function* (
+  const resumeBusyCheck = Effect.fn("vibe.resumeBusyCheck")(function* (
     item: VibeItemRecord,
-    attention: NonNullable<VibeItemRecord["attention"]>,
-    placement: "front" | "end",
     now: string,
   ) {
-    if (placement === "end") {
-      return yield* new VibeInvalidRequestError({
-        detail:
-          "This item's work is finished and only waits for a check, so there is nothing to queue. Choose Retry now.",
-      });
-    }
-    yield* requireActivation(item.projectId, item.itemId);
+    const resumeStatus = item.attention?.resumeStatus;
     const next: VibeItemRecord = {
       ...item,
-      status:
-        attention.resumeStatus === "reviewing" || attention.resumeStatus === "merging"
-          ? attention.resumeStatus
-          : "working",
+      status: resumeStatus === "reviewing" || resumeStatus === "merging" ? resumeStatus : "working",
       attention: null,
       workerActivityState: "running",
       lastWorkerActivityAt: now,
@@ -13931,6 +14097,15 @@ export const make = Effect.gen(function* () {
     yield* store
       .withTransaction(
         Effect.gen(function* () {
+          if (next.status === "reviewing" && next.activeReviewId !== null) {
+            const review = Option.getOrNull(
+              yield* store.getReview(VibeReviewId.make(next.activeReviewId)),
+            );
+            // Its grades are in, so the verdict is applied whether the Reviewer's chat is
+            // still there or not. A closed review already has its verdict.
+            if (review?.status === "paused" && review.grades.length === 0)
+              yield* store.saveReview({ ...review, status: "running" });
+          }
           yield* store.saveItem(next);
           if (next.status === "merging")
             yield* resumeOpenReleasesForItems(item.projectId, new Set([item.itemId]));
@@ -13944,6 +14119,58 @@ export const make = Effect.gen(function* () {
     });
     return next;
   });
+
+  const resumeComputerBusyPause: VibeBoardsShape["resumeComputerBusyPause"] = (itemId) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        if (!isVibeComputerBusyPause(item) || vibeItemHoldVetoed(item)) return null;
+        const group = yield* mergeGroupState(item);
+        if (group !== null && isMergeGroupLanding(group)) return null;
+        return yield* resumeBusyCheck(item, yield* nowIso);
+      }),
+    ).pipe(
+      Effect.tap((item) => (item === null ? Effect.void : finishChange(item.projectId))),
+      Effect.map((item) => item !== null),
+    );
+
+  /**
+   * Checks an item that waits for a busy computer now instead of at its next attempt. Null when
+   * it does not wait. The item itself does not change.
+   */
+  const checkWaitingItemNow = Effect.fn("vibe.checkWaitingItemNow")(function* (
+    itemId: VibeItemId,
+    placement: "front" | "end",
+  ) {
+    const item = yield* requireItem(itemId);
+    const wait = currentComputerWait(computerWaits, item);
+    if (wait === undefined) return null;
+    if (placement === "end") return yield* refuseQueueingCheck;
+    if (wait.phase === "resting") wait.retryAtMs = 0;
+    yield* wake;
+    return {
+      ...toVibeItem(item, null, null, yield* mergeGroupView(item)),
+      ...(yield* computerWaitField(item)),
+    };
+  });
+
+  /**
+   * Keeps the scheduler from a waiting item's step while the owner accepts the item, so the two
+   * never land it both. An accept that fails leaves the item waiting.
+   */
+  const holdWaitingStep = (itemId: VibeItemId, wait: ComputerWait) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        wait.stop?.();
+        wait.phase = "accepting";
+      }),
+      (_, exit) =>
+        Effect.sync(() => {
+          if (Exit.isSuccess(exit)) return void endComputerWait(computerWaits, itemId);
+          wait.phase = "resting";
+          wait.retryAtMs = 0;
+        }),
+    );
 
   /**
    * Puts an item back in the queue as it was before the item that should have contained its work
@@ -14065,7 +14292,9 @@ export const make = Effect.gen(function* () {
           return yield* retryRecoveryRedeploy(item, now);
         }
         if (isVibeComputerBusyPause(item)) {
-          return yield* retryBusyCheck(item, item.attention, placement, now);
+          if (placement === "end") return yield* refuseQueueingCheck;
+          yield* requireActivation(item.projectId, item.itemId);
+          return yield* resumeBusyCheck(item, now);
         }
         if (
           placement === "front" &&
@@ -14385,6 +14614,10 @@ export const make = Effect.gen(function* () {
       }),
     );
   const retryItem: VibeBoardsShape["retryItem"] = (itemId, placement, options) =>
+    Effect.flatMap(checkWaitingItemNow(itemId, placement), (waiting) =>
+      waiting === null ? retryPausedItem(itemId, placement, options) : Effect.succeed(waiting),
+    );
+  const retryPausedItem: VibeBoardsShape["retryItem"] = (itemId, placement, options) =>
     withLock(retryItemLocked(itemId, placement, options)).pipe(
       // The retry is saved by now, so every step below is best-effort: each one
       // logs its own failures and defects, and none turns the saved retry into
@@ -15256,12 +15489,19 @@ export const make = Effect.gen(function* () {
     withLock(
       Effect.gen(function* () {
         const item = yield* requireItem(input.itemId);
-        const ineligibilityReason = getVibeItemAcceptIneligibilityReason(item);
+        // Once its check is answered, the item goes on by itself.
+        const current = currentComputerWait(computerWaits, item);
+        const wait = current?.phase === "answered" ? undefined : current;
+        const waiting =
+          wait === undefined ? item : { ...item, ...(yield* computerWaitField(item)) };
+        const ineligibilityReason = getVibeItemAcceptIneligibilityReason(waiting);
         if (ineligibilityReason !== null) {
           return yield* new VibeInvalidRequestError({
             detail: ineligibilityReason,
           });
         }
+        if (item.status === "merging") yield* refuseWhileGroupLands(item);
+        if (wait !== undefined) yield* holdWaitingStep(item.itemId, wait);
         const storedBoard = yield* ensureBoard(item.projectId);
         const context = yield* requireProject(item.projectId);
         const board = yield* scopedBoard(storedBoard, context);
@@ -15295,8 +15535,8 @@ export const make = Effect.gen(function* () {
             });
           }
           if (
-            targetReview.status === "running" ||
-            targetReview.status === "paused" ||
+            ((targetReview.status === "running" || targetReview.status === "paused") &&
+              wait === undefined) ||
             targetReview.status === "invalid"
           ) {
             return yield* new VibeInvalidRequestError({
@@ -15314,7 +15554,7 @@ export const make = Effect.gen(function* () {
             });
           }
         } else {
-          targetReview = latestAcceptableVibeReview(item, itemReviews);
+          targetReview = latestAcceptableVibeReview(waiting, itemReviews);
         }
 
         if (
@@ -15403,7 +15643,9 @@ export const make = Effect.gen(function* () {
           isWorktree &&
           (board.releaseApproval === "auto" ||
             input.shipImmediately === true ||
-            item.deployRecovery !== undefined);
+            item.deployRecovery !== undefined ||
+            // Its merge was approved before the check had to wait.
+            item.status === "merging");
         const nextStatus: VibeItemRecord["status"] = !isWorktree
           ? "done"
           : shouldMergeNow
@@ -15491,7 +15733,7 @@ export const make = Effect.gen(function* () {
           text: `${gradeSummary}${resetNote}${destinationNote}`,
         });
         return accepted;
-      }),
+      }).pipe(Effect.scoped),
     ).pipe(
       Effect.tap((item) => cleanUpItemReviewWorktreeBestEffort(item)),
       Effect.tap((item) =>
@@ -15674,6 +15916,7 @@ export const make = Effect.gen(function* () {
         item: {
           ...toVibeItem({ ...item, repositoryRoot }, resourceWait, waits, mergeGroup),
           ...liveCheckoutFields(item, totalFinishedWorktrees(item.projectId)),
+          ...(yield* computerWaitField(item)),
         },
         notes,
         reviews: reviews.map((review) => ({
@@ -20625,6 +20868,8 @@ export const make = Effect.gen(function* () {
     deployFailureRepairedCommit: null,
     deployAbandonedAt: null,
     deployAbandonNote: null,
+    deployCorrection: null,
+    deployFailureSource: null,
     deployPromptMessageId: null,
     deployPromptDispatchedAt: null,
     deployPromptAttempts: NonNegativeInt.make(0),
@@ -21516,6 +21761,8 @@ export const make = Effect.gen(function* () {
     release: VibeReleaseRecord,
     now: string,
     scope?: VibeReleaseDeployScopeOptions,
+    /** Set when nothing was deployed now: a failed attempt was recorded as deployed. */
+    correctedBy?: VibeDeployCorrectionSource,
   ) {
     const holds = yield* store.listDeployHolds(release.projectId);
     if (holds.length === 0) return [] as ReadonlyArray<VibeItemRecord>;
@@ -21570,6 +21817,19 @@ export const make = Effect.gen(function* () {
 
     const remainingHolds = yield* store.listDeployHolds(release.projectId);
     const releaseLabel = release.releaseVersion?.trim() || `merge ${release.releaseId.slice(0, 8)}`;
+    const recorder = correctedBy === "owner" ? "The owner" : "The Deploy Agent";
+    const outcome =
+      correctedBy === undefined
+        ? {
+            direct: "A deploy retry succeeded.",
+            directCleared: "Deploy retry succeeded and cleared this recovery hold.",
+            superseded: `A newer deploy (${releaseLabel}) succeeded on this target`,
+          }
+        : {
+            direct: `${recorder} recorded the failed deploy (${releaseLabel}) as deployed.`,
+            directCleared: `${recorder} recorded the failed deploy (${releaseLabel}) as deployed, which cleared this recovery hold.`,
+            superseded: `${recorder} recorded a newer merge (${releaseLabel}) as deployed on this target`,
+          };
     const retired: Array<VibeItemRecord> = [];
 
     for (const [itemId, clearKind] of clearedByItem) {
@@ -21581,15 +21841,13 @@ export const make = Effect.gen(function* () {
         yield* writeNote({
           item,
           kind: "system",
-          text: clearKind.direct
-            ? "A deploy retry succeeded. This board hold still has unresolved merges in Merge History."
-            : `A newer deploy (${releaseLabel}) succeeded on this target. This board hold still has unresolved merges in Merge History.`,
+          text: `${clearKind.direct ? outcome.direct : `${outcome.superseded}.`} This board hold still has unresolved merges in Merge History.`,
         });
         continue;
       }
       const text = clearKind.direct
-        ? "Deploy retry succeeded and cleared this recovery hold."
-        : `A newer deploy (${releaseLabel}) succeeded on this target and cleared this superseded recovery hold.`;
+        ? outcome.directCleared
+        : `${outcome.superseded} and cleared this superseded recovery hold.`;
       if (item.status === "working" || item.status === "reviewing") {
         yield* pauseActiveItems(release.projectId, now, {
           only: itemId,
@@ -21692,11 +21950,22 @@ export const make = Effect.gen(function* () {
       }).pipe(Effect.mapError(mapLeaseError("refreshing deployment reservations"))),
     );
 
-  /** Saves the deploy result and its board changes under the board lock and atomic SQL CAS. */
+  /**
+   * Saves the deploy result and its board changes under the board lock and atomic SQL CAS.
+   * With `correction`, `release` is a failed attempt whose release turned out to be live.
+   */
   const completeDeploy = Effect.fn("vibe.completeDeploy")(function* (
     release: VibeReleaseRecord,
-    result: {
-      readonly status: "succeeded" | "failed";
+    result: (
+      | {
+          readonly status: "succeeded";
+          readonly correction?: {
+            readonly recordedBy: VibeDeployCorrectionSource;
+            readonly note: string | null;
+          };
+        }
+      | { readonly status: "failed"; readonly failureSource: VibeDeployFailureSource }
+    ) & {
       readonly summary: string | null;
       readonly error: string | null;
       readonly reason?: string;
@@ -21711,7 +21980,18 @@ export const make = Effect.gen(function* () {
     },
   ) {
     const now = yield* nowIso;
-    const expectedStatus = release.deployStatus === "queued" ? "queued" : "running";
+    const correction =
+      result.status === "succeeded" && result.correction !== undefined
+        ? {
+            failedAt: release.deployCompletedAt,
+            error: release.deployError,
+            recordedAt: now,
+            ...result.correction,
+          }
+        : null;
+    const failureSource = result.status === "failed" ? result.failureSource : null;
+    const expectedStatus =
+      correction !== null ? "failed" : release.deployStatus === "queued" ? "queued" : "running";
     const createSourceDefectHold = result.createSourceDefectHold !== false;
     const updated: VibeReleaseRecord = {
       ...release,
@@ -21727,6 +22007,8 @@ export const make = Effect.gen(function* () {
       deployFailureRepairedCommit: null,
       deployAbandonedAt: result.abandon ? result.abandon.at : null,
       deployAbandonNote: result.abandon ? result.abandon.note : null,
+      deployCorrection: correction,
+      deployFailureSource: failureSource,
       ...(result.stopIntent !== undefined ? { deployStopIntent: result.stopIntent } : {}),
       ...(result.stopRecordedAt !== undefined
         ? { deployStopRecordedAt: result.stopRecordedAt }
@@ -21838,6 +22120,8 @@ export const make = Effect.gen(function* () {
             ...(result.stopRecordedAt !== undefined
               ? { stopRecordedAt: result.stopRecordedAt }
               : {}),
+            failureSource,
+            correction,
           });
           if (atomic.outcome !== "applied") {
             return {
@@ -21880,6 +22164,7 @@ export const make = Effect.gen(function* () {
               appliedRelease,
               now,
               successScope,
+              correction?.recordedBy,
             );
             // The release record retains the deployment and commit history. Only
             // reconsider the exact landed items, never a reopened or held checkout.
@@ -22051,6 +22336,7 @@ export const make = Effect.gen(function* () {
         }
         return yield* completeDeploy(current, {
           status: "failed",
+          failureSource: "solla",
           reason,
           summary: current.deploySummary,
           error: clip(detail ? `${reason} ${detail}` : reason, VIBE_DEPLOY_SUMMARY_MAX_LENGTH),
@@ -22130,6 +22416,84 @@ export const make = Effect.gen(function* () {
       toVibeReleaseHistoryEntry(updated)
     );
   }, withLock);
+
+  const markReleaseDeployed: VibeBoardsShape["markReleaseDeployed"] = Effect.fn(
+    "VibeBoards.markReleaseDeployed",
+  )(function* (input) {
+    const note = clip(input.note?.trim() ?? "", VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH) || null;
+    const outcome = yield* withLock(
+      Effect.gen(function* () {
+        const stored = yield* store
+          .getRelease(input.releaseId)
+          .pipe(Effect.mapError(storeFailure("loading the release")));
+        if (Option.isNone(stored)) {
+          return yield* new VibeNotFoundError({ detail: "That merge entry no longer exists." });
+        }
+        const release = stored.value;
+        if (input.projectId !== undefined && input.projectId !== release.projectId) {
+          return yield* new VibeNotFoundError({
+            detail: "That merge entry does not belong to this project.",
+          });
+        }
+        const storedBoard = yield* ensureBoard(release.projectId);
+        const context = yield* requireProject(release.projectId, {
+          gitRepoPath: storedBoard.gitRepoPath ?? null,
+          deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
+        });
+        const entryOf = (record: VibeReleaseRecord) =>
+          enrichReleaseHistory([record], storedBoard, context).pipe(
+            Effect.map((entries) => entries[0] ?? toVibeReleaseHistoryEntry(record)),
+          );
+        const sameChat = release.deployThreadId === input.deployThreadId;
+        // A second click, or a call that lost the race, finds its own failure already corrected.
+        if (
+          release.deployStatus === "succeeded" &&
+          release.deployCorrection &&
+          release.deployCorrection.failedAt === input.deployCompletedAt &&
+          sameChat
+        ) {
+          return { applied: null, entry: yield* entryOf(release) };
+        }
+        if (isActiveDeploy(release)) {
+          return yield* new VibeInvalidRequestError({
+            detail: `A newer deploy of this merge is ${release.deployStatus}. Wait for its result.`,
+          });
+        }
+        if (
+          release.deployStatus !== "failed" ||
+          release.deployCompletedAt !== input.deployCompletedAt ||
+          !sameChat
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deploy failure is no longer current. Review the latest deploy status.",
+          });
+        }
+        const refusal = deployCorrectionRefusal(
+          release,
+          yield* loadDeployScopeState(storedBoard, context, [release]),
+          "owner",
+        );
+        if (refusal !== null) return yield* new VibeInvalidRequestError({ detail: refusal });
+        const completion = yield* completeDeploy(release, {
+          status: "succeeded",
+          correction: { recordedBy: "owner", note },
+          summary: release.deploySummary,
+          error: null,
+        });
+        if (completion.outcome !== "applied") {
+          return yield* new VibeInvalidRequestError({
+            detail: "This deploy failure is no longer current. Review the latest deploy status.",
+          });
+        }
+        return { applied: completion, entry: yield* entryOf(completion.updated) };
+      }),
+    );
+    if (outcome.applied !== null) {
+      yield* cleanUpRetiredDeployWorktrees(outcome.applied.retired);
+      yield* finishChange(outcome.applied.updated.projectId);
+    }
+    return outcome.entry;
+  });
 
   const resumePausedDeploy: VibeBoardsShape["resumePausedDeploy"] = Effect.fn(
     "VibeBoards.resumePausedDeploy",
@@ -22240,6 +22604,7 @@ export const make = Effect.gen(function* () {
           mode === "abandon"
             ? yield* completeDeploy(release, {
                 status: "failed",
+                failureSource: "owner",
                 summary: release.deploySummary,
                 error: clip(
                   cleanNote ?? "Paused deploy abandoned by owner.",
@@ -22257,6 +22622,7 @@ export const make = Effect.gen(function* () {
               })
             : yield* completeDeploy(release, {
                 status: "failed",
+                failureSource: "owner",
                 summary: release.deploySummary,
                 error: clip(
                   cleanNote ?? "Paused deploy marked failed by owner.",
@@ -22286,6 +22652,57 @@ export const make = Effect.gen(function* () {
     return outcome.entry;
   });
 
+  /**
+   * Whether the Deploy Agent's own `succeeded` may still correct `release`, which is no longer
+   * running. Only a failure Solla recorded qualifies, for the attempt the agent names, before
+   * anything else started in its chat or on its target. Fails with the reason when it may not.
+   */
+  const checkLateDeploySuccess = Effect.fn("VibeBoards.checkLateDeploySuccess")(function* (
+    release: VibeReleaseRecord,
+    input: { readonly threadId: ThreadId; readonly attempt?: string | undefined },
+  ) {
+    if (release.deployStatus !== "failed" || release.deployStartedAt === null) {
+      return yield* new VibeInvalidRequestError({ detail: "This deploy has already completed." });
+    }
+    if (release.deployFailureSource !== "solla") {
+      return yield* new VibeInvalidRequestError({
+        detail: `${
+          release.deployFailureSource === "agent"
+            ? "You already reported this deploy as failed"
+            : "Solla did not mark this deploy failed itself"
+        }, so this result was not recorded. If the release is live, the owner can use Mark as deployed in Merge → Deploy.`,
+      });
+    }
+    if (input.attempt === undefined) {
+      return yield* new VibeInvalidRequestError({
+        detail:
+          "Solla already marked this deploy failed. To correct that, submit again with `attempt` set to the deploy attempt named in this deploy's prompt.",
+      });
+    }
+    const storedBoard = yield* ensureBoard(release.projectId);
+    const context = yield* requireProject(release.projectId, {
+      gitRepoPath: storedBoard.gitRepoPath ?? null,
+      deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
+    });
+    const later = yield* store
+      .listDeployAttemptsStartedAfter(release.projectId, release.deployStartedAt)
+      .pipe(Effect.mapError(storeFailure("checking newer deploys")));
+    const deployState = yield* loadDeployScopeState(storedBoard, context, [release, ...later]);
+    if (
+      later.some(
+        (attempt) =>
+          attempt.deployThreadId === input.threadId || deployState.sharesTarget(release, attempt),
+      )
+    ) {
+      return yield* new VibeInvalidRequestError({
+        detail:
+          "A newer deploy of this target has started, so this late result was not recorded. The failure stays in Merge History.",
+      });
+    }
+    const refusal = deployCorrectionRefusal(release, deployState, "deploy-agent");
+    if (refusal !== null) return yield* new VibeInvalidRequestError({ detail: refusal });
+  });
+
   const submitDeployResult: VibeBoardsShape["submitDeployResult"] = (input) =>
     withLock(
       Effect.gen(function* () {
@@ -22311,6 +22728,13 @@ export const make = Effect.gen(function* () {
                 VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
               )
             : null;
+        if (input.attempt !== undefined && input.attempt !== vibeDeployAttempt(release)) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "This result names another deploy attempt than this chat's latest one, so it was not recorded. Submit only the result of the attempt named in your newest deploy prompt.",
+          });
+        }
+        let correction: { readonly recordedBy: "deploy-agent"; readonly note: null } | undefined;
         if (release.deployStatus !== "running" && release.deployStatus !== "queued") {
           // Idempotent retry: identical terminal submission for the same bound deploy thread
           // succeeds without creating duplicate holds, resolutions, or notifications.
@@ -22329,12 +22753,18 @@ export const make = Effect.gen(function* () {
               }>,
             };
           }
-          return yield* new VibeInvalidRequestError({
-            detail: "This deploy has already completed.",
-          });
+          if (input.status !== "succeeded") {
+            return yield* new VibeInvalidRequestError({
+              detail: "This deploy has already completed.",
+            });
+          }
+          yield* checkLateDeploySuccess(release, input);
+          correction = { recordedBy: "deploy-agent", note: null };
         }
         const completion = yield* completeDeploy(release, {
-          status: input.status,
+          ...(input.status === "failed"
+            ? { status: "failed" as const, failureSource: "agent" as const }
+            : { status: "succeeded" as const, ...(correction ? { correction } : {}) }),
           reason: deployFailureReasons[input.failureCategory ?? "other"],
           summary: cleanSummary,
           error: cleanError,
@@ -22943,6 +23373,8 @@ export const make = Effect.gen(function* () {
     archiveOrphanedItemThreads,
     withInFlightWorktree,
     setSpaceWait,
+    computerWaits: Effect.succeed(computerWaits),
+    resumeComputerBusyPause,
     syncQueuedSpaceWaits,
     syncBlockerWaits,
     loadManagedWorktreesDirs,
@@ -22966,6 +23398,7 @@ export const make = Effect.gen(function* () {
     releaseHistoryStream,
     deployAttempts,
     acknowledgeDeployFailure,
+    markReleaseDeployed,
     resumePausedDeploy,
     stopPausedDeploy,
     carryCandidates,
@@ -22983,6 +23416,7 @@ export const make = Effect.gen(function* () {
     clearInterruptHold,
     readLeaseTurn,
     blockerCanGoOn,
+    waitsForComputer,
     saveResumedBuilder,
     reconcileResourceLeases,
     requestResourceLease,

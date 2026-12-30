@@ -18,7 +18,12 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { VibeStore } from "../persistence/Services/VibeStore.ts";
 import { missingSharedReply } from "../provider/Errors.ts";
-import { makeInitialReleaseRecord, VIBE_PROMPT_START_STALL_MS, VibeBoards } from "./VibeBoards.ts";
+import {
+  makeInitialReleaseRecord,
+  VIBE_PROMPT_START_STALL_MS,
+  VibeBoards,
+  vibeDeployAttempt,
+} from "./VibeBoards.ts";
 import {
   VIBE_MAX_DEPLOY_CRASH_RESUMES,
   VIBE_RESTART_RESUME_GRACE_MS,
@@ -341,6 +346,36 @@ describe("VibeScheduler Deploy Agent crash resume", () => {
         yield* crashTurn(world, deploy);
         yield* afterGrace(VIBE_TURN_ERROR_GRACE_MS);
         yield* assertResumed(world, deploy, 1, 4);
+      }),
+    ),
+  );
+
+  it.effect("accepts a late success for the attempt after the resume crashed too", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const deploy = yield* launchTestDeploy("v1.0.0");
+        const attempt = vibeDeployAttempt(yield* releaseOf(deploy.releaseId));
+        yield* crashTurn(world, deploy);
+        yield* afterGrace(VIBE_TURN_ERROR_GRACE_MS);
+        yield* assertResumed(world, deploy, 1, 2);
+        assert.include(deployTurns(world, deploy)[1]?.message.text, `attempt: "${attempt}"`);
+        yield* crashTurn(world, deploy);
+        yield* afterGrace(VIBE_TURN_ERROR_GRACE_MS);
+        yield* assertFailedWithoutHold(deploy, CRASH_FAILURE);
+
+        yield* boards.submitDeployResult({
+          threadId: deploy.threadId,
+          status: "succeeded",
+          summary: "The new version answers.",
+          attempt,
+        });
+        const corrected = yield* releaseOf(deploy.releaseId);
+        assert.strictEqual(corrected.deployStatus, "succeeded");
+        assert.strictEqual(corrected.deployCorrection?.recordedBy, "deploy-agent");
+        assert.strictEqual((yield* boards.snapshot(projectId)).failedDeployCount, 0);
+        yield* assertBoardFree;
+        assert.lengthOf(deployTurns(world, deploy), 2, "no agent started");
       }),
     ),
   );

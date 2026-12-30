@@ -1,3 +1,7 @@
+import {
+  canToggleRemoteAgent,
+  describeTextingNote,
+} from "@t3tools/client-runtime/state/agent-messages";
 import type {
   MessagesOverview,
   MessagesRemoteAgent,
@@ -60,6 +64,7 @@ function ConnectedAgent(props: {
 }) {
   const { agent } = props;
   const contacts = agent.contacts ?? [];
+  const note = describeTextingNote(agent);
   const [saving, setSaving] = useState(false);
   const [picking, setPicking] = useState(false);
   const [editing, setEditing] = useState<VmAgentMessagesContact | null>(null);
@@ -104,11 +109,18 @@ function ConnectedAgent(props: {
             ) : null}
           </>
         }
+        status={
+          note === null ? null : (
+            <p role="status" className="max-w-xl text-warning">
+              {note.title}. {note.detail}
+            </p>
+          )
+        }
         control={
           <Switch
             aria-label={`${agent.name} can use Messages`}
             checked={agent.enabled}
-            disabled={saving || (!agent.online && !agent.enabled)}
+            disabled={saving || !canToggleRemoteAgent(agent)}
             onCheckedChange={(enabled) => save(enabled)}
           />
         }

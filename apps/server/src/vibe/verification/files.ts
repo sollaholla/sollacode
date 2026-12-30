@@ -118,23 +118,23 @@ export function writeFileAtomic(path: string, data: string | Uint8Array) {
   NodeFS.renameSync(temporary, path);
 }
 
-/** The sha256 of a regular file of at most `max` bytes, streamed; undefined otherwise. */
-export async function hashFile(
+/** A file's sha256, streamed; undefined for anything that is not a file or exceeds `max`. */
+export async function readFileHash(
   path: string,
   max: number,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  try {
-    const stat = await NodeFS.promises.stat(path);
-    if (!stat.isFile() || stat.size > max) return undefined;
-    const hash = NodeCrypto.createHash("sha256");
-    for await (const chunk of NodeFS.createReadStream(path, signal ? { signal } : {}))
-      hash.update(chunk as Buffer);
-    return hash.digest("hex");
-  } catch {
-    return undefined;
-  }
+  const stat = await NodeFS.promises.stat(path);
+  if (!stat.isFile() || stat.size > max) return undefined;
+  const hash = NodeCrypto.createHash("sha256");
+  for await (const chunk of NodeFS.createReadStream(path, signal ? { signal } : {}))
+    hash.update(chunk as Buffer);
+  return hash.digest("hex");
 }
+
+/** `readFileHash`, with any failure to read the file as undefined too. */
+export const hashFile = (path: string, max: number, signal?: AbortSignal) =>
+  readFileHash(path, max, signal).catch(() => undefined);
 
 /**
  * The Windows system folder from the server's environment, used only when it

@@ -9,7 +9,7 @@ import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import { playwright } from "@vitest/browser-playwright";
 import { defineProject, type TestProjectInlineConfiguration } from "vite-plus/test/config";
 import "vite-plus/test/config";
-import { defineConfig } from "vite-plus";
+import { defineConfig, type Plugin } from "vite-plus";
 import pkg from "./package.json" with { type: "json" };
 import { precompressAssets } from "./buildPerformance";
 
@@ -100,6 +100,21 @@ const testFontDirectories = ["inter", "jetbrains-mono"].map((font) =>
   ),
 );
 
+/**
+ * Vitest reads the file that calls `vi.mock` from a browser stack trace, where a space is "%20".
+ * In a checkout whose path has one it then finds no file for a relative mock and skips it silently.
+ */
+const mockImporterPathPlugin = {
+  name: "t3tools:mock-importer-path",
+  enforce: "pre",
+  resolveId(source, importer) {
+    const browserRoot = encodeURI(import.meta.dirname);
+    if (browserRoot === import.meta.dirname || !importer?.includes(browserRoot)) return null;
+    const file = decodeURI(importer.slice(importer.indexOf(browserRoot)));
+    return this.resolve(source, file, { skipSelf: true });
+  },
+} satisfies Plugin;
+
 const vibeGeometryTestProject = {
   define: {
     "import.meta.env.VIBE_CODEX_TRACE": JSON.stringify(process.env.VIBE_CODEX_TRACE ?? ""),
@@ -117,6 +132,7 @@ const vibeGeometryTestProject = {
     ),
   },
   extends: true,
+  plugins: [mockImporterPathPlugin],
   // Setting `allow` replaces Vite's default, the repo root, so it is listed again here.
   server: { fs: { allow: ["../..", ...testFontDirectories] } },
   test: {

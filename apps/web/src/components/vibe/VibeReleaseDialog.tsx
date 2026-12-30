@@ -100,6 +100,7 @@ import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeSkipReviewBadge } from "./VibeSkipReview";
 import { resolveReleaseEntryCarriedProvenance } from "./vibeCarriedReleaseProvenance";
+import { VibeMarkDeployedDialog } from "./VibeMarkDeployedDialog";
 import { ReleaseHistoryRow, VibeReleaseHistoryPages } from "./VibeReleaseHistory";
 import { usePendingActionGuard } from "./usePendingActionGuard";
 import { VibeRepositoryPicker } from "./VibeRepositoryPicker";
@@ -1045,6 +1046,8 @@ export function VibeReleaseDialog({
   const [submittingStopPaused, setSubmittingStopPaused] = useState(false);
   const stopPausedTriggerRef = useRef<HTMLElement | null>(null);
   const stopPausedNoteId = `${idPrefix}-stop-paused-note`;
+  const [markDeployedEntry, setMarkDeployedEntry] = useState<VibeReleaseHistoryEntry | null>(null);
+  const markDeployedTriggerRef = useRef<HTMLElement | null>(null);
 
   const [tab, setTab] = useState<"current" | "deploy" | "history">(initialTab ?? "current");
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<VibeItemId>>(new Set());
@@ -1092,6 +1095,7 @@ export function VibeReleaseDialog({
       setMobileReleaseSettingsExpanded(false);
       setPendingStopPausedDeploy(null);
       setStopPausedNote("");
+      setMarkDeployedEntry(null);
       return;
     }
     if (justOpened) {
@@ -2316,6 +2320,10 @@ export function VibeReleaseDialog({
         onAcknowledgeDeployFailure={
           supportsHistoryPaging ? handleAcknowledgeDeployFailure : undefined
         }
+        onMarkDeployed={(targetEntry, trigger) => {
+          markDeployedTriggerRef.current = trigger;
+          setMarkDeployedEntry(targetEntry);
+        }}
         onResumePausedDeploy={handleResumePausedDeploy}
         onStopPausedDeploy={(targetEntry, mode, trigger) => {
           stopPausedTriggerRef.current = trigger ?? null;
@@ -4040,6 +4048,19 @@ export function VibeReleaseDialog({
               mergeAnywayTriggerRef.current?.isConnected ? mergeAnywayTriggerRef.current : null
             }
             onClose={() => setMergeAnywayHeld(null)}
+            onSettled={refreshPreview}
+          />
+        ) : null}
+        {markDeployedEntry ? (
+          <VibeMarkDeployedDialog
+            environmentId={environmentId}
+            entry={markDeployedEntry}
+            finalFocus={() =>
+              markDeployedTriggerRef.current?.isConnected
+                ? markDeployedTriggerRef.current
+                : tabButtonRefs.current[tab]
+            }
+            onClose={() => setMarkDeployedEntry(null)}
             onSettled={refreshPreview}
           />
         ) : null}

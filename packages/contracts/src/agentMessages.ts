@@ -135,6 +135,14 @@ export const MessagesActivity = Schema.Struct({
 });
 export type MessagesActivity = typeof MessagesActivity.Type;
 
+/**
+ * Why a connected agent doesn't know yet that its texting was turned on or off.
+ * `waiting`: its computer hasn't answered; the Mac keeps trying.
+ * `outdated`: the Solla Code on its computer is too old to tell it.
+ */
+export const MessagesTextingNote = Schema.Literals(["waiting", "outdated"]);
+export type MessagesTextingNote = typeof MessagesTextingNote.Type;
+
 export const MessagesRemoteAgent = Schema.Struct({
   environmentId: EnvironmentId,
   environmentLabel: Schema.String,
@@ -144,6 +152,8 @@ export const MessagesRemoteAgent = Schema.Struct({
   enabled: Schema.Boolean,
   online: Schema.Boolean,
   address: Schema.optional(Schema.String),
+  /** Set while the agent hasn't been told about its current `enabled`. */
+  textingNote: Schema.optional(MessagesTextingNote),
   contacts: Schema.optional(
     Schema.Array(VmAgentMessagesContact).check(Schema.isMaxLength(VM_AGENT_MESSAGES_MAX_CONTACTS)),
   ),

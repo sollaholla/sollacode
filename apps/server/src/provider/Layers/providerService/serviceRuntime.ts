@@ -239,10 +239,18 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         toValidationError(operation, "Could not read the deployment approval."),
       ),
     );
+    // An approval covers one running attempt. A finished one never starts a turn again, so say
+    // how to go on instead.
+    if (binding?.deployStatus === "failed") {
+      return yield* toValidationError(
+        operation,
+        "This deploy was marked failed, so its approval has ended and this chat can't start another turn. If the release is live, use Mark as deployed in Merge → Deploy. If it isn't, use Retry Deploy.",
+      );
+    }
     if (binding?.deployStatus !== "running" || !binding.deployExecution || !binding.workspaceRoot) {
       return yield* toValidationError(
         operation,
-        "This deployment requires approval before starting another provider turn.",
+        "This deployment requires approval before starting another provider turn. Start or approve a deploy in Merge → Deploy.",
       );
     }
     const approvedRoot = binding.workspaceRoot;

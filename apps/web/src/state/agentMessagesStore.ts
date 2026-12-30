@@ -194,6 +194,14 @@ export function useAgentMessagesToggle(
             description: redactSensitiveTextInline(outcome.message),
           }),
         );
+      } else if (outcome.outcome === "saved" && outcome.note !== undefined) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: outcome.note.title,
+            description: outcome.note.detail,
+          }),
+        );
       }
     } finally {
       busyAgentKeysRef.current.delete(agentKey);

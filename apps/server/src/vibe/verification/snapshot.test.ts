@@ -32,6 +32,8 @@ import { removeRunFolder } from "./removal.ts";
 import { collectResults } from "./runner.ts";
 import { prepareRunDirectories, runLayout } from "./sandbox.ts";
 import {
+  GitUnanswered,
+  type ObjectSource,
   ObjectStore,
   SnapshotRefused,
   changedPaths,
@@ -42,7 +44,10 @@ import {
   openObjectStore,
   runnerGitDirectory,
   checkDiskBudget,
+  createCommitTreeReader,
+  openObjectBatch,
   planSnapshot,
+  readVerifiedObjects,
   resolveCommit,
   writeSnapshot,
 } from "./snapshot.ts";
@@ -141,6 +146,13 @@ function writeSelfDeltaPack(directory: string, oid: string) {
     Buffer.concat([index, NodeCrypto.createHash("sha1").update(index).digest()]),
   );
 }
+
+/** A pinned stand-in for git: a shell script, hashed like the real one. */
+const pinnedScript = (name: string, body: string, mode = 0o755) => {
+  const path = NodePath.join(root, name);
+  NodeFS.writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode });
+  return { ...source(), git: { path, sha256: sha256Hex(NodeFS.readFileSync(path)) } };
+};
 
 /**
  * Creates an empty file in a separate process. On Windows this test process
@@ -496,13 +508,6 @@ describe("snapshots", () => {
     }
   });
 
-  /** A pinned stand-in for git: a shell script, hashed like the real one. */
-  const pinnedScript = (name: string, body: string, mode = 0o755) => {
-    const path = NodePath.join(root, name);
-    NodeFS.writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode });
-    return { ...source(), git: { path, sha256: sha256Hex(NodeFS.readFileSync(path)) } };
-  };
-
   it("reports a pinned git that cannot start as unsupported, on every platform", async () => {
     const objects = NodePath.join(repo, ".git", "objects");
     // A folder in git's place fails as Node emits it; a NUL in the path, as Node throws it.
@@ -816,6 +821,203 @@ describe("snapshots", () => {
       truncated: false,
     });
     NodeAssert.equal(await changedPaths(source(), "HEAD", second, 10), undefined);
+  });
+});
+
+describe("object batch", () => {
+  const looseObject = (oid: string) =>
+    NodePath.join(repo, ".git", "objects", oid.slice(0, 2), oid.slice(2));
+  const objectIds = (type: "tree" | "blob") =>
+    git("cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)")
+      .split("\n")
+      .filter((line) => line.startsWith(`${type} `))
+      .map((line) => line.slice(type.length + 1));
+  /** A git that notes its process id before it becomes the real one. */
+  const watchedGit = (last = `exec '${gitPath}' "$@"`) => {
+    const log = NodePath.join(root, "git-pids");
+    const pinned = pinnedScript("watched-git", `echo $$ >> '${log}'; ${last}`);
+    return {
+      pinned,
+      pids: () =>
+        NodeFS.existsSync(log)
+          ? NodeFS.readFileSync(log, "utf8").trim().split("\n").map(Number)
+          : [],
+    };
+  };
+  const isRunning = (pid: number) => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  const batchFor = async (from = source(), signal?: AbortSignal, timeoutMs?: number) =>
+    openObjectBatch(await openObjectStore(from), "sha1", signal, timeoutMs);
+
+  it("reads exactly what one git per lookup reads, loose or packed", async () => {
+    write("empty.txt", "");
+    write("no-newline.txt", "no newline at the end");
+    write("lines.txt", "a\n\nb\n\n");
+    write("deep/er/still.txt", "deep\n");
+    // Larger than one pipe read, and full of bytes that look like replies.
+    NodeFS.writeFileSync(
+      NodePath.join(repo, "large.bin"),
+      Buffer.from(Array.from({ length: 300_000 }, (_, index) => (index * 7) % 256)),
+    );
+    write("reply.txt", `${"0".repeat(40)} blob 3\nabc\n${"0".repeat(40)} missing\n`);
+    commit();
+    const store = await openObjectStore(source());
+    for (const packed of [false, true]) {
+      if (packed) git("repack", "-adfq");
+      const batch = openObjectBatch(store, "sha1");
+      for (const type of ["blob", "tree"] as const) {
+        const ids = objectIds(type);
+        NodeAssert.ok(ids.length > 1);
+        const expected = await readVerifiedObjects(store, "sha1", ids, type);
+        NodeAssert.deepEqual(await batch.read(ids, type), expected);
+        // One at a time and all at once give the same bytes, in any order.
+        const singles = await Promise.all(ids.toReversed().map((id) => batch.read([id], type)));
+        for (const single of singles)
+          for (const [id, body] of single) NodeAssert.deepEqual(body, expected.get(id));
+      }
+      await batch.close();
+    }
+  });
+
+  it("refuses missing, mistyped, oversized and rewritten objects, then reads on", async () => {
+    write("a.txt", "honest\n");
+    write("b.txt", "another\n");
+    write("c.txt", "c\n");
+    const sha = commit();
+    const [a, b, c] = ["a.txt", "b.txt", "c.txt"].map((path) => git("rev-parse", `${sha}:${path}`));
+    NodeFS.chmodSync(looseObject(b!), 0o644);
+    NodeFS.copyFileSync(looseObject(c!), looseObject(b!));
+    const batch = await batchFor();
+    const absent = "1".repeat(40);
+    NodeAssert.equal(await refusal(batch.read([a!, absent], "blob")), "blob not found");
+    NodeAssert.equal(await refusal(batch.read([a!], "tree")), "unreadable tree object");
+    NodeAssert.equal(await refusal(batch.read([a!], "blob", 3)), "blob objects too large");
+    NodeAssert.match(await refusal(batch.read([a!, b!], "blob")), /does not match its id/u);
+    // Only an id may be written into git's command stream.
+    NodeAssert.equal(await refusal(batch.read([`${a}\ninfo ${c}`], "blob")), "blob not found");
+    NodeAssert.equal((await batch.read([a!, c!], "blob")).get(c!)?.toString(), "c\n");
+    await batch.close();
+    NodeAssert.equal(await refusal(batch.read([a!], "blob")), "stopped");
+  });
+
+  it.skipIf(NodePath.sep !== "/")(
+    "serves every lookup from one git, which closing or stopping ends",
+    async () => {
+      for (let index = 0; index < 30; index++) write(`d${index}/f${index}.txt`, `${index}\n`);
+      const identity = await resolveCommit(source(), commit());
+      const { pinned, pids } = watchedGit();
+      const store = await openObjectStore(pinned);
+      const stop = new AbortController();
+      for (const [signal, end] of [
+        [undefined, undefined],
+        [stop.signal, () => stop.abort()],
+      ] as const) {
+        const before = pids().length;
+        const reader = createCommitTreeReader(store, identity, signal);
+        NodeAssert.equal(pids().length, before, "git waits for the first read");
+        for (let index = 0; index < 30; index++) {
+          const entry = await reader.lookup(`d${index}/f${index}.txt`);
+          NodeAssert.equal((await reader.readBlob(entry!.oid, 100))?.toString(), `${index}\n`);
+        }
+        const started = pids().slice(before);
+        NodeAssert.equal(started.length, 1);
+        NodeAssert.ok(isRunning(started[0]!));
+        end?.();
+        await reader.close();
+        NodeAssert.ok(!isRunning(started[0]!));
+      }
+    },
+  );
+
+  it.skipIf(NodePath.sep !== "/")("stops a read that is still waiting for git", async () => {
+    const { pinned, pids } = watchedGit("exec sleep 600");
+    for (const how of ["abort", "close"] as const) {
+      const stop = new AbortController();
+      const batch = await batchFor(pinned, stop.signal);
+      const pending = refusal(batch.read(["1".repeat(40)], "blob"));
+      const expected = how === "abort" ? 1 : 2;
+      await vi.waitFor(() => NodeAssert.equal(pids().length, expected));
+      if (how === "abort") stop.abort();
+      else await batch.close();
+      NodeAssert.equal(await pending, "stopped");
+      await batch.close();
+      NodeAssert.ok(!isRunning(pids().at(-1)!));
+    }
+  });
+
+  it.skipIf(NodePath.sep !== "/")(
+    "tells a git the computer had no time for from one that failed",
+    async () => {
+      const failureOf = async (last: string, timeoutMs?: number) => {
+        const { pinned } = watchedGit(last);
+        const batch = await batchFor(pinned, undefined, timeoutMs);
+        const error = await batch.read(["1".repeat(40)], "blob").then(
+          () => undefined,
+          (cause: unknown) => cause,
+        );
+        await batch.close();
+        NodeAssert.ok(error instanceof SnapshotRefused, String(error));
+        return { unanswered: error instanceof GitUnanswered, reason: error.reason };
+      };
+      NodeAssert.deepEqual(await failureOf("exec sleep 600", 50), {
+        unanswered: true,
+        reason: "git cat-file timed out",
+      });
+      NodeAssert.equal((await failureOf("kill -KILL $$")).unanswered, true);
+      NodeAssert.equal((await failureOf("kill -SEGV $$")).unanswered, false);
+      NodeAssert.deepEqual(await failureOf("echo 'fatal: bad object' >&2; exit 128"), {
+        unanswered: false,
+        reason: "git cat-file failed (exit 128): fatal: bad object",
+      });
+    },
+  );
+
+  it.skipIf(NodePath.sep !== "/")("starts another git after one dies between reads", async () => {
+    write("a.txt", "a\n");
+    const oid = git("rev-parse", `${commit()}:a.txt`);
+    const { pinned, pids } = watchedGit();
+    const batch = await batchFor(pinned);
+    await batch.read([oid], "blob");
+    process.kill(pids()[0]!, "SIGKILL");
+    await vi.waitFor(() => NodeAssert.ok(!isRunning(pids()[0]!)));
+    NodeAssert.equal((await batch.read([oid], "blob")).get(oid)?.toString(), "a\n");
+    NodeAssert.equal(pids().length, 2);
+    await batch.close();
+  });
+
+  it("never reports an unanswered read as an unreadable or missing object", async () => {
+    write("dir/a.txt", "a\n");
+    const identity = await resolveCommit(source(), commit());
+    const store = await openObjectStore(source());
+    const oid = git("rev-parse", `${identity.commit}:dir/a.txt`);
+    const readerWith = (error: Error) => {
+      const objects: ObjectSource = {
+        read: () => Promise.reject(error),
+        close: () => Promise.resolve(),
+      };
+      return createCommitTreeReader(store, identity, undefined, objects);
+    };
+    const outOfHandles = Object.assign(new Error("too many open files"), { code: "EMFILE" });
+    for (const busy of [new GitUnanswered("git cat-file timed out"), outOfHandles]) {
+      const reader = readerWith(busy);
+      await NodeAssert.rejects(reader.readBlob(oid, 100), busy);
+      await NodeAssert.rejects(reader.walkSubtree("", { maxFiles: 10 }), busy);
+      await NodeAssert.rejects(reader.walkSubtree("dir", { maxFiles: 10 }), busy);
+    }
+    const broken = readerWith(new SnapshotRefused("blob not found"));
+    NodeAssert.equal(broken.sawUnreadable(), false);
+    NodeAssert.equal(await broken.readBlob(oid, 100), undefined);
+    NodeAssert.equal(broken.sawUnreadable(), true);
+    // Too large is a fact about the commit, so what is worked out around it lasts.
+    const reader = createCommitTreeReader(store, identity);
+    NodeAssert.equal(await reader.readBlob(oid, 1), undefined);
+    NodeAssert.equal(reader.sawUnreadable(), false);
+    await reader.close();
   });
 });
 

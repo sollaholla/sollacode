@@ -4,9 +4,9 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { runMigrations } from "../Migrations.ts";
 import * as NodeSqliteClient from "../NodeSqliteClient.ts";
-import Migration0187 from "./187_VibeDeployCrashResume.ts";
+import Migration0188 from "./188_VibeDeployCrashResume.ts";
 
-it.layer(NodeSqliteClient.layerMemory())("187_VibeDeployCrashResume", (it) => {
+it.layer(NodeSqliteClient.layerMemory())("188_VibeDeployCrashResume", (it) => {
   it.effect("gives existing deploys an unused crash-resume budget, and can run twice", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -15,7 +15,7 @@ it.layer(NodeSqliteClient.layerMemory())("187_VibeDeployCrashResume", (it) => {
         WHERE name LIKE 'deploy_crash_%' ORDER BY name
       `.pipe(Effect.map((rows) => rows.map((row) => row.name)));
 
-      yield* runMigrations({ toMigrationInclusive: 186 });
+      yield* runMigrations({ toMigrationInclusive: 187 });
       assert.deepStrictEqual(yield* crashColumns, []);
       yield* sql`
         INSERT INTO vibe_releases
@@ -25,8 +25,8 @@ it.layer(NodeSqliteClient.layerMemory())("187_VibeDeployCrashResume", (it) => {
           '2026-12-29T09:00:00.000Z', 'running')
       `;
 
-      yield* runMigrations({ toMigrationInclusive: 187 });
-      yield* Migration0187;
+      yield* runMigrations({ toMigrationInclusive: 188 });
+      yield* Migration0188;
       assert.deepStrictEqual(yield* crashColumns, [
         "deploy_crash_resumed_at",
         "deploy_crash_resumes",

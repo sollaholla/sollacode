@@ -57,6 +57,7 @@ import {
   VibeReleaseAcknowledgeDeployFailureInput,
   VibeReleaseDeployInput,
   VibeReleaseHistoryEntry,
+  VibeReleaseMarkDeployedInput,
   VibeResumePausedDeployInput,
   VibeStopPausedDeployInput,
   VibeReleasePreviewInput,
@@ -425,6 +426,13 @@ export const WsVibeReleaseAcknowledgeDeployFailureRpc = Rpc.make(
     error: VibeRpcError,
   },
 );
+
+/** Records a deploy that was marked failed as deployed. Nothing is deployed. */
+export const WsVibeReleaseMarkDeployedRpc = Rpc.make(WS_METHODS.vibeReleaseMarkDeployed, {
+  payload: VibeReleaseMarkDeployedInput,
+  success: VibeReleaseHistoryEntry,
+  error: VibeRpcError,
+});
 
 /** Explicitly requests resuming a paused Deploy Agent in its existing chat. */
 export const WsVibeReleaseResumeDeployRpc = Rpc.make(WS_METHODS.vibeReleaseResumeDeploy, {
