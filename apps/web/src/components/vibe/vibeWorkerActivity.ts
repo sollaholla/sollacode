@@ -1,5 +1,6 @@
 import type { VibeItem, VibeNote, VibeWorkerActivityState } from "@t3tools/contracts";
 import { VIBE_NOTE_RECENT_TIMESTAMPS_MAX } from "@t3tools/contracts";
+import { onlyWaitsForVibeComputer } from "@t3tools/shared/vibe";
 import { isVibeSessionCleanupNote } from "@t3tools/shared/vibeAttention";
 
 import { formatTimestamp, parseTimestampDate } from "../../timestampFormat";
@@ -156,12 +157,15 @@ export function formatWorkerActivityPresentation(
     | "lastWorkerActivityAt"
     | "consecutiveInterruptCount"
     | "updatedAt"
+    | "computerWait"
   >,
   nowMs: number = Date.now(),
 ): WorkerActivityPresentation | null {
   if (item.status === "done" || item.attention?.kind === "reviewer-edit-cancelled") {
     return null;
   }
+  // The card says what it waits for. "Active 3h ago" beside that would read as a stall.
+  if (onlyWaitsForVibeComputer(item)) return null;
 
   const relativeAge = formatCompactRelativeAgo(item.lastWorkerActivityAt, nowMs);
   const interruptCount = getConsecutiveInterruptCount(item);
@@ -384,9 +388,11 @@ export function vibeCardShowsMovingTime(
     | "lastWorkerActivityAt"
     | "consecutiveInterruptCount"
     | "updatedAt"
+    | "computerWait"
   >,
 ): boolean {
   return (
+    item.computerWait !== undefined ||
     item.schedule != null ||
     item.nextRunAt != null ||
     formatWorkerActivityPresentation(item) !== null

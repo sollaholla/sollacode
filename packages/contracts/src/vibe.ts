@@ -1336,6 +1336,19 @@ export const VibeItemSpaceWait = Schema.Struct({
 });
 export type VibeItemSpaceWait = typeof VibeItemSpaceWait.Type;
 
+/**
+ * An item whose check of its verification receipts this computer has been too
+ * busy to answer. It stays in its lane, needs nothing from the owner and goes
+ * on by itself.
+ */
+export const VibeItemComputerWait = Schema.Struct({
+  /** When this wait began. It is not saved, so a restart of the server begins it again. */
+  since: IsoDateTime,
+  /** Set while one of the item's own chats still runs, which keeps its agent slot. */
+  agentRunning: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeItemComputerWait = typeof VibeItemComputerWait.Type;
+
 export const VibeItem = Schema.Struct({
   keepWorktree: Schema.optionalKey(Schema.Boolean),
   repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -1376,6 +1389,8 @@ export const VibeItem = Schema.Struct({
   mergeGroup: Schema.optionalKey(Schema.NullOr(VibeMergeGroup)),
   /** Set while a queued item, or its reviewer, waits for room for a checkout. */
   spaceWait: Schema.optionalKey(VibeItemSpaceWait),
+  /** Set while the item waits for this computer to have time to check its work. */
+  computerWait: Schema.optionalKey(VibeItemComputerWait),
   /** Last measured disk size of the item's parked worktree; omitted until measured. */
   worktreeBytes: Schema.optionalKey(NonNegativeInt),
   /**
@@ -2037,6 +2052,8 @@ export const VibeItemCounts = Schema.Struct({
   needsYou: NonNegativeInt,
   /** Subset of `needsYou` that holds no agent slot: merged recoveries waiting for their deploy. */
   awaitingRedeploy: Schema.optionalKey(NonNegativeInt),
+  /** `working` and `reviewing` items that only wait for this computer, which use no agent slot. */
+  awaitingComputer: Schema.optionalKey(NonNegativeInt),
 });
 export type VibeItemCounts = typeof VibeItemCounts.Type;
 

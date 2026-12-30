@@ -1713,6 +1713,23 @@ function hashInputSet(input: {
 }
 
 /**
+ * `extractTsSpecifiers`, once per file for as long as its reader lives. The
+ * checks at one commit share most of their files, and scanning them is most of
+ * the work of a fingerprint.
+ */
+const tsSpecifiersOnce = (reader: CommitTreeReader, oid: string, source: string) => {
+  let known = tsSpecifiersByReader.get(reader);
+  if (!known) tsSpecifiersByReader.set(reader, (known = new Map()));
+  let parsed = known.get(oid);
+  if (!parsed) known.set(oid, (parsed = extractTsSpecifiers(source)));
+  return parsed;
+};
+const tsSpecifiersByReader = new WeakMap<
+  CommitTreeReader,
+  Map<string, ReturnType<typeof extractTsSpecifiers>>
+>();
+
+/**
  * Computes a deterministic, fail-closed `InputFingerprint` for one check at one
  * verified commit.
  */
@@ -2272,20 +2289,21 @@ export async function computeInputHash(
     if (rootPkgEntry && rootPkgEntry.mode !== "40000") {
       const text = await readTextBlob(rootPkgEntry.oid, MAX_MANIFEST_READ_BYTES);
       if (text) {
+        let patterns: ReadonlyArray<unknown> = [];
         try {
           const parsed = JSON.parse(text) as { workspaces?: unknown };
-          const patterns = Array.isArray(parsed.workspaces)
+          patterns = Array.isArray(parsed.workspaces)
             ? parsed.workspaces
             : parsed.workspaces &&
                 typeof parsed.workspaces === "object" &&
                 Array.isArray((parsed.workspaces as { packages?: unknown }).packages)
               ? (parsed.workspaces as { packages: unknown[] }).packages
               : [];
-          for (const pat of patterns) {
-            if (typeof pat === "string") await expandWorkspacePattern(pat);
-          }
         } catch {
           // Ignore invalid JSON here.
+        }
+        for (const pat of patterns) {
+          if (typeof pat === "string") await expandWorkspacePattern(pat);
         }
       }
     }
@@ -2948,7 +2966,7 @@ export async function computeInputHash(
     }
 
     if (lang === "ts") {
-      const parsed = extractTsSpecifiers(sourceText);
+      const parsed = tsSpecifiersOnce(reader, resolvedEntry.resolvedOid, sourceText);
       if (!parsed.ok) return fallback(`${parsed.reason} in ${item.path}`);
       const tsConfig = await loadTsConfigForDir(currentDir);
       const workspacePkgs = await ensureTsWorkspacePackages();
@@ -3335,7 +3353,11 @@ export async function computeCommitInputHash(
   const store = await openObjectStore(source, signal);
   const identity = await resolveCommitIn(store, commit, signal);
   const reader = createCommitTreeReader(store, identity, signal);
-  return computeInputHash({ ...options, reader });
+  try {
+    return await computeInputHash({ ...options, reader });
+  } finally {
+    await reader.close();
+  }
 }
 
 /**

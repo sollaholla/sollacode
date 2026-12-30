@@ -122,7 +122,7 @@ The item that holds the board has a red tag, first in its row of tags and beside
 
 ## When all workers are busy
 
-Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or merge commit also holds a slot. A worktree item that only [waits for a busy computer](./vibe-review-pauses.md#when-the-computer-is-too-busy-to-check-a-review) in **Needs you** does not. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.
+Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or merge commit also holds a slot. A worktree item that only [waits for a busy computer](./vibe-review-pauses.md#when-the-computer-is-too-busy-to-check-a-review) does not. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.
 
 **The builder exhausted its provider retries** means the provider never confirmed a turn for that prompt. Open the builder chat to check the delivery error. The warning alone does not identify the cause.
 

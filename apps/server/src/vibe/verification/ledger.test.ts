@@ -5,10 +5,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { afterEach, beforeEach, describe, it } from "vite-plus/test";
+import * as TestClock from "effect/testing/TestClock";
+import { afterEach, beforeEach, describe, it, vi } from "vite-plus/test";
 
 import { ServerConfig } from "../../config.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -19,7 +21,8 @@ import {
   commandHash,
   type VerificationProject,
 } from "./config.ts";
-import { sha256Hex } from "./files.ts";
+import { isWindows, sha256Hex } from "./files.ts";
+import { computeCommitInputHash } from "./inputHash.ts";
 import { resolveGitBinary, runGit } from "./integration.test-fixture.ts";
 import {
   type VerificationLedgerEntry,
@@ -40,7 +43,13 @@ import {
 } from "./receipts.ts";
 import { startingReceipt } from "./runner.ts";
 import { changedHunkHeaders, openObjectStore } from "./snapshot.ts";
-import { VibeVerification, evaluateCommitChecksForPrompt, makeWith } from "./VibeVerification.ts";
+import {
+  RUNNER_GATE_TIMEOUT_MS,
+  VibeVerification,
+  evaluateCommitChecksForPrompt,
+  makeWith,
+  runnerGateFor,
+} from "./VibeVerification.ts";
 
 let root: string;
 let stateDir: string;
@@ -1303,5 +1312,198 @@ describe("VibeVerification ledger carry-forward, tamper rejection, and evaluateC
         }).pipe(Effect.provide(failingLayer));
         NodeAssert.equal(failed, null);
       }),
+  );
+});
+
+describe.skipIf(isWindows)("gates on a busy computer", () => {
+  const CHECKS = 6;
+  const control = (name: string) => NodePath.join(root, name);
+  const lines = (name: string) =>
+    NodeFS.existsSync(control(name))
+      ? NodeFS.readFileSync(control(name), "utf8").split("\n").filter(Boolean).length
+      : 0;
+
+  /**
+   * A repository whose required checks all passed at an earlier commit, read by
+   * a stand-in git that logs its starts and every object asked for. Writing
+   * `stall-after` makes it answer that many lines and then hang; writing `end`
+   * makes it run that instead.
+   */
+  const busyRepo = async () => {
+    runGit(repo, "init", "-q", "-b", "main");
+    for (let index = 0; index < CHECKS; index++) {
+      const file = (path: string, text: string) => {
+        const absolute = NodePath.join(repo, `part${index}`, path);
+        NodeFS.mkdirSync(NodePath.dirname(absolute), { recursive: true });
+        NodeFS.writeFileSync(absolute, text);
+      };
+      file("lib/value.mjs", `export const value = ${index};\n`);
+      file("check.mjs", 'import { value } from "./lib/value.mjs";\nprocess.exit(value < 0);\n');
+    }
+    runGit(repo, "add", "-A");
+    runGit(repo, "commit", "-q", "-m", "checks");
+    const first = runGit(repo, "rev-parse", "HEAD");
+    runGit(repo, "commit", "-q", "--allow-empty", "-m", "nothing the checks read");
+    const commit = runGit(repo, "rev-parse", "HEAD");
+
+    const gitPath = control("git");
+    NodeFS.writeFileSync(
+      gitPath,
+      [
+        "#!/bin/sh",
+        `echo start >> '${control("starts")}'`,
+        `[ -f '${control("end")}' ] && . '${control("end")}'`,
+        `case "$*" in *--batch-command*) ;; *) exec '${resolveGitBinary(repo)}' "$@" ;; esac`,
+        `if [ -f '${control("stall-after")}' ]; then`,
+        `  left=$(cat '${control("stall-after")}')`,
+        '  while [ "$left" -gt 0 ] && read -r line; do',
+        '    echo "$line"; left=$((left - 1))',
+        `  done | '${resolveGitBinary(repo)}' "$@"`,
+        `  : > '${control("stalled")}'`,
+        "  exec sleep 600",
+        "fi",
+        `tee -a '${control("asked")}' | '${resolveGitBinary(repo)}' "$@"`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const tool = control("tool");
+    NodeFS.writeFileSync(tool, "#!/bin/sh\n", { mode: 0o755 });
+    const project: VerificationProject = {
+      repositoryRoot: repo,
+      codex: { path: "/opt/example/codex", sha256: hex("a") },
+      git: { path: gitPath, sha256: sha256Hex(NodeFS.readFileSync(gitPath)) },
+      commands: Array.from({ length: CHECKS }, (_, index) => ({
+        id: `check-${index}`,
+        argv: [tool, `part${index}/check.mjs`],
+        watchPaths: [`part${index}`],
+        timeoutSeconds: 60,
+        resultFiles: [],
+        required: true,
+      })),
+    };
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, VERIFICATION_CONFIG_FILE),
+      encodeConfig({ version: 1, projects: [project] }),
+    );
+    const receipts: VerificationReceipt[] = [];
+    for (const command of project.commands) {
+      const { inputHash, inputScope } = await computeCommitInputHash(project, first, {
+        commandHash: commandHash(project, command),
+        toolSha256: sha256Hex(NodeFS.readFileSync(tool)),
+        argv: command.argv,
+        watchPaths: command.watchPaths!,
+      });
+      const receiptId = newReceiptId();
+      const receipt = makePassingReceipt({
+        receiptId,
+        commit: first,
+        commandId: command.id,
+        commandHash: commandHash(project, command),
+        inputHash,
+        inputScope,
+        artifacts: [storeArtifact(store, receiptId, "stdout.txt", Buffer.from("passed\n"))!],
+      });
+      saveReceipt(store, receipt);
+      await recordLedgerEntry(store, makeLedgerEntry(receipt));
+      receipts.push(receipt);
+    }
+    for (const name of ["starts", "asked"]) NodeFS.rmSync(control(name), { force: true });
+    return { ask: runnerGateFor({ repositoryRoot: repo, commit }), commit, receipts };
+  };
+
+  /** Runs with a verification service of its own, which knows no hashes yet. */
+  const freshService = <A, E>(effect: Effect.Effect<A, E, VibeVerification>) =>
+    effect.pipe(
+      Effect.provide(
+        Layer.effect(VibeVerification, makeWith()).pipe(
+          Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+          Layer.provide(Layer.succeed(VibeStore, VibeStore.of({} as never))),
+        ),
+      ),
+    );
+
+  effectIt.effect("a check cut short goes on from what it had worked out, and finishes", () =>
+    Effect.gen(function* () {
+      const { ask, receipts } = yield* Effect.promise(busyRepo);
+      const expected = yield* freshService(ask);
+      NodeAssert.deepEqual(expected.blockers, []);
+      NodeAssert.deepEqual(
+        [...expected.provenReceipts.keys()].toSorted(),
+        receipts.map((receipt) => receipt.receiptId).toSorted(),
+      );
+      const wholeCheck = lines("asked");
+      NodeFS.rmSync(control("asked"));
+      yield* freshService(
+        Effect.gen(function* () {
+          NodeFS.writeFileSync(control("stall-after"), String(Math.floor(wholeCheck / 2)));
+          const asking = yield* Effect.forkChild(Effect.flip(ask));
+          yield* Effect.promise(() =>
+            vi.waitFor(() => NodeAssert.ok(NodeFS.existsSync(control("stalled"))), 30_000),
+          );
+          yield* TestClock.adjust(RUNNER_GATE_TIMEOUT_MS);
+          const unanswered = yield* Fiber.join(asking);
+          NodeAssert.equal(unanswered._tag, "RunnerGateUnanswered");
+          NodeAssert.equal(unanswered.input.repositoryRoot, repo);
+
+          NodeFS.rmSync(control("stall-after"));
+          NodeAssert.deepEqual(yield* ask, expected);
+          const rest = lines("asked");
+          NodeAssert.ok(rest > 0 && rest < wholeCheck, `${rest} of ${wholeCheck} reads repeated`);
+
+          // With every hash known, only the receipts are read again.
+          const starts = lines("starts");
+          NodeAssert.deepEqual(yield* ask, expected);
+          NodeAssert.equal(lines("starts"), starts);
+        }),
+      );
+    }),
+  );
+
+  effectIt.effect("a warm check still refuses a removed receipt and a changed artifact", () =>
+    Effect.gen(function* () {
+      const { ask, commit, receipts } = yield* Effect.promise(busyRepo);
+      yield* freshService(
+        Effect.gen(function* () {
+          NodeAssert.deepEqual((yield* ask).blockers, []);
+          const [removed, changed] = receipts;
+          NodeFS.rmSync(NodePath.join(store.receipts, `${removed!.receiptId}.json`));
+          NodeFS.writeFileSync(
+            NodePath.join(store.artifacts, changed!.receiptId, "stdout.txt"),
+            "edited\n",
+          );
+          const answered = yield* ask;
+          NodeAssert.deepEqual(
+            answered.blockers,
+            ["check-0", "check-1"].map(
+              (id) =>
+                `Required runner check ${id} has no passed receipt for ${commit.slice(0, 12)}`,
+            ),
+          );
+          NodeAssert.equal(answered.provenReceipts.size, CHECKS - 2);
+        }),
+      );
+    }),
+  );
+
+  effectIt.effect("a git the computer ended is no answer, and one that fails is a refusal", () =>
+    Effect.gen(function* () {
+      const { ask } = yield* Effect.promise(busyRepo);
+      yield* freshService(
+        Effect.gen(function* () {
+          NodeFS.writeFileSync(control("end"), "kill -KILL $$\n");
+          const unanswered = yield* Effect.flip(ask);
+          NodeAssert.equal(unanswered._tag, "RunnerGateUnanswered");
+          NodeAssert.equal(unanswered.timeoutMs, undefined);
+
+          NodeFS.writeFileSync(control("end"), "exit 128\n");
+          NodeAssert.equal((yield* ask).blockers.length, CHECKS);
+
+          // Neither was remembered: the same check passes once git runs again.
+          NodeFS.rmSync(control("end"));
+          NodeAssert.deepEqual((yield* ask).blockers, []);
+        }),
+      );
+    }),
   );
 });

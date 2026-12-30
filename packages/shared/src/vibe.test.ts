@@ -31,6 +31,7 @@ import {
   canAcceptVibeItem,
   compareVibeReleaseOrder,
   describeVibeAcceptOutcome,
+  describeVibeComputerWait,
   describeVibeBlockerWait,
   describeVibeFinishedWorktrees,
   describeVibeSpaceCameBack,
@@ -243,6 +244,41 @@ describe("vibe columns", () => {
     expect(isVibeComputerBusyPause({ ...waiting, status: "merging" })).toBe(false);
   });
 
+  it("frees the slot of a worktree item while it waits for the computer in its lane", () => {
+    const since = "2026-12-22T10:00:00.000Z";
+    for (const status of ["working", "reviewing", "merging"] as const) {
+      const waiting = { status, workspaceKind: "worktree" as const, computerWait: { since } };
+      expect(vibeItemReservesAgentCapacity(waiting)).toBe(false);
+      // One of its chats still runs, so it keeps the slot until that ends.
+      expect(
+        vibeItemReservesAgentCapacity({ ...waiting, computerWait: { since, agentRunning: true } }),
+      ).toBe(true);
+      // Other work in the same folder would change what the check covers.
+      expect(vibeItemReservesAgentCapacity({ ...waiting, workspaceKind: "folder" })).toBe(true);
+      expect(vibeItemReservesAgentCapacity({ status, workspaceKind: "worktree" })).toBe(true);
+    }
+  });
+
+  it("says that a waiting item carries on by itself, and for how long it has waited", () => {
+    const since = "2026-12-22T10:00:00.000Z";
+    const after = (minutes: number) =>
+      describeVibeComputerWait({ since }, Date.parse(since) + minutes * 60_000);
+    expect(after(12)).toBe(
+      "Waiting for this computer to have time to check the work. It will carry on by itself. Waiting 12 min.",
+    );
+    for (const [minutes, waited] of [
+      [0.5, "less than a minute"],
+      [-5, "less than a minute"],
+      [60, "1 h"],
+      [185, "3 h 5 min"],
+      [24 * 60, "1 d"],
+      [50 * 60 + 7, "2 d 2 h"],
+    ] as const) {
+      expect(after(minutes)).toContain(` Waiting ${waited}.`);
+    }
+    expect(after(12)).not.toMatch(/retry|close|heavy|too busy/iu);
+  });
+
   it("gives the slots of merges parked behind another item's hold back to the board", () => {
     const blockerId = VibeItemId.make("blocker");
     const merging = {
@@ -343,6 +379,11 @@ describe("vibe columns", () => {
     expect(hold(queued, { items: [usagePause] })).toBe(hold(queued));
     expect(hold({ ...queued, status: "working" })).toBe(
       "It is running now. Other board work waits until it lands.",
+    );
+    expect(
+      hold({ ...queued, status: "merging", computerWait: { since: "2026-06-01T12:00:00.000Z" } }),
+    ).toBe(
+      "Waiting for this computer to have time to check the work. It will carry on by itself. Other board work waits until it lands.",
     );
     expect(hold({ ...queued, status: "waiting-resource" })).toBe(
       "Waiting for a device resource. It is next in line. Other board work waits until it lands.",
@@ -2097,6 +2138,17 @@ describe("Vibe review accept cutoff", () => {
     expect(latestAcceptableVibeReview(item, [r1, r2, r3])).toBe(r1);
   });
 
+  it("accepts the round whose grades only wait for the computer, not the one before it", () => {
+    const reviewing = { reviewInvalidatedThroughRound: null, status: "reviewing" as const };
+    const item = { ...reviewing, computerWait: { since: "2026-12-10T10:00:00.000Z" } };
+    const failed = makeReview(1, { status: "failed" });
+    const graded = makeReview(2, { status: "running" });
+    expect(latestAcceptableVibeReview(item, [failed, graded])).toBe(graded);
+    expect(latestAcceptableVibeReview(reviewing, [failed, graded])).toBe(failed);
+    expect(isVibeReviewAcceptable(item, { ...graded, grades: [] })).toBe(false);
+    expect(isVibeReviewAcceptable(item, { ...graded, status: "invalid" })).toBe(false);
+  });
+
   it("disallows accepting any review round while an item is merging or has mergePriority", () => {
     const r1 = makeReview(1, { status: "failed" });
     const r2 = makeReview(2, { status: "passed" });
@@ -2230,6 +2282,17 @@ describe("Vibe item accept gating and outcome descriptions", () => {
     expect(getVibeItemAcceptIneligibilityReason({ ...baseItem, status: "merging" })).toContain(
       "already merging",
     );
+    // One that only waits for its check has not started to merge.
+    const waitingMerge = {
+      ...baseItem,
+      status: "merging" as const,
+      computerWait: { since: "2026-12-10T10:00:00.000Z" },
+    };
+    expect(getVibeItemAcceptIneligibilityReason(waitingMerge)).toBeNull();
+    expect(
+      getVibeItemAcceptIneligibilityReason({ ...waitingMerge, mergePriority: true }),
+    ).toContain("merge-priority blocker");
+
     for (const status of [
       "working",
       "reviewing",
@@ -2285,6 +2348,34 @@ describe("Vibe item accept gating and outcome descriptions", () => {
     expect(manualOutcome.willStopActiveTurn).toBe(false);
     expect(manualOutcome.destinationSummary).toContain("Stages on vibe/demo");
     expect(manualOutcome.destinationSummary).toContain("release/v1");
+  });
+
+  it("describes accepting an item that only waits for the computer", () => {
+    const computerWait = { since: "2026-12-10T10:00:00.000Z" };
+    const outcome = (item: Partial<Parameters<typeof describeVibeAcceptOutcome>[0]["item"]>) =>
+      describeVibeAcceptOutcome({
+        item: { ...baseItem, computerWait, ...item },
+        releaseApproval: "manual",
+        targetBranch: "main",
+      });
+    // No turn runs, so none is stopped, unless one of its chats is still at work.
+    expect(outcome({ status: "reviewing" }).willStopActiveTurn).toBe(false);
+    expect(
+      outcome({ status: "reviewing", computerWait: { ...computerWait, agentRunning: true } })
+        .willStopActiveTurn,
+    ).toBe(true);
+    // Its merge was approved already, so it goes on merging on a board that asks first too.
+    expect(outcome({ status: "merging" }).willAutoMerge).toBe(true);
+    // The board counts it among its merges, but it does not queue behind itself.
+    const queued = (activeMergeCount: number) =>
+      describeVibeAcceptOutcome({
+        item: { ...baseItem, computerWait, status: "merging" },
+        targetBranch: "main",
+        activeMergeCount,
+      }).destinationSummary;
+    expect(queued(1)).toBe("Queues for Auto-merge into main.");
+    expect(queued(2)).toContain("behind the active merge");
+    expect(outcome({ status: "reviewing" }).willAutoMerge).toBe(false);
   });
 });
 

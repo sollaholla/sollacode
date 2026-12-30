@@ -306,6 +306,7 @@ import {
   VibeWaitBadge,
   VibeWaitLine,
 } from "./VibeItemWait";
+import { announceVibeComputerCheck, VibeComputerWaitLine } from "./VibeComputerWait";
 import {
   VibeStuckBadge,
   vibeUnblockLabel,
@@ -1645,6 +1646,12 @@ function VibeItemCard({
             <RocketIcon className="size-2.5 shrink-0" />
             Ready to merge
           </span>
+        ) : item.status === "merging" && item.computerWait && !mergeHoldTooltip ? (
+          <span
+            className={cn(VIBE_CARD_STATUS_BADGE_CLASS, "shrink-0 bg-muted text-muted-foreground")}
+          >
+            Waiting to merge
+          </span>
         ) : item.status === "merging" || mergeHeld ? (
           mergeHoldTooltip ? (
             <span
@@ -1937,6 +1944,8 @@ function VibeItemCard({
             {attentionGuide?.sentence}
           </span>
         </div>
+      ) : item.computerWait ? (
+        <VibeComputerWaitLine itemId={item.itemId} wait={item.computerWait} nowMs={nowMs} />
       ) : item.spaceWait ? (
         <div
           data-testid={`vibe-item-space-wait-${item.itemId}`}
@@ -2406,6 +2415,8 @@ interface VibeCardActions {
     ...args: Parameters<VibeItemSteerHandler>
   ) => ReturnType<VibeItemSteerHandler>;
   readonly retry: (item: VibeItem) => void;
+  /** Asks to accept the ticket as it is. */
+  readonly accept: (item: VibeItem) => void;
   /** Selects or deselects the card while its lane selects several. */
   readonly bulkToggle: (itemId: VibeItemId, range: boolean) => void;
   readonly unblock: VibeUnblockHandler;
@@ -2435,6 +2446,14 @@ interface VibeListCardProps {
   readonly bulkSelected?: boolean | undefined;
 }
 
+/** "Accept as Staged…" in a card's menu. */
+const acceptCardAction = (onSelect: () => void): MobileCardAction => ({
+  id: "accept-done",
+  label: "Accept as Staged…",
+  icon: <CheckCircle2Icon className="size-4" />,
+  onSelect,
+});
+
 /**
  * A card in a list that can grow long. It redraws only when its own data changes, so every prop has
  * to keep its identity between board updates: no inline functions, objects or arrays.
@@ -2444,12 +2463,14 @@ const BoardListCard = memo(function BoardListCard({
   actions,
   canSteer = false,
   canRetry = false,
+  canAccept = false,
   canHoldMerges,
   canGroupMerges,
   ...card
 }: VibeListCardProps & {
   readonly canSteer?: boolean;
   readonly canRetry?: boolean;
+  readonly canAccept?: boolean;
   readonly retryPending?: boolean;
   readonly mergeHoldTooltip?: string | null;
   readonly stuckWait?: VibeStuckCardWait | undefined;
@@ -2464,6 +2485,7 @@ const BoardListCard = memo(function BoardListCard({
       onBulkToggle={actions.bulkToggle}
       onSteer={canSteer ? (...args) => actions.steer(item, ...args) : undefined}
       onRetry={canRetry ? () => actions.retry(item) : undefined}
+      mobileActions={canAccept ? [acceptCardAction(() => actions.accept(item))] : undefined}
       onUnblock={actions.unblock}
       mergeHold={canHoldMerges ? actions.mergeHold : undefined}
       mergeGroup={canGroupMerges ? actions.mergeGroup : undefined}
@@ -5523,6 +5545,8 @@ export function VibeBoardPage({
           title: `Could not retry "${item.title}"`,
           description: failure instanceof Error ? failure.message : String(failure),
         });
+      } else if (item.computerWait) {
+        announceVibeComputerCheck(item);
       }
     } finally {
       markItemPending(item.itemId, false);
@@ -6014,6 +6038,7 @@ export function VibeBoardPage({
     },
     steer: handleSteerItem,
     retry: (item) => void handleRetryItem(item),
+    accept: setPendingDoneDropItem,
     bulkToggle: bulk.toggle,
     unblock: handleUnblock,
     endWait: (item) => void handleClearMergeWait(item),
@@ -6039,6 +6064,7 @@ export function VibeBoardPage({
       move: (...args) => latestCardActions.current.move(...args),
       steer: (...args) => latestCardActions.current.steer(...args),
       retry: (...args) => latestCardActions.current.retry(...args),
+      accept: (...args) => latestCardActions.current.accept(...args),
       bulkToggle: (...args) => latestCardActions.current.bulkToggle(...args),
       unblock: (...args) => latestCardActions.current.unblock(...args),
       endWait: (...args) => latestCardActions.current.endWait(...args),
@@ -9012,14 +9038,7 @@ export function VibeBoardPage({
                                     onBulkToggle={bulk.toggle}
                                     mobileActions={
                                       acceptEligible
-                                        ? [
-                                            {
-                                              id: "accept-done",
-                                              label: "Accept as Staged…",
-                                              icon: <CheckCircle2Icon className="size-4" />,
-                                              onSelect: () => setPendingDoneDropItem(item),
-                                            },
-                                          ]
+                                        ? [acceptCardAction(() => setPendingDoneDropItem(item))]
                                         : undefined
                                     }
                                   />
@@ -9132,6 +9151,10 @@ export function VibeBoardPage({
                                 selected={selectedItemId === item.itemId}
                                 canAcceptToDone={acceptEligible}
                                 onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                                onRetry={
+                                  item.computerWait ? () => void handleRetryItem(item) : undefined
+                                }
+                                retryPending={pendingItemIds.has(item.itemId)}
                                 onClearMergeWait={
                                   canClearWait ? () => void handleClearMergeWait(item) : undefined
                                 }
@@ -9194,11 +9217,8 @@ export function VibeBoardPage({
                                   ...(acceptEligible
                                     ? [
                                         {
-                                          id: "accept-done",
-                                          label: "Accept as Staged…",
-                                          icon: <CheckCircle2Icon className="size-4" />,
+                                          ...acceptCardAction(() => setPendingDoneDropItem(item)),
                                           separatorBefore: true,
-                                          onSelect: () => setPendingDoneDropItem(item),
                                         },
                                       ]
                                     : []),
@@ -9281,6 +9301,10 @@ export function VibeBoardPage({
                                   selected={selectedItemId === item.itemId}
                                   canAcceptToDone={acceptEligible}
                                   onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                                  onRetry={
+                                    item.computerWait ? () => void handleRetryItem(item) : undefined
+                                  }
+                                  retryPending={pendingItemIds.has(item.itemId)}
                                   stuckWait={stuckWait}
                                   onUnblock={cardActions.unblock}
                                   onStop={() => void handleStopActiveItem(item)}
@@ -9322,11 +9346,8 @@ export function VibeBoardPage({
                                     ...(acceptEligible
                                       ? [
                                           {
-                                            id: "accept-done",
-                                            label: "Accept as Staged…",
-                                            icon: <CheckCircle2Icon className="size-4" />,
+                                            ...acceptCardAction(() => setPendingDoneDropItem(item)),
                                             separatorBefore: true,
-                                            onSelect: () => setPendingDoneDropItem(item),
                                           },
                                         ]
                                       : []),
@@ -9745,6 +9766,9 @@ export function VibeBoardPage({
                                 {...cardData(item)}
                                 actions={cardActions}
                                 canSteer
+                                canRetry={item.computerWait !== undefined}
+                                canAccept={canAcceptBoardItem(item)}
+                                retryPending={pendingItemIds.has(item.itemId)}
                                 mergeHoldTooltip={
                                   vibeWaitsToMerge(item) && heldByBlocker(item)
                                     ? namedHoldMessage
@@ -9934,6 +9958,7 @@ export function VibeBoardPage({
               ? (keep) => void changeRetention(selectedItem.itemId, keep)
               : undefined
           }
+          nowMs={cardClock(selectedItem)}
           activationHold={heldByBlocker(selectedItem) ? namedHoldMessage : null}
           stuckWait={stuckWaits.get(selectedItem.itemId)}
           onUnblock={handleUnblock}

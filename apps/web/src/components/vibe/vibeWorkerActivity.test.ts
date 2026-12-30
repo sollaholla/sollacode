@@ -77,6 +77,7 @@ describe("vibeWorkerActivity", () => {
         } as const;
         expect(vibeCardShowsMovingTime(working)).toBe(true);
       }
+      expect(vibeCardShowsMovingTime({ ...resting, computerWait: { since: at } })).toBe(true);
     });
   });
 
@@ -289,6 +290,30 @@ describe("vibeWorkerActivity", () => {
       );
       expect(invalidTs?.label).toBe("Active");
       expect(invalidTs?.relativeAge).toBeNull();
+    });
+
+    it("shows no activity for a ticket that only waits for a busy computer", () => {
+      const at = IsoDateTime.make("2026-12-18T09:00:00.000Z");
+      for (const workerActivityState of ["running", "retrying", "queued", null] as const) {
+        const waiting = {
+          status: "reviewing",
+          attention: null,
+          workerActivityState,
+          lastWorkerActivityAt: at,
+          updatedAt: at,
+        } as const;
+        expect(formatWorkerActivityPresentation(waiting, NOW_MS)).not.toBeNull();
+        expect(
+          formatWorkerActivityPresentation({ ...waiting, computerWait: { since: at } }, NOW_MS),
+        ).toBeNull();
+        // One of its chats still works, so its activity is real.
+        expect(
+          formatWorkerActivityPresentation(
+            { ...waiting, computerWait: { since: at, agentRunning: true } },
+            NOW_MS,
+          ),
+        ).not.toBeNull();
+      }
     });
 
     it("recognizes stalled escalation from either workerActivityState or needs-you with 3+ interrupts", () => {

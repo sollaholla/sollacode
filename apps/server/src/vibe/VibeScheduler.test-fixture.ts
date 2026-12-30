@@ -33,12 +33,14 @@ import {
   RUNNER_GATE_TIMEOUT_MS,
   noRunnerGate,
   type RunnerGate,
+  type RunnerGateInput,
   VibeVerification,
   type VibeVerificationError,
   type VibeVerificationShape,
 } from "./verification/VibeVerification.ts";
 import type { HandInTypecheck } from "./verification/handInTypecheck.ts";
 import { assert } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
@@ -1202,19 +1204,62 @@ export const needsYou = (
     yield* store.saveItem({ ...item, status: "needs-you", ...patch });
   });
 
-/** A runner that goes silent on demand, as on a computer too busy to read its receipts. */
+/**
+ * A runner on a computer too busy to read its receipts. While `silent` it never
+ * answers. Otherwise a commit takes `workMs` the first time; an ask that runs
+ * out of time keeps what it did, as the real gate does.
+ */
 export const makeBusyRunner = Effect.gen(function* () {
   const asked = yield* Queue.unbounded<void>();
-  const state = { silent: false, asks: 0, blockers: [] as ReadonlyArray<string> };
-  const gate: Effect.Effect<RunnerGate> = Effect.suspend(() => {
-    state.asks += 1;
-    return state.silent
-      ? Queue.offer(asked, undefined).pipe(Effect.andThen(Effect.never))
-      : Effect.succeed({ provenReceipts: new Map(), blockers: state.blockers, available: true });
-  });
+  const state = {
+    silent: false as boolean | ((input: RunnerGateInput) => boolean),
+    asks: 0,
+    /** Asks that run now, and the most that ever did. */
+    running: 0,
+    mostAtOnce: 0,
+    workMs: 0,
+    blockers: [] as ReadonlyArray<string>,
+  };
+  const done = new Map<string, number>();
+  const work = (input: RunnerGateInput) =>
+    Effect.gen(function* () {
+      if (typeof state.silent === "function" ? state.silent(input) : state.silent) {
+        yield* Queue.offer(asked, undefined);
+        return yield* Effect.never;
+      }
+      const commit = input.commit ?? "";
+      const left = state.workMs - (done.get(commit) ?? 0);
+      if (left > 0) {
+        yield* Queue.offer(asked, undefined);
+        const startedAt = yield* Clock.currentTimeMillis;
+        yield* Effect.sleep(Duration.millis(left)).pipe(
+          Effect.ensuring(
+            Clock.currentTimeMillis.pipe(
+              Effect.map((now) => done.set(commit, (done.get(commit) ?? 0) + now - startedAt)),
+            ),
+          ),
+        );
+      }
+      return { provenReceipts: new Map(), blockers: state.blockers, available: true };
+    });
+  const gate = (input: RunnerGateInput): Effect.Effect<RunnerGate> =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        state.asks += 1;
+        state.running += 1;
+        state.mostAtOnce = Math.max(state.mostAtOnce, state.running);
+      }),
+      () => work(input),
+      () =>
+        Effect.sync(() => {
+          state.running -= 1;
+        }),
+    );
   /** Runs `effect` until the silent gate it reaches has timed out. */
   const throughTimeout = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.gen(function* () {
+      // Asks made in the background before this one.
+      yield* Queue.clear(asked);
       const fiber = yield* Effect.forkChild(effect);
       const reached = yield* Effect.raceFirst(
         Effect.as(Queue.take(asked), true),

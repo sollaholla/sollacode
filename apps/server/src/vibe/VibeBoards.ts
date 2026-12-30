@@ -208,6 +208,12 @@ import {
   type VibeMergeGroup,
   type VibeMergeGroupedItem,
 } from "@t3tools/contracts";
+import {
+  type ComputerWait,
+  type ComputerWaits,
+  currentComputerWait,
+  endComputerWait,
+} from "./computerWaits.ts";
 import { deployComputerLabel, VibeConnectedComputers } from "./connectedDeploys.ts";
 import { hasActiveSharedBuilder } from "./processRegistry.ts";
 import { getCachedVibeDeviceHardware } from "./hostHardware.ts";
@@ -432,6 +438,7 @@ import * as DateTime from "effect/DateTime";
 import * as Ref from "effect/Ref";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -1431,6 +1438,14 @@ export interface VibeBoardsShape {
     stage: VibeSpaceWaitStage,
     wait: Omit<WorktreePause, "kind"> | null,
   ) => Effect.Effect<void>;
+  /** The items that wait for this computer to have time to check their work. */
+  readonly computerWaits: Effect.Effect<ComputerWaits>;
+  /**
+   * Returns an item an older version sent to Needs you for a busy computer to the step it was
+   * at, where it goes on by itself. It runs no agent, so it needs no free slot and passes a
+   * board's hold; the item's own step still waits for that. False when the item cannot move yet.
+   */
+  readonly resumeComputerBusyPause: (itemId: VibeItemId) => Effect.Effect<boolean, VibeError>;
   /** Replaces the waits of a board's queued items; `null` keeps an item's current one. */
   readonly syncQueuedSpaceWaits: (
     projectId: ProjectId,
@@ -1635,6 +1650,7 @@ export interface VibeBoardsShape {
   >;
   readonly readLeaseTurn: ReadLeaseTurn;
   readonly blockerCanGoOn: NonNullable<LeaseReaders["blockerCanGoOn"]>;
+  readonly waitsForComputer: NonNullable<LeaseReaders["waitsForComputer"]>;
   /** Called under the board lock when a transient failure clears. */
   readonly saveResumedBuilder: (item: VibeItemRecord) => Effect.Effect<void, VibeError>;
   /** Reconciles host-wide FIFO resource leases against item states and the process registry. */
@@ -5169,6 +5185,11 @@ export const make = Effect.gen(function* () {
       };
     }).pipe(Effect.mapError(storeFailure("reading the board hold")));
 
+  const chatStillWorks = (shell: OrchestrationThreadShell, nowMs: number) =>
+    vibeThreadHasActiveTurn(shell) ||
+    hasActiveSharedBuilder(shell.id) ||
+    liveBackgroundTasks(shell, nowMs) !== null;
+
   /**
    * Whether a merging item's Release Agent is running, or its prompt is on the way
    * to one. The board's hold stops the merge step but not an audit already sent,
@@ -5182,13 +5203,7 @@ export const make = Effect.gen(function* () {
     const shell = Option.getOrNull(yield* projections.getThreadShellById(threadId));
     if (shell === null || shell.archivedAt !== null) return false;
     const now = yield* Clock.currentTimeMillis;
-    if (
-      vibeThreadHasActiveTurn(shell) ||
-      hasActiveSharedBuilder(threadId) ||
-      liveBackgroundTasks(shell, now) !== null
-    ) {
-      return true;
-    }
+    if (chatStillWorks(shell, now)) return true;
     // A decision proves the prompt arrived, so only the chat itself matters after one.
     if (item.releasePromptMessageId === null || item.releaseDecision !== null) return false;
     const prompt = Option.getOrNull(
@@ -5205,6 +5220,48 @@ export const make = Effect.gen(function* () {
       prompt.state !== "blocked-authentication"
     );
   });
+
+  const computerWaits: ComputerWaits = new Map();
+  const waitsForComputer: VibeBoardsShape["waitsForComputer"] = (item) =>
+    Effect.sync(() => currentComputerWait(computerWaits, item) !== undefined);
+
+  const describeComputerWait = Effect.fn("VibeBoards.describeComputerWait")(function* (
+    item: VibeItemRecord,
+    wait: ComputerWait,
+  ) {
+    const agentRunning = yield* Effect.gen(function* () {
+      if (yield* releaseAuditRunning(item)) return true;
+      const review =
+        item.activeReviewId === null
+          ? null
+          : Option.getOrNull(yield* store.getReview(VibeReviewId.make(item.activeReviewId)));
+      const now = yield* Clock.currentTimeMillis;
+      for (const threadId of [
+        item.workerThreadId,
+        item.advisorThreadId,
+        review?.reviewerThreadId ?? null,
+      ]) {
+        if (threadId === null) continue;
+        const shell = Option.getOrNull(yield* projections.getThreadShellById(threadId));
+        if (shell !== null && chatStillWorks(shell, now)) return true;
+      }
+      return false;
+      // A slot must not be given away on a failed read.
+    }).pipe(Effect.orElseSucceed(() => true));
+    return {
+      computerWait: {
+        since: IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(wait.sinceMs))),
+        ...(agentRunning ? { agentRunning } : {}),
+      },
+    };
+  });
+  /** What an item shows while it waits for this computer, or nothing. */
+  const computerWaitField = (
+    item: VibeItemRecord,
+  ): Effect.Effect<Pick<VibeItem, "computerWait">> => {
+    const wait = currentComputerWait(computerWaits, item);
+    return wait === undefined ? Effect.succeed({}) : describeComputerWait(item, wait);
+  };
 
   /**
    * Whether a model change may restart a paused item now. A usage-limit pause also
@@ -5234,7 +5291,8 @@ export const make = Effect.gen(function* () {
       // Only merges can be parked, so other rows skip the gate read.
       const blockerId = item.status === "merging" ? yield* blockerOf(item.projectId) : null;
       const auditing = blockerId !== null && (yield* releaseAuditRunning(item));
-      if (vibeItemTakesAgentSlot({ ...item, releaseAuditRunning: auditing }, blockerId)) {
+      const live = { releaseAuditRunning: auditing, ...(yield* computerWaitField(item)) };
+      if (vibeItemTakesAgentSlot({ ...item, ...live }, blockerId)) {
         holders.push(item);
       }
     }
@@ -5379,7 +5437,7 @@ export const make = Effect.gen(function* () {
         (yield* findUsagePauseKeepingBlocker(blocker)) === null
       );
     });
-  const leaseReaders: LeaseReaders = { readLeaseTurn, blockerCanGoOn };
+  const leaseReaders: LeaseReaders = { readLeaseTurn, blockerCanGoOn, waitsForComputer };
 
   const validateResourceIncrease = (
     item: VibeItemRecord,
@@ -8068,6 +8126,11 @@ export const make = Effect.gen(function* () {
           auditingIds.add(item.itemId);
         }
       }
+      const computerWaitFields = new Map<VibeItemId, Pick<VibeItem, "computerWait">>();
+      for (const item of items) {
+        if (!computerWaits.has(item.itemId)) continue;
+        computerWaitFields.set(item.itemId, yield* computerWaitField(item));
+      }
       const openQuestionsById = yield* resolveOpenQuestions(projectId, items, reviews);
       const liveTelemetryById = yield* resolveLiveWorkerTelemetry(items, reviews);
       const failedAutoIntakeRuns = yield* resolveAutoIntakeRunsForSnapshot(projectId);
@@ -8110,6 +8173,7 @@ export const make = Effect.gen(function* () {
                 }
               : {}),
             ...liveCheckoutFields(item, finishedTotal),
+            ...computerWaitFields.get(item.itemId),
             ...(auditingIds.has(item.itemId) || autoRecoveredStatus === "merging"
               ? { releaseAuditRunning: true }
               : {}),
@@ -8267,6 +8331,20 @@ export const make = Effect.gen(function* () {
       if (item.status !== "merging") continue;
       slotMergesByProject.set(item.projectId, (slotMergesByProject.get(item.projectId) ?? 0) + 1);
     }
+    // Merges that wait for the computer are left out of `merging` already.
+    const awaitingComputerByProject = new Map<ProjectId, number>();
+    for (const itemId of computerWaits.keys()) {
+      if (activeIds.has(itemId)) continue;
+      const item = Option.getOrNull(
+        yield* store.getItem(itemId).pipe(Effect.mapError(storeFailure("reading the boards"))),
+      );
+      if (item === null || item.status === "merging") continue;
+      if (currentComputerWait(computerWaits, item) === undefined) continue;
+      awaitingComputerByProject.set(
+        item.projectId,
+        (awaitingComputerByProject.get(item.projectId) ?? 0) + 1,
+      );
+    }
     const scheduledByProject = new Map(scheduledCounts.map((row) => [row.projectId, row.count]));
     const routingByProject = new Map<ProjectId, number>();
     if (runningAutoIntakeRuns.length > 0) {
@@ -8399,6 +8477,7 @@ export const make = Effect.gen(function* () {
       const awaitingRedeploy = itemCounts
         .filter((row) => row.status === "needs-you" && row.mergedCommit !== null)
         .reduce((total, row) => total + row.count, 0);
+      const awaitingComputer = awaitingComputerByProject.get(board.projectId) ?? 0;
       const scheduled = scheduledByProject.get(board.projectId) ?? 0;
       const routing = routingByProject.get(board.projectId) ?? 0;
       const reviews = (status: string) =>
@@ -8457,6 +8536,7 @@ export const make = Effect.gen(function* () {
           done,
           needsYou: Math.max(0, count("needs-you") - (recoveredDelta?.needsYou ?? 0)),
           ...(awaitingRedeploy > 0 ? { awaitingRedeploy } : {}),
+          ...(awaitingComputer > 0 ? { awaitingComputer } : {}),
         },
         reviewsPassed: reviews("passed"),
         reviewsFailed: reviews("failed"),
@@ -13984,30 +14064,26 @@ export const make = Effect.gen(function* () {
     return settled.item;
   });
 
+  const refuseQueueingCheck = Effect.fail(
+    new VibeInvalidRequestError({
+      detail:
+        "This item's work is finished and only waits for a check, so there is nothing to queue. Choose Retry now.",
+    }),
+  );
+
   /**
-   * Repeats the receipt check a busy computer never answered. The item goes back
-   * to the step it paused in with its review, grades and release as they were.
-   * The check runs no agent, so it needs no free slot.
+   * Returns an item that an older version paused for a busy computer to the step
+   * it was at, with its review, grades and release as they were. That step asks
+   * for the receipts again; it runs no agent, so it needs no free slot.
    */
-  const retryBusyCheck = Effect.fn("vibe.retryBusyCheck")(function* (
+  const resumeBusyCheck = Effect.fn("vibe.resumeBusyCheck")(function* (
     item: VibeItemRecord,
-    attention: NonNullable<VibeItemRecord["attention"]>,
-    placement: "front" | "end",
     now: string,
   ) {
-    if (placement === "end") {
-      return yield* new VibeInvalidRequestError({
-        detail:
-          "This item's work is finished and only waits for a check, so there is nothing to queue. Choose Retry now.",
-      });
-    }
-    yield* requireActivation(item.projectId, item.itemId);
+    const resumeStatus = item.attention?.resumeStatus;
     const next: VibeItemRecord = {
       ...item,
-      status:
-        attention.resumeStatus === "reviewing" || attention.resumeStatus === "merging"
-          ? attention.resumeStatus
-          : "working",
+      status: resumeStatus === "reviewing" || resumeStatus === "merging" ? resumeStatus : "working",
       attention: null,
       workerActivityState: "running",
       lastWorkerActivityAt: now,
@@ -14017,6 +14093,15 @@ export const make = Effect.gen(function* () {
     yield* store
       .withTransaction(
         Effect.gen(function* () {
+          if (next.status === "reviewing" && next.activeReviewId !== null) {
+            const review = Option.getOrNull(
+              yield* store.getReview(VibeReviewId.make(next.activeReviewId)),
+            );
+            // Its grades are in, so the verdict is applied whether the Reviewer's chat is
+            // still there or not. A closed review already has its verdict.
+            if (review?.status === "paused" && review.grades.length === 0)
+              yield* store.saveReview({ ...review, status: "running" });
+          }
           yield* store.saveItem(next);
           if (next.status === "merging")
             yield* resumeOpenReleasesForItems(item.projectId, new Set([item.itemId]));
@@ -14030,6 +14115,58 @@ export const make = Effect.gen(function* () {
     });
     return next;
   });
+
+  const resumeComputerBusyPause: VibeBoardsShape["resumeComputerBusyPause"] = (itemId) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        if (!isVibeComputerBusyPause(item) || vibeItemHoldVetoed(item)) return null;
+        const group = yield* mergeGroupState(item);
+        if (group !== null && isMergeGroupLanding(group)) return null;
+        return yield* resumeBusyCheck(item, yield* nowIso);
+      }),
+    ).pipe(
+      Effect.tap((item) => (item === null ? Effect.void : finishChange(item.projectId))),
+      Effect.map((item) => item !== null),
+    );
+
+  /**
+   * Checks an item that waits for a busy computer now instead of at its next attempt. Null when
+   * it does not wait. The item itself does not change.
+   */
+  const checkWaitingItemNow = Effect.fn("vibe.checkWaitingItemNow")(function* (
+    itemId: VibeItemId,
+    placement: "front" | "end",
+  ) {
+    const item = yield* requireItem(itemId);
+    const wait = currentComputerWait(computerWaits, item);
+    if (wait === undefined) return null;
+    if (placement === "end") return yield* refuseQueueingCheck;
+    if (wait.phase === "resting") wait.retryAtMs = 0;
+    yield* wake;
+    return {
+      ...toVibeItem(item, null, null, yield* mergeGroupView(item)),
+      ...(yield* computerWaitField(item)),
+    };
+  });
+
+  /**
+   * Keeps the scheduler from a waiting item's step while the owner accepts the item, so the two
+   * never land it both. An accept that fails leaves the item waiting.
+   */
+  const holdWaitingStep = (itemId: VibeItemId, wait: ComputerWait) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        wait.stop?.();
+        wait.phase = "accepting";
+      }),
+      (_, exit) =>
+        Effect.sync(() => {
+          if (Exit.isSuccess(exit)) return void endComputerWait(computerWaits, itemId);
+          wait.phase = "resting";
+          wait.retryAtMs = 0;
+        }),
+    );
 
   /**
    * Puts an item back in the queue as it was before the item that should have contained its work
@@ -14151,7 +14288,9 @@ export const make = Effect.gen(function* () {
           return yield* retryRecoveryRedeploy(item, now);
         }
         if (isVibeComputerBusyPause(item)) {
-          return yield* retryBusyCheck(item, item.attention, placement, now);
+          if (placement === "end") return yield* refuseQueueingCheck;
+          yield* requireActivation(item.projectId, item.itemId);
+          return yield* resumeBusyCheck(item, now);
         }
         if (
           placement === "front" &&
@@ -14471,6 +14610,10 @@ export const make = Effect.gen(function* () {
       }),
     );
   const retryItem: VibeBoardsShape["retryItem"] = (itemId, placement, options) =>
+    Effect.flatMap(checkWaitingItemNow(itemId, placement), (waiting) =>
+      waiting === null ? retryPausedItem(itemId, placement, options) : Effect.succeed(waiting),
+    );
+  const retryPausedItem: VibeBoardsShape["retryItem"] = (itemId, placement, options) =>
     withLock(retryItemLocked(itemId, placement, options)).pipe(
       // The retry is saved by now, so every step below is best-effort: each one
       // logs its own failures and defects, and none turns the saved retry into
@@ -15342,12 +15485,19 @@ export const make = Effect.gen(function* () {
     withLock(
       Effect.gen(function* () {
         const item = yield* requireItem(input.itemId);
-        const ineligibilityReason = getVibeItemAcceptIneligibilityReason(item);
+        // Once its check is answered, the item goes on by itself.
+        const current = currentComputerWait(computerWaits, item);
+        const wait = current?.phase === "answered" ? undefined : current;
+        const waiting =
+          wait === undefined ? item : { ...item, ...(yield* computerWaitField(item)) };
+        const ineligibilityReason = getVibeItemAcceptIneligibilityReason(waiting);
         if (ineligibilityReason !== null) {
           return yield* new VibeInvalidRequestError({
             detail: ineligibilityReason,
           });
         }
+        if (item.status === "merging") yield* refuseWhileGroupLands(item);
+        if (wait !== undefined) yield* holdWaitingStep(item.itemId, wait);
         const storedBoard = yield* ensureBoard(item.projectId);
         const context = yield* requireProject(item.projectId);
         const board = yield* scopedBoard(storedBoard, context);
@@ -15381,8 +15531,8 @@ export const make = Effect.gen(function* () {
             });
           }
           if (
-            targetReview.status === "running" ||
-            targetReview.status === "paused" ||
+            ((targetReview.status === "running" || targetReview.status === "paused") &&
+              wait === undefined) ||
             targetReview.status === "invalid"
           ) {
             return yield* new VibeInvalidRequestError({
@@ -15400,7 +15550,7 @@ export const make = Effect.gen(function* () {
             });
           }
         } else {
-          targetReview = latestAcceptableVibeReview(item, itemReviews);
+          targetReview = latestAcceptableVibeReview(waiting, itemReviews);
         }
 
         if (
@@ -15489,7 +15639,9 @@ export const make = Effect.gen(function* () {
           isWorktree &&
           (board.releaseApproval === "auto" ||
             input.shipImmediately === true ||
-            item.deployRecovery !== undefined);
+            item.deployRecovery !== undefined ||
+            // Its merge was approved before the check had to wait.
+            item.status === "merging");
         const nextStatus: VibeItemRecord["status"] = !isWorktree
           ? "done"
           : shouldMergeNow
@@ -15577,7 +15729,7 @@ export const make = Effect.gen(function* () {
           text: `${gradeSummary}${resetNote}${destinationNote}`,
         });
         return accepted;
-      }),
+      }).pipe(Effect.scoped),
     ).pipe(
       Effect.tap((item) => cleanUpItemReviewWorktreeBestEffort(item)),
       Effect.tap((item) =>
@@ -15760,6 +15912,7 @@ export const make = Effect.gen(function* () {
         item: {
           ...toVibeItem({ ...item, repositoryRoot }, resourceWait, waits, mergeGroup),
           ...liveCheckoutFields(item, totalFinishedWorktrees(item.projectId)),
+          ...(yield* computerWaitField(item)),
         },
         notes,
         reviews: reviews.map((review) => ({
@@ -23214,6 +23367,8 @@ export const make = Effect.gen(function* () {
     archiveOrphanedItemThreads,
     withInFlightWorktree,
     setSpaceWait,
+    computerWaits: Effect.succeed(computerWaits),
+    resumeComputerBusyPause,
     syncQueuedSpaceWaits,
     syncBlockerWaits,
     loadManagedWorktreesDirs,
@@ -23255,6 +23410,7 @@ export const make = Effect.gen(function* () {
     clearInterruptHold,
     readLeaseTurn,
     blockerCanGoOn,
+    waitsForComputer,
     saveResumedBuilder,
     reconcileResourceLeases,
     requestResourceLease,

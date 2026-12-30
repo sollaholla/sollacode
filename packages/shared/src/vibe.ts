@@ -49,6 +49,7 @@ import {
   type VibeHoldDecision,
   type VibeHostResourceName,
   type VibeItem,
+  type VibeItemComputerWait,
   type VibeItemMergeWait,
   type VibeItemPriority,
   type VibeItemResourceWait,
@@ -312,13 +313,40 @@ export function isVibeReleaseRetestPause(
   );
 }
 
-/** Opens the pause for a check the computer was too busy to answer for a long time. */
+/** What an item says while `computerWait` is set. Nobody has to do anything about it. */
+export const VIBE_COMPUTER_WAIT_MESSAGE =
+  "Waiting for this computer to have time to check the work. It will carry on by itself.";
+
+/** `VIBE_COMPUTER_WAIT_MESSAGE`, with how long the item has waited. */
+export function describeVibeComputerWait(
+  wait: Pick<VibeItemComputerWait, "since">,
+  nowMs: number,
+): string {
+  // Another computer's clock may be ahead of this one.
+  const minutes = Math.max(0, Math.floor((nowMs - Date.parse(wait.since)) / 60_000)) || 0;
+  const hours = Math.floor(minutes / 60);
+  const parts =
+    hours >= 24
+      ? [`${Math.floor(hours / 24)} d`, hours % 24 ? `${hours % 24} h` : ""]
+      : [hours ? `${hours} h` : "", minutes % 60 ? `${minutes % 60} min` : ""];
+  const waited = parts.filter(Boolean).join(" ") || "less than a minute";
+  return `${VIBE_COMPUTER_WAIT_MESSAGE} Waiting ${waited}.`;
+}
+
+/** True when an item waits for the computer and none of its own chats still runs. */
+export const onlyWaitsForVibeComputer = ({
+  computerWait,
+}: Partial<Pick<VibeItem, "computerWait">>): boolean =>
+  computerWait !== undefined && computerWait.agentRunning !== true;
+
+/** Opens the pause older versions made for a check the computer stayed too busy to answer. */
 export const VIBE_COMPUTER_BUSY_PREFIX = "This computer is too busy";
 
 /**
- * True when Vibe gave up waiting for an answer about an item's verification
- * receipts. Nothing is known to be wrong with the work: its review and grades
- * stand, and Retry repeats the same check.
+ * True for an item an older version sent to Needs you because the computer was
+ * too busy to check its verification receipts. Nothing is known to be wrong
+ * with the work: its review and grades stand. A server of this version returns
+ * such an item to its lane by itself; a connected computer may run an older one.
  */
 export function isVibeComputerBusyPause(
   item: Pick<VibeItem, "status" | "attention"> | null | undefined,
@@ -934,7 +962,7 @@ export function vibeReviewPasses(
 
 export type VibeReviewAcceptabilityItem = Pick<
   VibeItem,
-  "reviewInvalidatedThroughRound" | "deployRecovery"
+  "reviewInvalidatedThroughRound" | "deployRecovery" | "computerWait"
 > & {
   readonly status?: VibeItemStatus | undefined;
   readonly mergePriority?: boolean | undefined;
@@ -969,7 +997,8 @@ export function isVibeReviewInvalidatedForAccept(
  * True when a review round is a completed, graded review that can be accepted
  * as the item's snapshot (not running/paused/invalid, not on a merging or
  * merge-priority item, and not invalidated by a subsequent merge conflict,
- * release rejection, or deployment error).
+ * release rejection, or deployment error). A round whose grades are in and only
+ * wait for the computer to check them is complete too.
  */
 export function isVibeReviewAcceptable(
   item: VibeReviewAcceptabilityItem,
@@ -983,8 +1012,8 @@ export function isVibeReviewAcceptable(
   }
   return (
     review.grades.length > 0 &&
-    review.status !== "running" &&
-    review.status !== "paused" &&
+    ((review.status !== "running" && review.status !== "paused") ||
+      item.computerWait !== undefined) &&
     review.status !== "invalid" &&
     !isVibeReviewInvalidatedForAccept(item, review)
   );
@@ -1817,7 +1846,7 @@ export type VibeItemAcceptEligibilityInput = Pick<
   | "worktreePath"
   | "mergePriority"
 > &
-  Partial<Pick<VibeItem, "mergeAfter">>;
+  Partial<Pick<VibeItem, "mergeAfter" | "computerWait">>;
 
 /**
  * Returns a plain-language reason why an item cannot currently be accepted as-is,
@@ -1846,7 +1875,8 @@ export function getVibeItemAcceptIneligibilityReason(
   if (item.status === "done") {
     return "This item is already staged.";
   }
-  if (item.status === "merging") {
+  // A merge that only waits for its check has moved nothing yet.
+  if (item.status === "merging" && item.computerWait === undefined) {
     return "This item is already merging into its base branch.";
   }
   if (item.status === "ready-to-release") {
@@ -1913,7 +1943,7 @@ export interface VibeAcceptOutcomeDescription {
 export function describeVibeAcceptOutcome(input: {
   readonly item: Pick<
     VibeItem,
-    "status" | "workspaceKind" | "branch" | "baseBranch" | "deployRecovery"
+    "status" | "workspaceKind" | "branch" | "baseBranch" | "deployRecovery" | "computerWait"
   >;
   readonly targetReview?:
     | Pick<VibeReview, "round" | "reviewedCommit" | "grades">
@@ -1921,19 +1951,26 @@ export function describeVibeAcceptOutcome(input: {
     | undefined;
   readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
   readonly targetBranch?: string | null | undefined;
+  /** Every active merge on the board, `item` included. */
   readonly activeMergeCount?: number | undefined;
   readonly activeDeployCount?: number | undefined;
 }): VibeAcceptOutcomeDescription {
   const { item } = input;
   const targetReview = input.targetReview ?? null;
   const releaseApproval = input.releaseApproval ?? "auto";
-  const activeMergeCount = Math.max(0, input.activeMergeCount ?? 0);
+  // A merge that waits for the computer is one of the active merges itself.
+  const activeMergeCount = Math.max(
+    0,
+    (input.activeMergeCount ?? 0) - (item.status === "merging" ? 1 : 0),
+  );
   const activeDeployCount = Math.max(0, input.activeDeployCount ?? 0);
   const isWorktree = item.workspaceKind === "worktree";
-  const willStopActiveTurn = item.status === "working" || item.status === "reviewing";
+  const willStopActiveTurn =
+    (item.status === "working" || item.status === "reviewing") && !onlyWaitsForVibeComputer(item);
   const willResetWorktree = isWorktree && Boolean(targetReview?.reviewedCommit);
   const willAutoMerge =
-    isWorktree && (releaseApproval === "auto" || item.deployRecovery !== undefined);
+    isWorktree &&
+    (releaseApproval === "auto" || item.deployRecovery !== undefined || item.status === "merging");
   const effectiveTargetBranch =
     normalizeOptionalTrimmed(input.targetBranch, item.baseBranch) ?? "base branch";
   const branchLabel = item.branch ?? "this item's branch";
@@ -2009,16 +2046,21 @@ export function describeVibeAcceptOutcome(input: {
  * Keep this separate from live turns so a paused item stays editable and retryable. */
 export function vibeItemReservesAgentCapacity(
   item: Pick<VibeItem, "status"> &
-    Partial<Pick<VibeItem, "attention" | "mergedCommit" | "deployRecovery" | "workspaceKind">>,
+    Partial<
+      Pick<
+        VibeItem,
+        "attention" | "mergedCommit" | "deployRecovery" | "workspaceKind" | "computerWait"
+      >
+    >,
 ) {
+  const onlyWaitsForComputer =
+    onlyWaitsForVibeComputer(item) ||
+    isVibeComputerBusyPause({ status: item.status, attention: item.attention ?? null });
+  if (item.workspaceKind === "worktree" && onlyWaitsForComputer) return false;
   return (
     vibeItemHoldsAgentSlot(item.status) ||
     (item.status === "needs-you" &&
       item.attention?.kind !== "reviewer-edit-cancelled" &&
-      !(
-        item.workspaceKind === "worktree" &&
-        isVibeComputerBusyPause({ status: item.status, attention: item.attention ?? null })
-      ) &&
       !vibeRecoveryAwaitsRedeploy(item))
   );
 }
@@ -2050,7 +2092,7 @@ export function vibeMergeParkedBehindHold(
  */
 export function vibeItemTakesAgentSlot(
   item: Pick<VibeItem, "itemId" | "status" | "workspaceKind" | "releaseAuditRunning"> &
-    Partial<Pick<VibeItem, "attention" | "mergedCommit" | "deployRecovery">>,
+    Partial<Pick<VibeItem, "attention" | "mergedCommit" | "deployRecovery" | "computerWait">>,
   blockerId: VibeItemId | null,
 ): boolean {
   return vibeItemReservesAgentCapacity(item) && !vibeMergeParkedBehindHold(item, blockerId);
@@ -2222,7 +2264,7 @@ export function describeVibeBlockerWait(cause: VibeBlockerWaitCause): string | n
  */
 export function describeVibeBoardHold(input: {
   readonly blocker: Pick<VibeItem, "itemId" | "status" | "deployRecovery" | "mergeResolution"> &
-    Partial<Pick<VibeItem, "spaceWait">>;
+    Partial<Pick<VibeItem, "spaceWait" | "computerWait">>;
   readonly boardStatus: "running" | "paused" | null | undefined;
   readonly blockerWait?: VibeBlockerWait | undefined;
   readonly blockerInterrupts?: boolean | undefined;
@@ -2272,6 +2314,7 @@ function describeVibeBlockerState(input: Parameters<typeof describeVibeBoardHold
   }
   // A wait for disk space or memory that nothing could be paused for, as on its card.
   if (blocker.spaceWait) return blocker.spaceWait.message;
+  if (blocker.computerWait) return VIBE_COMPUTER_WAIT_MESSAGE;
   const wait =
     input.blockerWait?.itemId === blocker.itemId
       ? describeVibeBlockerWait(input.blockerWait.cause)

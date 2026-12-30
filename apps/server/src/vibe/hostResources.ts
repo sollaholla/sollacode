@@ -872,11 +872,21 @@ export interface LeaseReaders {
   readonly blockerCanGoOn?:
     | ((blocker: VibeItemRecord) => Effect.Effect<boolean, ProjectionRepositoryError>)
     | undefined;
+  /**
+   * Whether an item only waits for this computer to check its work. Its chats have nothing left
+   * to run on a device, so it holds none once they have stopped.
+   */
+  readonly waitsForComputer?: ((item: VibeItemRecord) => Effect.Effect<boolean>) | undefined;
 }
 
-export const leaseReaders = ({ readLeaseTurn, blockerCanGoOn }: LeaseReaders): LeaseReaders => ({
+export const leaseReaders = ({
   readLeaseTurn,
   blockerCanGoOn,
+  waitsForComputer,
+}: LeaseReaders): LeaseReaders => ({
+  readLeaseTurn,
+  blockerCanGoOn,
+  waitsForComputer,
 });
 
 /**
@@ -1283,8 +1293,13 @@ export const reconcileHostResourceLeasesTx = (
             )
           : Effect.succeed(false);
       const waitingMatchesOwner = isOpenReview ? isActiveReviewerLease : isActiveBuilderLease;
+      const waitsForComputer =
+        item !== null &&
+        input.waitsForComputer !== undefined &&
+        (yield* input.waitsForComputer(item));
       const itemStillValid =
         item !== null &&
+        !waitsForComputer &&
         ((lease.state === "held" &&
           ((item.status === "working" && isActiveBuilderLease) ||
             (item.status === "reviewing" && isActiveReviewerLease))) ||
