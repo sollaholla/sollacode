@@ -2,7 +2,7 @@ import type { PreviewDownload } from "@t3tools/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
-import { resolveStorage } from "../../lib/storage";
+import { createSafeLocalStorage } from "../../lib/storage";
 
 /** Enough to cover every notice a desktop still lists, which keeps 5 per tab. */
 const DISMISSED_NOTICE_LIMIT = 200;
@@ -50,9 +50,7 @@ export const usePreviewDownloadNoticeStore = create<PreviewDownloadNoticeState>(
     {
       name: "t3code:preview-download-notices:v1",
       version: 1,
-      storage: createJSONStorage(() =>
-        resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
-      ),
+      storage: createJSONStorage(createSafeLocalStorage),
       partialize: (state) => ({ dismissed: state.dismissed }),
     },
   ),

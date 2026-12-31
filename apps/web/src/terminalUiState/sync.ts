@@ -1,7 +1,7 @@
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { TerminalLayoutGroup, TerminalPaneNode } from "@t3tools/contracts";
 
-import { resolveStorage } from "../lib/storage";
+import { createSafeLocalStorage } from "../lib/storage";
 import type { TerminalPaneLayout, ThreadTerminalGroup } from "../types";
 import {
   normalizeTerminalGroups,
@@ -52,7 +52,7 @@ export function migratePersistedTerminalUiStateStoreState(
 }
 
 export function createTerminalUiStateStorage() {
-  return resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined);
+  return createSafeLocalStorage();
 }
 
 /**
