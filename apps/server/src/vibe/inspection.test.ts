@@ -175,11 +175,12 @@ describe("builder inspection", () => {
 
     const guardrail =
       "**No generic AI slop or visual churn**: Do not introduce glows, hue gradients, decorative badges/emojis, arbitrary one-off font sizes outside the app's type scale, off-grid spacing, or continuously repainting animations that tax the GPU.";
-    const audit = {
+    const auditWithRule = (rule: string) => ({
       ...item,
       title: "Correct a region key",
-      description: `- ${guardrail}\n## Acceptance criteria\n- C8: ${guardrail}`,
-    };
+      description: `- ${rule}\n## Acceptance criteria\n- C8: ${rule}`,
+    });
+    const audit = auditWithRule(guardrail);
     const auditCriteria = reviewCriteria(audit);
     const dataCheck: typeof Observation.Type = {
       criterion: "C8",
@@ -224,11 +225,39 @@ describe("builder inspection", () => {
     });
 
     it.each([
+      "**No generic AI slop or visual churn**: Do not introduce glows, decorative badges/emojis, arbitrary one-off font sizes outside the app's type scale, off-grid spacing, continuously repainting animations that tax the GPU, or hue gradients.",
+      "Do not introduce continuously repainting animations, hue gradients, decorative badges.",
+      "Do not introduce decorative badges, hue gradients, continuously repainting animations.",
+      ...[
+        "glows",
+        "hue gradients",
+        "decorative badges",
+        "decorative badges/emojis",
+        "arbitrary one-off font sizes outside the app's type scale",
+        "off-grid spacing",
+      ].flatMap((detail) => [
+        `Do not introduce ${detail} or continuously repainting animations.`,
+        `Do not introduce continuously repainting animations or ${detail}.`,
+      ]),
+    ])("keeps the same C8 evidence requirement in either order: %s", (rule) => {
+      const brief = auditWithRule(rule);
+      const listed = reviewCriteria(brief);
+      const state = inspectionFor(brief);
+      expect(listed).toEqual([{ id: "C8", text: rule, required: "standard" }]);
+      expect(inspectionStatus(state, "a", listed, NO_OWNER_CARDS)).not.toHaveProperty("motionMark");
+      const saved = accepted(recordAudit(state, {}, brief));
+      expect(saved.records[0]).toMatchObject(dataCheck);
+      expect(inspectionStatus(saved, "a", listed, NO_OWNER_CARDS).ready).toBe(true);
+    });
+
+    it.each([
       "halve animation speed",
       "shorten animation timing",
       "double animation speed",
       "triple animation speed",
       "reverse animations",
+      "reverse playback",
+      "reverse playback or add decorative badges",
     ])("rejects static evidence when the rule also asks to %s", (action) => {
       const mixed = {
         ...audit,

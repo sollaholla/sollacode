@@ -166,10 +166,12 @@ const asksAgain = pattern(
 // existing clips. Keep those exceptions local and match each entry in full.
 const noAdditions =
   /^(?:(?:do not|don['’]t|never) (?:add|introduce)|no (?:new|further|continuous(?:ly)?)) (.+)$/iu;
+const decoration =
+  /^(?:(?:decorative )?(?:glows?|badges?(?:\/emojis?)?|emojis?)|(?:hue )?gradients?|off-grid spacing)$/iu;
 const fontSize =
   /^(?:arbitrary )?(?:one-off )?font sizes? outside (?:the )?(?:app['’]s )?type scale$/iu;
 const repainting = /^(?:continuously )?repainting animations?(?: that tax(?:es)? the GPU)?$/iu;
-const coordinatedAnimation = /^(?:(?:decorative|idle|looping|continuous) )?animations?$/iu;
+const plainAnimation = /^(?:(?:decorative|idle|looping|continuous) )?animations?$/iu;
 
 function prohibitedAdditions(text: string) {
   // A Markdown label can introduce the rule, but must not hide a request.
@@ -181,27 +183,22 @@ function prohibitedAdditions(text: string) {
 
 function onlyProhibitsNewMotion(list: string) {
   const conjunction = joined.test(list);
-  let namedAnimation = false;
   return list.split(listBreak).every((entry, index) => {
     if (!namesMotion.test(entry)) {
+      // A decoration can come on either side of the animation. An unknown
+      // multiword phrase could be a separate action ("reverse playback").
+      if (decoration.test(entry) || fontSize.test(entry)) return true;
       if (/\b(?:it|them|ones)\b/iu.test(entry)) return false;
-      if (fontSize.test(entry)) return true;
-      // A later action can omit the noun entirely ("and reverse playback").
-      if (namedAnimation && entry.includes(" ") && !startsWithDet.test(entry)) return false;
+      if (entry.includes(" ") && !startsWithDet.test(entry)) return false;
       return otherName.test(entry.replaceAll("/", " ") + " ");
     }
     // A constraint like "no new wrist clipping" still needs visual proof.
     if (!/\banimations?\b/iu.test(entry)) return false;
-    namedAnimation = true;
-    if (index === 0) return repainting.test(entry) || longName.test(entry);
+    if (repainting.test(entry) || plainAnimation.test(entry)) return true;
+    if (index === 0) return longName.test(entry);
     // After a conjunction a free modifier can be an imperative, as in
     // "and halve animation speed". Accept only clearly named animations.
-    return (
-      conjunction &&
-      (repainting.test(entry) ||
-        coordinatedAnimation.test(entry) ||
-        (startsWithDet.test(entry) && shortName.test(entry)))
-    );
+    return conjunction && startsWithDet.test(entry) && shortName.test(entry);
   });
 }
 
