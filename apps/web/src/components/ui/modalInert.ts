@@ -14,8 +14,8 @@ const TOAST_PORTAL_SELECTOR =
 let activeModalHooks = 0;
 let portalObserver: MutationObserver | null = null;
 let attrObserver: MutationObserver | null = null;
-let inlineModalObserver: MutationObserver | null = null;
-let observedInlineModal: HTMLElement | null = null;
+let dialogObserver: MutationObserver | null = null;
+const dialogAncestors = new Map<HTMLElement, string>();
 let scheduledRafId: number | null = null;
 let modalOpenSequence = 0;
 const modalOpenOrder = new Map<HTMLElement, number>();
@@ -117,34 +117,57 @@ function isTabbableElement(el: HTMLElement): boolean {
   return style.display !== "none" && style.visibility !== "hidden";
 }
 
-function disconnectInlineModalObserver(): void {
-  inlineModalObserver?.disconnect();
-  inlineModalObserver = null;
-  observedInlineModal = null;
+function visibilityStyle(element: HTMLElement): string {
+  const { display, visibility, pointerEvents, contentVisibility } = element.style;
+  return [display, visibility, pointerEvents, contentVisibility].join("|");
 }
 
-function observeInlineModalRemoval(inlineModal: HTMLElement, appRoot: HTMLElement): void {
-  if (typeof MutationObserver === "undefined") return;
-  if (observedInlineModal === inlineModal && inlineModalObserver !== null) {
-    return;
-  }
-  disconnectInlineModalObserver();
-  observedInlineModal = inlineModal;
-  inlineModalObserver = new MutationObserver(() => {
-    if (observedInlineModal && !observedInlineModal.isConnected) {
-      disconnectInlineModalObserver();
-      syncAriaHiddenInert();
-      scheduleSyncAriaHiddenInert();
+function observeDialogPaths(dialogs: HTMLElement[]): void {
+  if (!dialogObserver) return;
+  dialogObserver.disconnect();
+  dialogAncestors.clear();
+  // Include hidden, mounted dialogs so revealing one is observable too. Never
+  // subscribe to styles inside the transcript or the contents of a dialog.
+  const parents = new Set<HTMLElement>();
+  for (const dialog of dialogs) {
+    dialogAncestors.set(dialog, visibilityStyle(dialog));
+    let node = dialog.parentElement;
+    while (node && !parents.has(node)) {
+      parents.add(node);
+      dialogAncestors.set(node, visibilityStyle(node));
+      node = node.parentElement;
     }
-  });
-  // Watch only direct child removals along the ancestor spine from the inline
-  // modal up to `#root` (no `subtree: true`) so inner typing or background
-  // streaming never wakes the observer or triggers reflows.
-  let cursor: HTMLElement | null = inlineModal.parentElement;
-  while (cursor) {
-    inlineModalObserver.observe(cursor, { childList: true });
-    if (cursor === appRoot) break;
-    cursor = cursor.parentElement;
+  }
+  for (const element of dialogAncestors.keys()) {
+    dialogObserver.observe(element, {
+      attributes: true,
+      attributeFilter: ["class", "style"],
+      childList:
+        parents.has(element) && element !== document.body && element !== document.documentElement,
+    });
+  }
+}
+
+function onDialogPathChange(records: MutationRecord[]): void {
+  for (const record of records) {
+    if (record.type === "childList") {
+      if (
+        !Array.from(record.removedNodes).some(
+          (node) => node instanceof HTMLElement && dialogAncestors.has(node),
+        )
+      )
+        continue;
+    } else if (
+      record.attributeName === "style" &&
+      record.target instanceof HTMLElement &&
+      dialogAncestors.get(record.target) === visibilityStyle(record.target)
+    ) {
+      // Keyboard and viewport changes often update just height or transform.
+      continue;
+    }
+    syncAriaHiddenInert();
+    scheduleSyncAriaHiddenInert();
+    return;
   }
 }
 
@@ -158,6 +181,7 @@ function observeInlineModalRemoval(inlineModal: HTMLElement, appRoot: HTMLElemen
 export function syncAriaHiddenInert(): void {
   if (typeof document === "undefined" || !document.body) return;
   const allDialogs = Array.from(document.querySelectorAll<HTMLElement>(MODAL_DIALOG_SELECTOR));
+  observeDialogPaths(allDialogs);
   const nextClosedDialogs = new Set<HTMLElement>();
   const openDialogs: HTMLElement[] = [];
 
@@ -263,7 +287,6 @@ export function syncAriaHiddenInert(): void {
       activeModal !== activeBodyChild &&
       (activeBodyChild.id === "root" || isNestedInsideDialog)
     ) {
-      observeInlineModalRemoval(activeModal, activeBodyChild);
       let current: HTMLElement | null = activeModal;
       while (current && current !== activeBodyChild) {
         const parent: HTMLElement | null = current.parentElement;
@@ -276,11 +299,7 @@ export function syncAriaHiddenInert(): void {
         }
         current = parent;
       }
-    } else {
-      disconnectInlineModalObserver();
     }
-  } else {
-    disconnectInlineModalObserver();
   }
 
   // Subtrees isolated above are already inert, so the page behind the modal and
@@ -385,7 +404,6 @@ function scheduleSyncAriaHiddenInert(): void {
 }
 
 function clearManagedBackgroundInert(): void {
-  disconnectInlineModalObserver();
   for (const element of inertManagedElements) {
     element.inert = false;
   }
@@ -422,6 +440,7 @@ export function useModalInertBackground(): void {
       // streaming background messages) never triggers reflows: only direct
       // `document.body` portal mounts/unmounts and modal visibility/role
       // attribute transitions schedule a sync pass.
+      dialogObserver = new MutationObserver(onDialogPathChange);
       portalObserver = new MutationObserver((mutations) => {
         let sawRemoval = false;
         let sawAddition = false;
@@ -521,6 +540,9 @@ export function useModalInertBackground(): void {
         portalObserver = null;
         attrObserver?.disconnect();
         attrObserver = null;
+        dialogObserver?.disconnect();
+        dialogObserver = null;
+        dialogAncestors.clear();
         modalOpenOrder.clear();
         clearManagedInert();
       } else {

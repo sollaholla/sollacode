@@ -4,6 +4,8 @@ import {
   WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
   WEB_PAGE_LIFECYCLE_MAX_EVENTS,
   WEB_PAGE_LIFECYCLE_PATH,
+  WEB_PAGE_MAX_STALL_MS,
+  WEB_PAGE_MAX_VISIBLE_MODALS,
   WebPageLifecycleReport,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -39,12 +41,154 @@ beforeEach(() => {
 
 afterEach(() => {
   dispose?.();
+  vi.useRealTimers();
   window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("iOS web page lifecycle diagnostics", () => {
+  it("samples only delayed visible ticks, caps severe reports and preserves the most recent stall", () => {
+    vi.useFakeTimers();
+    let time = 0;
+    vi.spyOn(window.performance, "now").mockImplementation(() => time);
+    const advance = (ms: number) => {
+      time += ms;
+      vi.advanceTimersByTime(1_000);
+    };
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    dispose = installWebPageLifecycle(window, "0.1.1356");
+    const scan = vi.spyOn(document, "querySelectorAll");
+    writes.mockClear();
+    advance(1_000);
+    advance(2_499);
+    expect(scan).not.toHaveBeenCalled();
+    expect(writes).not.toHaveBeenCalled();
+    advance(2_500);
+    expect(JSON.parse(sessionStorage.getItem(checkpointKey)!).stalls).toMatchObject({
+      count: 1,
+      recentMs: 1_500,
+      worstMs: 1_500,
+    });
+    expect(fetchReport).toHaveBeenCalledOnce();
+    for (const interval of [6_000, 900_000, 8_000, 7_000]) advance(interval);
+    expect(fetchReport).toHaveBeenCalledTimes(4);
+    expect(reportAt(1)).toMatchObject({
+      phase: "stall",
+      page: { stalls: { count: 2, recentMs: 5_000 } },
+    });
+    expect(reportAt(2).page.stalls?.recentMs).toBe(WEB_PAGE_MAX_STALL_MS);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(reportAt(-1).page.stalls).toMatchObject({
+      count: 5,
+      recentMs: 6_000,
+      worstMs: WEB_PAGE_MAX_STALL_MS,
+    });
+    dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("resets the timer across hidden, frozen and cached pages and ignores device sleep", () => {
+    vi.useFakeTimers();
+    const now = vi.spyOn(window.performance, "now").mockReturnValue(0);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    dispose = installWebPageLifecycle(window, "0.1.1356");
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    now.mockReturnValue(80_000);
+    vi.advanceTimersByTime(1_000);
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    now.mockReturnValue(81_000);
+    vi.advanceTimersByTime(1_000);
+    document.dispatchEvent(new Event("freeze"));
+    now.mockReturnValue(160_000);
+    document.dispatchEvent(new Event("resume"));
+    vi.advanceTimersByTime(1_000);
+    window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true }));
+    now.mockReturnValue(300_000);
+    vi.advanceTimersByTime(1_000);
+    window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    vi.setSystemTime(Date.now() + 120_000);
+    now.mockReturnValue(307_000);
+    vi.advanceTimersByTime(1_000);
+    expect(fetchReport).toHaveBeenCalledTimes(3);
+    now.mockReturnValue(313_000);
+    vi.advanceTimersByTime(1_000);
+    expect(reportAt(-1)).toMatchObject({
+      phase: "stall",
+      page: { stalls: { count: 1, recentMs: 5_000 } },
+    });
+  });
+
+  it("distinguishes sheet locks from normal CSS, keeping private text out of recovery and departure", () => {
+    vi.useFakeTimers();
+    const now = vi.spyOn(window.performance, "now").mockReturnValue(0);
+    window.history.replaceState(null, "", "/private-env/private-thread?secret=value");
+    const html = document.documentElement;
+    const { body } = document;
+    const root = document.createElement("main");
+    root.id = "root";
+    root.inert = true;
+    root.setAttribute("aria-hidden", "true");
+    const css = document.createElement("style");
+    css.textContent = "body {overflow:hidden}";
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-label", "private");
+    const hidden = dialog.cloneNode() as HTMLElement;
+    hidden.style.display = "none";
+    const closed = dialog.cloneNode() as HTMLElement;
+    closed.setAttribute("data-controlled-open", "false");
+    body.append(root, css, dialog, hidden, closed);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ width: 320, height: 480 }),
+    );
+    try {
+      dispose = installWebPageLifecycle(window, "0.1.1356");
+      html.setAttribute("data-base-ui-scroll-locked", "");
+      body.style.pointerEvents = "none";
+      now.mockReturnValue(6_000);
+      vi.advanceTimersByTime(1_000);
+      const interaction = {
+        rootInert: true,
+        rootAriaHidden: true,
+        visibleModals: 1,
+        htmlScrollLocked: true,
+        bodyScrollLocked: false,
+        htmlPointerBlocked: false,
+        bodyPointerBlocked: true,
+        route: "/$environmentId/$threadId",
+      };
+      expect(reportAt(-1).page.stalls?.interaction).toEqual(interaction);
+      html.removeAttribute("data-base-ui-scroll-locked");
+      body.style.overflowY = "hidden";
+      html.style.pointerEvents = "none";
+      for (let i = 0; i < WEB_PAGE_MAX_VISIBLE_MODALS; i++) root.append(dialog.cloneNode());
+      window.dispatchEvent(new Event("pagehide"));
+      expect(reportAt(-1).page.departureInteraction).toEqual({
+        ...interaction,
+        visibleModals: WEB_PAGE_MAX_VISIBLE_MODALS,
+        htmlScrollLocked: false,
+        bodyScrollLocked: true,
+        htmlPointerBlocked: true,
+      });
+      dispose();
+      dispose = installWebPageLifecycle(window, "0.1.1356");
+      expect(reportAt(-1).previous?.stalls?.interaction).toEqual(interaction);
+      for (const [, init] of fetchReport.mock.calls) {
+        expect(init?.body).not.toMatch(/private|secret/);
+      }
+    } finally {
+      html.removeAttribute("data-base-ui-scroll-locked");
+      html.style.pointerEvents = "";
+      body.style.overflowY = "";
+      body.style.pointerEvents = "";
+      for (const element of [root, css, dialog, hidden, closed]) element.remove();
+    }
+  });
+
   it.each(["visible", "hidden", "pagehide", "cached"] as const)(
     "keeps the last page state (%s) after the transition leaves the event window",
     (state) => {
@@ -467,10 +611,14 @@ describe("iOS web page lifecycle diagnostics", () => {
   });
 
   it("preserves the newest evidence under the size cap even with long traversal records", () => {
+    vi.useFakeTimers();
+    const monotonic = vi.spyOn(window.performance, "now").mockReturnValue(0);
     const navigation = Object.assign(new EventTarget(), { currentEntry: { index: 4 } });
     vi.stubGlobal("navigation", navigation);
     const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
     dispose = installWebPageLifecycle(window, "100000.100000.100000");
+    monotonic.mockReturnValue(900_000);
+    vi.advanceTimersByTime(1_000);
     recordWebPageThreadReady({
       messages: Number.MAX_SAFE_INTEGER,
       activities: Number.MAX_SAFE_INTEGER,
@@ -494,6 +642,8 @@ describe("iOS web page lifecycle diagnostics", () => {
     expect(stored.length).toBeLessThanOrEqual(2_048);
     expect(JSON.parse(stored).events.length).toBeLessThan(WEB_PAGE_LIFECYCLE_MAX_EVENTS);
     window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true }));
+    expect(sessionStorage.getItem(checkpointKey)!.length).toBeLessThanOrEqual(2_048);
+    expect(reportAt(-1).page.departureInteraction).toBeDefined();
     window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
     const beforeReload = reportAt(-1).page;
     dispose();
@@ -506,9 +656,10 @@ describe("iOS web page lifecycle diagnostics", () => {
         );
         return decodeReport(body).phase;
       }),
-    ).toEqual(["startup", "error", "departure", "cache-restore", "startup"]);
+    ).toEqual(["startup", "stall", "error", "departure", "cache-restore", "startup"]);
     const report = reportAt(-1);
     expect(report.previous).toEqual(beforeReload);
+    expect(report.previous?.stalls?.worstMs).toBe(WEB_PAGE_MAX_STALL_MS);
     expect(report.previous?.events.slice(-3).map(({ kind }) => kind)).toEqual([
       "history-traverse",
       "cached",

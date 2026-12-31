@@ -15,6 +15,120 @@ const preview = {
 };
 
 describe("ExpandedImageDialog", () => {
+  it("traverses once while mobile dismissal is pending and uses the latest close callback", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const initial = window.history.state;
+    const push = vi.spyOn(window.history, "pushState");
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    const listen = vi.spyOn(window, "addEventListener");
+    const dismissRef = { current: null as (() => void) | null };
+    const render = (onClose: () => void) =>
+      act(async () =>
+        root.render(
+          <StrictMode>
+            <ExpandedImageDialog
+              preview={preview}
+              fullScreenMobile
+              onClose={onClose}
+              dismissRef={dismissRef}
+            />
+          </StrictMode>,
+        ),
+      );
+    const first = vi.fn();
+    const latest = vi.fn();
+    try {
+      await render(first);
+      const subscriptions = () =>
+        listen.mock.calls.filter(([name]) => String(name) === "popstate").length;
+      const mounted = subscriptions();
+      host.querySelector<HTMLButtonElement>('[aria-label="Back from image preview"]')!.click();
+      dismissRef.current!();
+      expect(back).toHaveBeenCalledTimes(1);
+      window.history.replaceState(initial, "");
+      await render(latest);
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(subscriptions()).toBe(mounted);
+      expect(first).not.toHaveBeenCalled();
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(latest).toHaveBeenCalledOnce();
+      await act(async () => root.render(null));
+      expect(dismissRef.current).toBeNull();
+      await render(first);
+      await act(async () => root.render(null));
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(first).not.toHaveBeenCalled();
+      expect(back).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      window.history.replaceState(initial, "");
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("closes an empty phone gallery without adding or traversing a history entry", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const root = createRoot(document.createElement("div"));
+    const push = vi.spyOn(window.history, "pushState");
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    const onClose = vi.fn();
+    try {
+      await act(async () =>
+        root.render(
+          <StrictMode>
+            <ExpandedImageDialog
+              preview={{ images: [], index: 0 }}
+              fullScreenMobile
+              onClose={onClose}
+            />
+          </StrictMode>,
+        ),
+      );
+      expect(onClose).toHaveBeenCalled();
+      expect(push).not.toHaveBeenCalled();
+      expect(back).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("releases a mobile viewer if the browser ignores the back request", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.useFakeTimers();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const initial = window.history.state;
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    const onClose = vi.fn();
+    try {
+      await act(async () =>
+        root.render(<ExpandedImageDialog preview={preview} fullScreenMobile onClose={onClose} />),
+      );
+      host.querySelector<HTMLButtonElement>('[aria-label="Back from image preview"]')!.click();
+      expect(onClose).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_500);
+      });
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(back).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      window.history.replaceState(initial, "");
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("offers annotation in both layouts when the gallery belongs to a chat draft", () => {
     for (const fullScreenMobile of [false, true]) {
       const html = renderToStaticMarkup(

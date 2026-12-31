@@ -21,7 +21,7 @@ function shortText(value: unknown): string {
   return typeof value === "string" ? value.slice(0, 512) : "";
 }
 
-function routeTemplate(path: string): WebPageErrorDiagnostic["route"] {
+export function routeTemplate(path: string): WebPageErrorDiagnostic["route"] {
   if (path === "/" || path === "/pair" || path === "/orchestrator" || path === "/vibe") return path;
   if (/^\/settings(?:\/|$)/u.test(path)) return "/settings";
   if (/^\/draft\/[^/]+$/u.test(path)) return "/draft/$draftId";

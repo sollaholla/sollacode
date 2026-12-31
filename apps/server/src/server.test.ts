@@ -1843,11 +1843,56 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         });
         assert.equal(malformed.status, 400);
       }
+      const interaction = {
+        rootInert: true,
+        rootAriaHidden: true,
+        visibleModals: 0,
+        htmlScrollLocked: false,
+        bodyScrollLocked: true,
+        htmlPointerBlocked: false,
+        bodyPointerBlocked: false,
+        route: "/$environmentId/$threadId",
+      } as const;
+      const stalls = { count: 1, worstMs: 5_200, recentMs: 5_200, elapsedMs: 6_200, interaction };
+      const recovery = {
+        ...report,
+        phase: "stall",
+        page: { ...report.page, stalls },
+        previous: { ...report.page, departureInteraction: interaction },
+        previousStorage: "standalone",
+      } satisfies WebPageLifecycleReport;
+      const recovered = yield* fetchEffect(url, {
+        method: "POST",
+        headers,
+        body: jsonRequestBody({
+          ...recovery,
+          page: {
+            ...recovery.page,
+            stalls: { ...stalls, interaction: { ...interaction, label: "private" } },
+          },
+        }),
+      });
+      assert.equal(recovered.status, 204);
+      for (const invalid of [
+        { stalls: { ...stalls, count: 10_000 } },
+        { stalls: { ...stalls, recentMs: -1 } },
+        { stalls: { ...stalls, worstMs: 600_001 } },
+        { stalls: { ...stalls, interaction: { ...interaction, route: "/private" } } },
+        { departureInteraction: { ...interaction, visibleModals: 100 } },
+        { departureInteraction: { ...interaction, rootInert: "true" } },
+      ]) {
+        const malformed = yield* fetchEffect(url, {
+          method: "POST",
+          headers,
+          body: jsonRequestBody({ ...report, page: { ...report.page, ...invalid } }),
+        });
+        assert.equal(malformed.status, 400);
+      }
       const tracedReports = records.flatMap(({ attributes }) => {
         const value = attributes["web.page_lifecycle"];
         return typeof value === "string" ? [JSON.parse(value)] : [];
       });
-      assert.deepEqual(tracedReports, [report, crash]);
+      assert.deepEqual(tracedReports, [report, crash, recovery]);
       const invalid = yield* fetchEffect(url, {
         method: "POST",
         headers,

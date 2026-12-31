@@ -2,36 +2,75 @@
 /**
  * Field diagnostics for timeline scrolling on phones.
  *
- * Records every write to the timeline's scroll position (ours, the list
+ * Samples writes to the timeline's scroll position (ours, the list
  * library's, anyone's), plus the touch, scroll and scrollend events around it.
  * A gesture session is uploaded to the host's trace log only when something
  * other than the finger moved the list: a scroll write during or shortly after
  * a touch, or the glide reversing with no finger down.
  *
  * Nothing from the conversation is recorded: only offsets, timings, state
- * flags and code locations.
+ * flags and known writer names.
  */
 import { readDesktopPrimaryBearerToken } from "../../environments/primary/desktopAuth";
 import { resolvePrimaryEnvironmentHttpUrl } from "../../environments/primary/target";
 
-export const TIMELINE_SCROLL_DIAGNOSTICS_BUILD = "scroll-diag-2";
+export const TIMELINE_SCROLL_DIAGNOSTICS_BUILD = "scroll-diag-3";
 /** Set to "on" to record on any device, or "off" to stop recording on a phone. */
 export const TIMELINE_SCROLL_DIAGNOSTICS_STORAGE_KEY = "solla:scroll-diagnostics";
 
 /** Quiet time after the last touch or scroll before a session is judged. */
 const SESSION_QUIET_MS = 2_500;
-const MAX_SESSION_LINES = 800;
+const MAX_SESSION_MS = 8_000;
+const MAX_SESSION_LINES = 128;
 const MAX_UPLOAD_CHARS_PER_SPAN = 12_000;
-const MAX_UPLOADS_PER_PAGE = 40;
+const MAX_UPLOADS_PER_PAGE = 12;
+const MAX_SESSIONS_PER_PAGE = 80;
 
+const STATE_FIELDS = [
+  "touch",
+  "pointer",
+  "native",
+  "momentum",
+  "fallback",
+  "dir",
+  "olderPending",
+  "follow",
+  "suppressed",
+  "olderIntent",
+  "anchor",
+  "disclosure",
+  "userScrolling",
+  "settled",
+  "verdict",
+  "rows",
+  "working",
+  "olderLoading",
+  "programmatic",
+] as const;
+const STATE_VALUES = new Set([
+  "inactive",
+  "scrolling",
+  "settled",
+  "older",
+  "newer",
+  "none",
+  "waiting",
+  "ready",
+]);
 export type TimelineScrollDiagnosticState = Readonly<
-  Record<string, string | number | boolean | null>
+  Partial<Record<(typeof STATE_FIELDS)[number], string | number | boolean | null>>
 >;
 
-let activeWriter: string | null = null;
+type TimelineWriter =
+  | "readingAnchor"
+  | "disclosure"
+  | "followEnd"
+  | "savedOffset"
+  | "chatScrollToEnd";
+let activeWriter: TimelineWriter | null = null;
 
 /** Labels the scroll writes `run` makes, so the log can name our own writers. */
-export function withTimelineScrollWriter<T>(writer: string, run: () => T): T {
+export function withTimelineScrollWriter<T>(writer: TimelineWriter, run: () => T): T {
   const previous = activeWriter;
   activeWriter = writer;
   try {
@@ -56,12 +95,42 @@ export function isTimelineScrollDiagnosticsEnabled(): boolean {
 
 let helloSent = false;
 let uploads = 0;
+let sessions = 0;
+const installed = new WeakMap<HTMLElement, () => void>();
+
+// scrollIntoView has no event. Share one hook across overlapping timelines
+// so disposing them out of order cannot resurrect a removed recorder.
+const intoViewListeners = new Set<(target: Element) => void>();
+let restoreIntoView: (() => void) | undefined;
+
+function observeIntoView(listener: (target: Element) => void): () => void {
+  if (!intoViewListeners.size) {
+    const original = Element.prototype.scrollIntoView;
+    function observed(this: Element, ...args: Parameters<Element["scrollIntoView"]>) {
+      for (const notify of intoViewListeners) notify(this);
+      return original.apply(this, args);
+    }
+    Element.prototype.scrollIntoView = observed;
+    restoreIntoView = () => {
+      if (Element.prototype.scrollIntoView === observed)
+        Element.prototype.scrollIntoView = original;
+    };
+  }
+  intoViewListeners.add(listener);
+  return () => {
+    intoViewListeners.delete(listener);
+    if (!intoViewListeners.size) {
+      restoreIntoView?.();
+      restoreIntoView = undefined;
+    }
+  };
+}
 
 interface Session {
   readonly id: string;
   readonly startedAt: number;
-  readonly lines: string[];
-  droppedLines: number;
+  log: string;
+  lines: number;
   suspicion: string | null;
   touching: boolean;
   touchEndedAt: number | null;
@@ -69,13 +138,21 @@ interface Session {
   fingerTravel: number;
   lastFingerY: number | null;
   lastTop: number;
-  lastActivity: number;
+  expiresAt: number;
 }
 
 export function installTimelineScrollDiagnostics(
   scroller: HTMLElement,
   readState: () => TimelineScrollDiagnosticState,
 ): () => void {
+  installed.get(scroller)?.();
+  if (
+    sessions >= MAX_SESSIONS_PER_PAGE ||
+    uploads >= MAX_UPLOADS_PER_PAGE ||
+    Object.hasOwn(scroller, "scrollTop") ||
+    !Object.isExtensible(scroller)
+  )
+    return () => {};
   const scrollTopDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
   if (!scrollTopDescriptor?.get || !scrollTopDescriptor.set) return () => {};
   const nativeGet = scrollTopDescriptor.get;
@@ -86,195 +163,209 @@ export function installTimelineScrollDiagnostics(
   let session: Session | null = null;
   let quietTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const record = (line: string) => {
-    if (!session) return;
-    if (session.lines.length >= MAX_SESSION_LINES) {
-      session.droppedLines += 1;
-      return;
+  const finishSession = () => {
+    if (quietTimer !== null) clearTimeout(quietTimer);
+    quietTimer = null;
+    const finished = session;
+    session = null;
+    if (!finished?.suspicion || uploads >= MAX_UPLOADS_PER_PAGE) return;
+    void upload("timeline.scrollDiagnostics", finished.id, {
+      "diagnostics.reason": finished.suspicion,
+      "diagnostics.part": "1/1",
+      "diagnostics.log": finished.log,
+    });
+  };
+  const activeSession = () => {
+    if (
+      session &&
+      (uploads >= MAX_UPLOADS_PER_PAGE ||
+        now() >= session.expiresAt ||
+        session.lines >= MAX_SESSION_LINES ||
+        session.log.length >= MAX_UPLOAD_CHARS_PER_SPAN)
+    ) {
+      finishSession();
     }
-    session.lines.push(`${round(now() - session.startedAt)} ${line}`);
+    return session;
+  };
+  const record = (active: Session, line: string) => {
+    active.lines++;
+    const entry = `${round(now() - active.startedAt)} ${line}\n`;
+    active.log += entry.slice(0, MAX_UPLOAD_CHARS_PER_SPAN - active.log.length);
   };
   const stateLine = () => {
-    let state: TimelineScrollDiagnosticState;
     try {
-      state = readState();
+      const state = readState();
+      const fields = [];
+      for (const key of STATE_FIELDS) {
+        const value = state[key];
+        if (
+          value === null ||
+          typeof value === "boolean" ||
+          typeof value === "number" ||
+          (typeof value === "string" && STATE_VALUES.has(value))
+        )
+          fields.push(`${key}=${value}`);
+      }
+      return fields.join(" ");
     } catch {
       return "state=?";
     }
-    return Object.entries(state)
-      .map(([key, value]) => `${key}=${value}`)
-      .join(" ");
   };
-  const touchActivity = () => {
-    if (!session) return;
-    session.lastActivity = now();
-    if (quietTimer !== null) clearTimeout(quietTimer);
-    quietTimer = setTimeout(finishSession, SESSION_QUIET_MS);
+  const checkDeadline = () => {
+    const active = activeSession();
+    if (active) quietTimer = setTimeout(checkDeadline, Math.ceil(active.expiresAt - now()));
+  };
+  const touchActivity = (active: Session) => {
+    active.expiresAt = Math.min(now() + SESSION_QUIET_MS, active.startedAt + MAX_SESSION_MS);
   };
   const startSession = () => {
+    if (sessions >= MAX_SESSIONS_PER_PAGE || uploads >= MAX_UPLOADS_PER_PAGE) return null;
+    sessions++;
+    const startedAt = now();
     session = {
       id: randomHex(8),
-      startedAt: now(),
-      lines: [],
-      droppedLines: 0,
+      startedAt,
+      lines: 0,
+      log: "",
       suspicion: null,
       touching: false,
       touchEndedAt: null,
       fingerTravel: 0,
       lastFingerY: null,
       lastTop: readTop(),
-      lastActivity: now(),
+      expiresAt: startedAt + SESSION_QUIET_MS,
     };
-    record(`session top=${session.lastTop} max=${maxTop(scroller)} ${stateLine()}`);
+    quietTimer = setTimeout(checkDeadline, SESSION_QUIET_MS);
+    record(session, `session top=${session.lastTop} max=${maxTop(scroller)} ${stateLine()}`);
+    return session;
   };
-  const markSuspicious = (reason: string) => {
-    if (session && session.suspicion === null) session.suspicion = reason;
-  };
-  const finishSession = () => {
-    quietTimer = null;
-    const finished = session;
-    session = null;
-    if (!finished || finished.suspicion === null) return;
-    void uploadSession(finished);
-  };
-
-  const onWrite = (method: string, target: number | null) => {
-    if (!session) return;
+  const onWrite = (method: string, value: number | readonly unknown[]) => {
+    const active = activeSession();
+    if (!active) return;
     const from = readTop();
+    const offset =
+      typeof value === "number" ? round(value) : Array.isArray(value) ? scrollTarget(value) : null;
+    const target = method === "scrollBy" && offset !== null ? from + offset : offset;
     const sinceTouchEnd =
-      session.touchEndedAt === null ? "-" : String(round(now() - session.touchEndedAt));
+      active.touchEndedAt === null ? "-" : String(round(now() - active.touchEndedAt));
     record(
+      active,
       `WRITE ${method} by=${activeWriter ?? "untagged"} from=${from} to=${target ?? "?"} ` +
-        `touching=${session.touching} sinceTouchEnd=${sinceTouchEnd} ${stateLine()} ` +
-        `stack=${compactStack(new Error().stack)}`,
+        `touching=${active.touching} sinceTouchEnd=${sinceTouchEnd} ${stateLine()}`,
     );
-    markSuspicious(`write:${activeWriter ?? "untagged"}`);
-    touchActivity();
+    active.suspicion ??= `write:${activeWriter ?? "untagged"}`;
   };
 
+  const setTop = function (this: HTMLElement, value: number) {
+    onWrite("scrollTop", value);
+    nativeSet.call(this, value);
+  };
   Object.defineProperty(scroller, "scrollTop", {
     configurable: true,
-    get() {
-      return nativeGet.call(this);
-    },
-    set(value: number) {
-      onWrite("scrollTop", round(value));
-      nativeSet.call(this, value);
-    },
+    get: nativeGet,
+    set: setTop,
   });
-  const ownScrollTo = scroller.scrollTo;
-  const ownScrollBy = scroller.scrollBy;
-  scroller.scrollTo = function scrollToWithDiagnostics(this: HTMLElement, ...args: unknown[]) {
-    onWrite("scrollTo", scrollTarget(args));
-    return (Element.prototype.scrollTo as (...args: unknown[]) => void).apply(this, args);
-  } as typeof scroller.scrollTo;
-  scroller.scrollBy = function scrollByWithDiagnostics(this: HTMLElement, ...args: unknown[]) {
-    const delta = scrollTarget(args);
-    onWrite("scrollBy", delta === null ? null : readTop() + delta);
-    return (Element.prototype.scrollBy as (...args: unknown[]) => void).apply(this, args);
-  } as typeof scroller.scrollBy;
+  const wrapMethod = (method: "scrollTo" | "scrollBy") => {
+    const original = scroller[method];
+    if (Object.hasOwn(scroller, method) || typeof original !== "function") return () => {};
+    const wrapper = function (this: HTMLElement, ...args: unknown[]) {
+      onWrite(method, args);
+      return Reflect.apply(original, this, args);
+    };
+    scroller[method] = wrapper;
+    return () => {
+      if (scroller[method] === wrapper) Reflect.deleteProperty(scroller, method);
+    };
+  };
+  const restoreScrollTo = wrapMethod("scrollTo");
+  const restoreScrollBy = wrapMethod("scrollBy");
 
   const onTouchStart = (event: TouchEvent) => {
-    if (!session) startSession();
-    const active = session!;
+    const active = activeSession() ?? startSession();
+    if (!active) return;
     active.touching = true;
     active.fingerTravel = 0;
+    active.touchEndedAt = null;
     active.lastFingerY = event.touches[0]?.clientY ?? null;
-    record(`touchstart y=${round(active.lastFingerY ?? NaN)} top=${readTop()} ${stateLine()}`);
-    touchActivity();
+    record(
+      active,
+      `touchstart y=${round(active.lastFingerY ?? NaN)} top=${readTop()} ${stateLine()}`,
+    );
+    touchActivity(active);
   };
   const onTouchMove = (event: TouchEvent) => {
-    if (!session) return;
+    const active = activeSession();
+    if (!active) return;
     const y = event.touches[0]?.clientY ?? null;
-    if (y !== null && session.lastFingerY !== null) session.fingerTravel += y - session.lastFingerY;
-    session.lastFingerY = y;
-    record(`touchmove y=${round(y ?? NaN)} top=${readTop()}`);
-    touchActivity();
+    if (y !== null && active.lastFingerY !== null) active.fingerTravel += y - active.lastFingerY;
+    active.lastFingerY = y;
+    record(active, `touchmove y=${round(y ?? NaN)} top=${readTop()}`);
+    touchActivity(active);
   };
   const onTouchEnd = (event: TouchEvent) => {
-    if (!session || event.touches.length > 0) return;
-    session.touching = false;
-    session.touchEndedAt = now();
-    record(`touchend top=${readTop()} ${stateLine()}`);
-    touchActivity();
+    const active = activeSession();
+    if (!active || event.touches.length > 0) return;
+    active.touching = false;
+    active.touchEndedAt = now();
+    record(active, `touchend top=${readTop()} ${stateLine()}`);
+    touchActivity(active);
   };
   const onScroll = () => {
-    if (!session) return;
+    const active = activeSession();
+    if (!active) return;
     const top = readTop();
-    const delta = top - session.lastTop;
-    session.lastTop = top;
-    record(
-      `scroll top=${top} d=${round(delta)} max=${maxTop(scroller)} h=${contentHeights(scroller)}`,
-    );
-    // With no finger down the glide only slows; it never turns around. A turn
-    // toward where the finger came from means something moved the list.
-    const gestureDirection = Math.sign(-session.fingerTravel);
+    const delta = top - active.lastTop;
+    active.lastTop = top;
+    record(active, `scroll top=${top} d=${round(delta)} max=${maxTop(scroller)}`);
+    const gestureDirection = Math.sign(-active.fingerTravel);
     if (
-      !session.touching &&
-      session.touchEndedAt !== null &&
+      !active.touching &&
+      active.touchEndedAt !== null &&
       gestureDirection !== 0 &&
       Math.abs(delta) >= 1 &&
-      Math.sign(delta) === -gestureDirection
+      Math.sign(delta) === -gestureDirection &&
+      !active.suspicion
     ) {
-      if (session.suspicion === null) {
-        record(`REVERSAL focus=${describe(document.activeElement, scroller)} ${stateLine()}`);
-      }
-      markSuspicious("reversal");
+      active.suspicion = "reversal";
+      if (activeSession())
+        record(
+          active,
+          `REVERSAL focus=${describe(document.activeElement, scroller)} ${stateLine()}`,
+        );
     }
-    touchActivity();
+    touchActivity(active);
   };
-  // Anything else that can move the list without a scroll write: a touch that
-  // began outside it (an overlay such as "Scroll to end"), focus moving (the
-  // browser scrolls a focused element into view), scrollIntoView, and the
-  // visible area resizing.
   const onAnyTouchStart = (event: TouchEvent) => {
-    if (!session || !(event.target instanceof Node) || scroller.contains(event.target)) return;
-    record(`touchstart-outside target=${describe(event.target, scroller)}`);
-    touchActivity();
+    const active = activeSession();
+    if (!active || !(event.target instanceof Node) || scroller.contains(event.target)) return;
+    record(active, `touchstart-outside target=${describe(event.target, scroller)}`);
   };
   const onFocusIn = (event: FocusEvent) => {
-    if (!session) return;
-    record(`focusin target=${describe(event.target, scroller)} top=${readTop()}`);
-    touchActivity();
+    const active = activeSession();
+    if (!active) return;
+    if (event.target instanceof Node && scroller.contains(event.target))
+      active.suspicion ??= "focus";
+    record(active, `FOCUS target=${describe(event.target, scroller)} top=${readTop()}`);
   };
   const onViewport = () => {
+    const active = activeSession();
     const viewport = window.visualViewport;
-    if (!session || !viewport) return;
-    record(`viewport h=${round(viewport.height)} y=${round(viewport.offsetTop)} top=${readTop()}`);
+    if (!active || !viewport) return;
+    record(
+      active,
+      `viewport h=${round(viewport.height)} y=${round(viewport.offsetTop)} top=${readTop()}`,
+    );
   };
-  const nativeFocus = HTMLElement.prototype.focus;
-  const nativeScrollIntoView = Element.prototype.scrollIntoView;
-  HTMLElement.prototype.focus = function focusWithDiagnostics(
-    this: HTMLElement,
-    options?: FocusOptions,
-  ) {
-    if (session && scroller.contains(this)) {
-      record(
-        `FOCUS target=${describe(this, scroller)} preventScroll=${options?.preventScroll === true} ` +
-          `stack=${compactStack(new Error().stack)}`,
-      );
-      markSuspicious("focus");
-      touchActivity();
-    }
-    return nativeFocus.call(this, options);
-  };
-  Element.prototype.scrollIntoView = function scrollIntoViewWithDiagnostics(
-    this: Element,
-    ...args: Parameters<Element["scrollIntoView"]>
-  ) {
-    if (session && scroller.contains(this)) {
-      record(
-        `INTOVIEW target=${describe(this, scroller)} stack=${compactStack(new Error().stack)}`,
-      );
-      markSuspicious("scrollIntoView");
-      touchActivity();
-    }
-    return nativeScrollIntoView.apply(this, args);
-  };
+  const stopIntoView = observeIntoView((target) => {
+    const active = activeSession();
+    if (!active || !scroller.contains(target)) return;
+    record(active, `INTOVIEW target=${describe(target, scroller)}`);
+    active.suspicion ??= "scrollIntoView";
+  });
   const onScrollEnd = () => {
-    if (!session) return;
-    record(`scrollend top=${readTop()} ${stateLine()}`);
-    touchActivity();
+    const active = activeSession();
+    if (!active) return;
+    record(active, `scrollend top=${readTop()} ${stateLine()}`);
   };
 
   const capture = { capture: true, passive: true } as const;
@@ -297,12 +388,15 @@ export function installTimelineScrollDiagnostics(
     });
   }
 
-  return () => {
-    if (quietTimer !== null) clearTimeout(quietTimer);
+  const dispose = () => {
+    if (installed.get(scroller) !== dispose) return;
+    installed.delete(scroller);
     finishSession();
-    delete (scroller as { scrollTop?: number }).scrollTop;
-    scroller.scrollTo = ownScrollTo;
-    scroller.scrollBy = ownScrollBy;
+    stopIntoView();
+    if (Object.getOwnPropertyDescriptor(scroller, "scrollTop")?.set === setTop)
+      Reflect.deleteProperty(scroller, "scrollTop");
+    restoreScrollTo();
+    restoreScrollBy();
     scroller.removeEventListener("touchstart", onTouchStart, true);
     scroller.removeEventListener("touchmove", onTouchMove, true);
     window.removeEventListener("touchend", onTouchEnd, true);
@@ -313,53 +407,15 @@ export function installTimelineScrollDiagnostics(
     document.removeEventListener("focusin", onFocusIn, true);
     window.visualViewport?.removeEventListener("resize", onViewport);
     window.visualViewport?.removeEventListener("scroll", onViewport);
-    if (HTMLElement.prototype.focus.name === "focusWithDiagnostics") {
-      HTMLElement.prototype.focus = nativeFocus;
-    }
-    if (Element.prototype.scrollIntoView.name === "scrollIntoViewWithDiagnostics") {
-      Element.prototype.scrollIntoView = nativeScrollIntoView;
-    }
   };
+  installed.set(scroller, dispose);
+  return dispose;
 }
 
-/** Tag, role and label of an element, never its text. */
 function describe(target: EventTarget | null, scroller: HTMLElement): string {
   if (!(target instanceof Element)) return "none";
-  const label = target.getAttribute("aria-label") ?? target.getAttribute("data-slot") ?? "";
-  const role = target.getAttribute("role") ?? "";
-  const where = scroller.contains(target) ? "in" : "out";
-  return `${target.tagName.toLowerCase()}${role ? `[${role}]` : ""}${label ? `(${label.slice(0, 40)})` : ""}:${where}`;
-}
-
-/** The list's own content heights, read from inline styles so nothing forces layout. */
-function contentHeights(scroller: HTMLElement): string {
-  const heights: string[] = [];
-  for (const child of scroller.children) {
-    const height = (child as HTMLElement).style?.height;
-    if (height) heights.push(height.replace("px", ""));
-  }
-  return heights.join(",") || "-";
-}
-
-async function uploadSession(session: Session): Promise<void> {
-  if (session.droppedLines > 0) session.lines.push(`(+${session.droppedLines} lines dropped)`);
-  const parts: string[] = [];
-  let current = "";
-  for (const line of session.lines) {
-    if (current.length + line.length + 1 > MAX_UPLOAD_CHARS_PER_SPAN && current.length > 0) {
-      parts.push(current);
-      current = "";
-    }
-    current += `${line}\n`;
-  }
-  if (current.length > 0) parts.push(current);
-  for (const [index, log] of parts.entries()) {
-    await upload("timeline.scrollDiagnostics", session.id, {
-      "diagnostics.reason": session.suspicion ?? "",
-      "diagnostics.part": `${index + 1}/${parts.length}`,
-      "diagnostics.log": log,
-    });
-  }
+  const tag = target.matches("button,input,textarea,a,img,div") ? target.localName : "other";
+  return `${tag}:${scroller.contains(target) ? "in" : "out"}`;
 }
 
 async function upload(
@@ -373,7 +429,6 @@ async function upload(
   const allAttributes: Record<string, string | boolean> = {
     "diagnostics.build": TIMELINE_SCROLL_DIAGNOSTICS_BUILD,
     "diagnostics.session": sessionId,
-    "diagnostics.userAgent": navigator.userAgent,
     ...attributes,
   };
   const body = {
@@ -420,6 +475,7 @@ async function upload(
       body: JSON.stringify(body),
       credentials: desktop ? "omit" : "include",
       keepalive: true,
+      referrerPolicy: "no-referrer",
     });
   } catch {
     // Diagnostics never get in the way.
@@ -436,25 +492,16 @@ function maxTop(scroller: HTMLElement): number {
 
 function scrollTarget(args: readonly unknown[]): number | null {
   const [first, second] = args;
-  if (typeof first === "object" && first !== null && "top" in first) {
-    const top = (first as { top?: unknown }).top;
-    return typeof top === "number" ? round(top) : null;
+  if (typeof first === "object" && first !== null) {
+    // Never invoke a scroll option getter twice.
+    try {
+      const top: unknown = Object.getOwnPropertyDescriptor(first, "top")?.value;
+      return typeof top === "number" ? round(top) : null;
+    } catch {
+      return null;
+    }
   }
   return typeof second === "number" ? round(second) : null;
-}
-
-function compactStack(stack: string | undefined): string {
-  if (!stack) return "-";
-  return stack
-    .split("\n")
-    .slice(1, 7)
-    .map((frame) =>
-      frame
-        .trim()
-        .replace(/^at /, "")
-        .replace(/https?:\/\/[^/]+/, ""),
-    )
-    .join(" < ");
 }
 
 function randomHex(bytes: number): string {

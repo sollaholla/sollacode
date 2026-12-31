@@ -1632,8 +1632,14 @@ describe("MessagesTimeline mounted scroll ownership", () => {
     await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
     await flushAnimationFrames();
     expect(props.onIsAtEndChange).toHaveBeenCalledWith(true);
-    expect(scroller.scrollTop).toBe(1400);
+    // Rejoining follow mode must not force the rounded value to an exact pixel.
+    expect(scroller.scrollTop).toBe(1399.33);
     expect(listProps().maintainVisibleContentPosition).toBe(false);
+
+    listHarness.contentHeight += 120;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1520);
   });
 
   it("reattaches when native touch scroll moves to the bottom without touchmove", async () => {

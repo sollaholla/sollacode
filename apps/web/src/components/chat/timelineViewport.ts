@@ -1,5 +1,6 @@
 import type { LegendListState } from "@legendapp/list/react";
 
+import { TIMELINE_PHYSICAL_END_EPSILON_PX } from "./timelineScrollAnchoring";
 import { withTimelineScrollWriter } from "./timelineScrollDiagnostics";
 
 const DISCLOSURE_SELECTOR =
@@ -256,7 +257,8 @@ export function timelineDisclosureMeasurementsMatch(
 /** Aligns the measured transcript footer with the viewport's bottom edge. */
 export function followTimelineEnd(scroller: HTMLElement): void {
   const end = timelineEndOffset(scroller);
-  if (Math.abs(scroller.scrollTop - end) > 0.5) {
+  // WebKit can round the assigned scrollTop while the footer remains fractional.
+  if (Math.abs(scroller.scrollTop - end) > TIMELINE_PHYSICAL_END_EPSILON_PX) {
     withTimelineScrollWriter("followEnd", () => {
       scroller.scrollTop = end;
     });

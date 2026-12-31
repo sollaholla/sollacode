@@ -2,6 +2,9 @@ import {
   WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
   WEB_PAGE_LIFECYCLE_MAX_EVENTS,
   WEB_PAGE_LIFECYCLE_PATH,
+  WEB_PAGE_MAX_STALL_MS,
+  WEB_PAGE_MAX_STALLS,
+  WEB_PAGE_MAX_VISIBLE_MODALS,
   WebPageCheckpoint,
   WebPageErrorKind,
   type WebPageLifecycleEvent,
@@ -10,11 +13,15 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { hasDynamicImportRecoveryQuery } from "../routes/-rootErrorRecovery.logic";
-import { errorField, webPageErrorDiagnostic } from "./webPageErrorDiagnostic";
+import { errorField, routeTemplate, webPageErrorDiagnostic } from "./webPageErrorDiagnostic";
 
 const STORAGE_KEY = "solla:web-page-lifecycle:v1";
 const MAX_CHECKPOINT_LENGTH = 2_048;
 const MAX_ERROR_REPORTS = 3;
+const STALL_SAMPLE_MS = 1_000;
+const STALL_THRESHOLD_MS = 1_500;
+const SEVERE_STALL_MS = 5_000;
+const MAX_STALL_REPORTS = 3;
 const decodeCheckpoint = Schema.decodeUnknownSync(Schema.fromJsonString(WebPageCheckpoint));
 const isErrorKind = Schema.is(WebPageErrorKind);
 
@@ -65,8 +72,53 @@ function navigationKind(target: Window): WebPageLifecycleReport["navigation"] {
   return entry?.type ?? "unknown";
 }
 
-/** Records the preceding document even when WebKit sends no departure event. */
 const MEMORY_SAMPLE_INTERVAL_MS = 15_000;
+
+function hasScrollLock(element: HTMLElement): boolean {
+  // The normal app stylesheet hides body overflow. On iOS Base UI instead
+  // writes inline overflow on the scroll container without setting a marker.
+  const overflow = element.style.overflowY || element.style.overflow;
+  return (
+    element.hasAttribute("data-base-ui-scroll-locked") ||
+    overflow === "hidden" ||
+    overflow === "clip"
+  );
+}
+
+function sampleInteraction(target: Window): NonNullable<WebPageCheckpoint["departureInteraction"]> {
+  const { document } = target;
+  const { documentElement: html, body } = document;
+  const root = document.getElementById("root");
+  let visibleModals = 0;
+  for (const dialog of document.querySelectorAll<HTMLElement>(
+    '[role="dialog"][aria-modal="true"]',
+  )) {
+    if (
+      dialog.hidden ||
+      dialog.dataset.controlledOpen === "false" ||
+      (dialog.dataset.controlledOpen !== "true" && dialog.hasAttribute("data-closed"))
+    )
+      continue;
+    const style = target.getComputedStyle(dialog);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      dialog.getBoundingClientRect().width <= 0
+    )
+      continue;
+    if (++visibleModals === WEB_PAGE_MAX_VISIBLE_MODALS) break;
+  }
+  return {
+    route: routeTemplate(target.location.pathname),
+    rootInert: root?.inert === true || root?.hasAttribute("inert") === true,
+    rootAriaHidden: root?.getAttribute("aria-hidden") === "true",
+    visibleModals,
+    htmlScrollLocked: hasScrollLock(html),
+    bodyScrollLocked: !!body && hasScrollLock(body),
+    htmlPointerBlocked: target.getComputedStyle(html).pointerEvents === "none",
+    bodyPointerBlocked: !!body && target.getComputedStyle(body).pointerEvents === "none",
+  };
+}
 
 /** Counts loaded images, their decoded pixels and the DOM size. O(images), no layout. */
 export function sampleWebPageMemory(document: Document, elapsedMs: number): WebPageMemorySample {
@@ -206,13 +258,64 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
   };
   recordCurrentPage = record;
 
-  const onVisibility = () => record(document.visibilityState === "hidden" ? "hidden" : "visible");
+  let stallTimer: number | undefined;
+  let stallAttempts = 0;
+  const stopSampling = () => {
+    if (stallTimer !== undefined) target.clearInterval(stallTimer);
+    stallTimer = undefined;
+  };
+  const startSampling = () => {
+    stopSampling();
+    if (document.visibilityState !== "visible") return;
+    let lastTick = target.performance.now();
+    let lastWall = Date.now();
+    stallTimer = target.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      const tick = target.performance.now();
+      const wall = Date.now();
+      const interval = tick - lastTick;
+      const wallInterval = wall - lastWall;
+      lastTick = tick;
+      lastWall = wall;
+      // A clock that stopped during device sleep is not evidence of blocked JS.
+      const drift = interval - STALL_SAMPLE_MS;
+      if (drift < STALL_THRESHOLD_MS || wallInterval - interval >= STALL_THRESHOLD_MS) return;
+      const recentMs = Math.min(WEB_PAGE_MAX_STALL_MS, Math.round(drift));
+      page.stalls = {
+        count: Math.min(WEB_PAGE_MAX_STALLS, (page.stalls?.count ?? 0) + 1),
+        worstMs: Math.max(page.stalls?.worstMs ?? 0, recentMs),
+        recentMs,
+        elapsedMs: elapsedMs(),
+        interaction: sampleInteraction(target),
+      };
+      persist();
+      if (recentMs >= SEVERE_STALL_MS && stallAttempts < MAX_STALL_REPORTS && navigator.onLine) {
+        stallAttempts += 1;
+        void sendReport(JSON.stringify({ ...baseReport, phase: "stall" }));
+      }
+    }, STALL_SAMPLE_MS);
+  };
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") {
+      stopSampling();
+      page.departureInteraction = sampleInteraction(target);
+      record("hidden");
+    } else {
+      delete page.departureInteraction;
+      startSampling();
+      record("visible");
+    }
+  };
   const onPageHide = (event: PageTransitionEvent) => {
+    stopSampling();
+    page.departureInteraction = sampleInteraction(target);
     record(event.persisted ? "cached" : "pagehide");
     void sendReport(JSON.stringify({ ...baseReport, phase: "departure" }));
   };
   const onPageShow = (event: PageTransitionEvent) => {
     if (!event.persisted) return;
+    delete page.departureInteraction;
+    startSampling();
     record("restored");
     void sendReport(JSON.stringify({ ...baseReport, phase: "cache-restore" }));
   };
@@ -286,6 +389,8 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
   };
 
   document.addEventListener("visibilitychange", onVisibility);
+  document.addEventListener("freeze", stopSampling);
+  document.addEventListener("resume", startSampling);
   target.addEventListener("pagehide", onPageHide);
   target.addEventListener("pageshow", onPageShow);
   target.addEventListener("popstate", onPopState);
@@ -304,6 +409,9 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
   reportStartup();
 
   return () => {
+    stopSampling();
+    document.removeEventListener("freeze", stopSampling);
+    document.removeEventListener("resume", startSampling);
     target.clearInterval(memoryTimer);
     if (recordCurrentPage === record) recordCurrentPage = undefined;
     document.removeEventListener("visibilitychange", onVisibility);

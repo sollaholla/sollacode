@@ -34,6 +34,61 @@ function makeVisible(el: HTMLElement): void {
 }
 
 describe("syncAriaHiddenInert", () => {
+  it("tracks mounted dialogs through style and ancestor class changes, removal and final cleanup", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const app = document.createElement("main");
+    app.id = "root";
+    app.setAttribute("aria-hidden", "false");
+    app.append(document.createElement("button"));
+    const external = document.createElement("button");
+    external.inert = true;
+    external.setAttribute("aria-hidden", "true");
+    const style = document.createElement("style");
+    style.textContent = ".concealed [role=dialog] { display: none }";
+    const portal = document.createElement("div");
+    const wrapper = document.createElement("div");
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.append(document.createElement("button"));
+    makeVisible(dialog);
+    wrapper.append(dialog);
+    portal.append(wrapper);
+    document.body.append(style, app, external, portal);
+    const root = createRoot(document.createElement("div"));
+    function Hook() {
+      useModalInertBackground();
+      return null;
+    }
+    const check = async (isolated: boolean) => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(app.inert).toBe(isolated);
+      expect(app.getAttribute("aria-hidden")).toBe(String(isolated));
+      expect(external.inert).toBe(true);
+      expect(external.getAttribute("aria-hidden")).toBe("true");
+    };
+    try {
+      await act(async () => root.render(createElement(Hook)));
+      await check(true);
+      dialog.style.display = "none";
+      await check(false);
+      dialog.style.display = "";
+      await check(true);
+      wrapper.className = "concealed";
+      await check(false);
+      wrapper.className = "";
+      await check(true);
+      wrapper.remove();
+      await check(false);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+    portal.append(wrapper);
+    dialog.style.visibility = "visible";
+    await check(false);
+  });
+
   it("marks leaf interactive elements directly carrying aria-hidden='true' as inert", () => {
     const skipLink = document.createElement("a");
     skipLink.href = "#main";

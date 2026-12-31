@@ -1,5 +1,6 @@
 import { resolveReadImagePreview } from "@t3tools/client-runtime/state/read-image-preview";
 import { memo, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeftIcon,
   ChevronLeftIcon,
@@ -17,6 +18,7 @@ import {
   withAssetRevision,
 } from "../../assets/assetUrls";
 import { recordWebPageLifecycleEvent } from "../../browser/webPageLifecycle";
+import { useLatestRef } from "../../hooks/useLatestRef";
 import { useReleaseImageOnUnmount } from "../../lib/useReleaseImageOnUnmount";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -294,7 +296,24 @@ function PreloadAssetImage({
   );
 }
 
-export const ExpandedImageDialog = memo(function ExpandedImageDialog({
+export const ExpandedImageDialog = memo(function ExpandedImageDialog(
+  props: ExpandedImageDialogProps,
+) {
+  // A sheet may already own aria-hidden on the entire app. Keep the viewer
+  // and its markup editor outside that subtree for this opening, even if the
+  // sheet finishes closing while the image is open.
+  const [portal] = useState(() =>
+    props.fullScreenMobile &&
+    typeof document !== "undefined" &&
+    document.getElementById("root")?.matches('[inert], [aria-hidden="true"], [data-base-ui-inert]')
+      ? document.body
+      : null,
+  );
+  const viewer = <ImageViewer {...props} />;
+  return portal ? createPortal(viewer, portal) : viewer;
+});
+
+function ImageViewer({
   preview,
   onClose,
   fullScreenMobile = false,
@@ -337,6 +356,8 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const [mobileHistoryEntryId] = useState(
     () => `image-preview-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   );
+  const onCloseRef = useLatestRef(onClose);
+  const pendingBack = useRef<number | null>(null);
   // Images found to be gone or undecodable leave the gallery rather than
   // showing an empty frame: the shown one, or a neighbour while preloading.
   const [unavailableKeys, setUnavailableKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -374,38 +395,58 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     [count, index, visible],
   );
 
+  const hasMobileHistory = fullScreenMobile && preview.images.length > 0;
   useEffect(() => {
-    if (fullScreenMobile) recordWebPageLifecycleEvent("image-open");
-  }, [fullScreenMobile]);
-
-  useEffect(() => {
-    if (!fullScreenMobile) return;
+    if (!hasMobileHistory) return;
+    recordWebPageLifecycleEvent("image-open");
 
     if (currentMobileImageViewerHistoryEntry() !== mobileHistoryEntryId) {
       const state: unknown = window.history.state;
       const previousState = typeof state === "object" && state !== null ? state : {};
-      window.history.pushState(
-        { ...previousState, [MOBILE_IMAGE_VIEWER_HISTORY_KEY]: mobileHistoryEntryId },
-        "",
-        window.location.href,
-      );
+      try {
+        window.history.pushState(
+          { ...previousState, [MOBILE_IMAGE_VIEWER_HISTORY_KEY]: mobileHistoryEntryId },
+          "",
+          window.location.href,
+        );
+      } catch {
+        // History changes can be throttled. The in-app back button still works.
+        return;
+      }
     }
 
+    const clearPending = () => {
+      if (pendingBack.current !== null) window.clearTimeout(pendingBack.current);
+      pendingBack.current = null;
+    };
     const handlePopState = () => {
-      onClose();
+      clearPending();
+      onCloseRef.current();
     };
     window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
-  }, [fullScreenMobile, mobileHistoryEntryId, onClose]);
+    return () => {
+      clearPending();
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, [hasMobileHistory, mobileHistoryEntryId, onCloseRef]);
 
   const dismiss = useCallback(() => {
+    if (pendingBack.current !== null) return;
     if (fullScreenMobile && currentMobileImageViewerHistoryEntry() === mobileHistoryEntryId) {
       recordWebPageLifecycleEvent("history-back-image");
-      window.history.back();
-      return;
+      // A second tap before popstate must not navigate out of the chat. If
+      // WebKit ignores the traversal, still release the modal locally.
+      pendingBack.current = window.setTimeout(() => onCloseRef.current(), 1_500);
+      try {
+        window.history.back();
+        return;
+      } catch {
+        window.clearTimeout(pendingBack.current);
+        pendingBack.current = null;
+      }
     }
-    onClose();
-  }, [fullScreenMobile, mobileHistoryEntryId, onClose]);
+    onCloseRef.current();
+  }, [fullScreenMobile, mobileHistoryEntryId, onCloseRef]);
 
   useEffect(() => {
     if (!dismissRef) return;
@@ -809,4 +850,4 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       </div>
     </div>
   );
-});
+}

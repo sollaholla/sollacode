@@ -102,6 +102,21 @@ export const WebPageErrorBundle = Schema.Literals([
 ]);
 const SourcePosition = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 999_999_999 }));
 
+const WebPageRoute = Schema.Literals([
+  "/",
+  "/pair",
+  "/settings",
+  "/orchestrator",
+  "/draft/$draftId",
+  "/$environmentId/$threadId",
+  "/agents/$agentId",
+  "/agents/$environmentId/$agentId",
+  "/vibe",
+  "/vibe/$environmentId/$projectId",
+  "/call/$environmentId/$callId",
+  "other",
+]);
+
 export const WebPageErrorDiagnostic = Schema.Struct({
   kind: WebPageErrorKind,
   elapsedMs: EventElapsedMs,
@@ -122,20 +137,7 @@ export const WebPageErrorDiagnostic = Schema.Struct({
     "Script error",
     "Unknown error",
   ]),
-  route: Schema.Literals([
-    "/",
-    "/pair",
-    "/settings",
-    "/orchestrator",
-    "/draft/$draftId",
-    "/$environmentId/$threadId",
-    "/agents/$agentId",
-    "/agents/$environmentId/$agentId",
-    "/vibe",
-    "/vibe/$environmentId/$projectId",
-    "/call/$environmentId/$callId",
-    "other",
-  ]),
+  route: WebPageRoute,
   frame: Schema.optionalKey(
     Schema.Struct({
       bundle: WebPageErrorBundle,
@@ -146,6 +148,26 @@ export const WebPageErrorDiagnostic = Schema.Struct({
 });
 export type WebPageErrorDiagnostic = typeof WebPageErrorDiagnostic.Type;
 
+export const WEB_PAGE_MAX_VISIBLE_MODALS = 99;
+export const WEB_PAGE_MAX_STALLS = 9_999;
+export const WEB_PAGE_MAX_STALL_MS = 600_000;
+
+const WebPageInteraction = Schema.Struct({
+  route: WebPageRoute,
+  rootInert: Schema.Boolean,
+  rootAriaHidden: Schema.Boolean,
+  visibleModals: Schema.Int.check(
+    Schema.isBetween({ minimum: 0, maximum: WEB_PAGE_MAX_VISIBLE_MODALS }),
+  ),
+  htmlScrollLocked: Schema.Boolean,
+  bodyScrollLocked: Schema.Boolean,
+  htmlPointerBlocked: Schema.Boolean,
+  bodyPointerBlocked: Schema.Boolean,
+});
+const StallDuration = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: WEB_PAGE_MAX_STALL_MS }),
+);
+
 export const WebPageCheckpoint = Schema.Struct({
   version: Schema.String.check(Schema.isPattern(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/u)),
   startedAt: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -153,6 +175,17 @@ export const WebPageCheckpoint = Schema.Struct({
   /** Last observed state, even after the transition leaves the recent events. */
   lastPageState: Schema.optionalKey(Schema.Literals(["visible", "hidden", "pagehide", "cached"])),
   lastError: Schema.optionalKey(WebPageErrorDiagnostic),
+  /** Keep the most recent stall separate from the state at departure. */
+  stalls: Schema.optionalKey(
+    Schema.Struct({
+      count: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: WEB_PAGE_MAX_STALLS })),
+      worstMs: StallDuration,
+      recentMs: StallDuration,
+      elapsedMs: EventElapsedMs,
+      interaction: WebPageInteraction,
+    }),
+  ),
+  departureInteraction: Schema.optionalKey(WebPageInteraction),
   events: Schema.Array(
     Schema.Union([
       Schema.Struct({ kind: WebPageLifecycleEvent, elapsedMs: EventElapsedMs }),
@@ -176,7 +209,9 @@ export const WebPageLifecycleReport = Schema.Struct({
   page: WebPageCheckpoint,
   previous: Schema.NullOr(WebPageCheckpoint),
   previousStorage: Schema.Literals(["session", "standalone", "none"]),
-  phase: Schema.optionalKey(Schema.Literals(["startup", "departure", "cache-restore", "error"])),
+  phase: Schema.optionalKey(
+    Schema.Literals(["startup", "departure", "cache-restore", "error", "stall"]),
+  ),
   navigation: Schema.Literals(["navigate", "reload", "back_forward", "prerender", "unknown"]),
   standalone: Schema.Boolean,
   discarded: Schema.NullOr(Schema.Boolean),

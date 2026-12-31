@@ -139,6 +139,34 @@ describe("timeline measured viewport", () => {
     expect(captureTimelineDisclosure(scroller, null)).toBeNull();
   });
 
+  it("leaves a rounded fractional footer alone until the transcript grows", () => {
+    const scroller = document.createElement("div");
+    const footer = document.createElement("div");
+    footer.dataset.timelineFooter = "";
+    scroller.append(footer);
+    const writes: number[] = [];
+    let top = 23_145;
+    let end = 23_145.7;
+    Object.defineProperties(scroller, {
+      scrollHeight: { value: 24_000 },
+      clientHeight: { value: 600 },
+      scrollTop: {
+        get: () => top,
+        set: (value: number) => {
+          writes.push(value);
+          top = Math.floor(value);
+        },
+      },
+    });
+    footer.getBoundingClientRect = () => DOMRect.fromRect({ y: end - top + 599, height: 1 });
+    for (let i = 0; i < 4; i++) followTimelineEnd(scroller);
+    expect(writes).toEqual([]);
+    end += 12;
+    followTimelineEnd(scroller);
+    followTimelineEnd(scroller);
+    expect(writes).toEqual([23_157.7]);
+  });
+
   it("follows the measured extent through growth, shrinkage, and underflow", () => {
     const { scroller } = setup();
     let height = 2_000;
