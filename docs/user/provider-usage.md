@@ -10,6 +10,11 @@ own usage state.
 Missing usage appears as an em dash (—) in the compact bar, including for Grok.
 Usage details explain when a value is not reported.
 
+**Activity on this device** in **Settings > Providers** shows tokens and reported costs for chats
+you open here. Solla saves recent turns first. When browser storage is tight, the saved history
+may be shorter, or changes may last only for this session. You can keep chatting without clearing
+site data. This does not affect your provider's account limits.
+
 Disabling Grok keeps its installation and version visible in **Settings > Providers**.
 Solla checks only the CLI version while it is disabled, without starting authentication or
 model discovery. The **Install** button appears only when the configured CLI cannot be found.
