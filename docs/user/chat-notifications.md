@@ -12,7 +12,7 @@ An approval question can create a card anywhere in a reply. The card shows the q
 
 A direct request such as **Please sign in** or **Sign into your account** opens a **Sign-in needed** card. Open the service directly to sign in, then select **I've signed in** in Solla Code.
 
-An explicit permission question or waiting status can create a card as soon as that message finishes, while the agent continues with other work in the same turn.
+If a reply ends without a card, Solla Code can nudge the agent once to ask for your input. This includes scheduled summaries with headings like **What needs your eye today** or **Still needs your review**. The nudge quotes the details immediately below the heading. Expand **Suggested user card** in the chat to read it. The agent can open a card or dismiss the suggestion.
 
 Scheduled task results appear in the chat and task history. Automatic completion and failure notices for scheduled tasks are muted. Agent messages and requests that need input can still appear in the bell.
 
