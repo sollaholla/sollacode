@@ -511,15 +511,16 @@ function boundCapturedContext(blocks: ReadonlyArray<string>): string {
 const MAX_SUPPORTING_BLOCKS_BEFORE_QUESTION = 6;
 const WAITING_ON_YOU_WORDS_RE =
   /\b(?:wait(?:ing)?|awaiting|standing by|blocked|blockers?|need(?:s|ed)?|require[ds]?|requiring|owe|your\s+(?:turn|call)|over\s+to\s+you|for\s+you|from\s+you|tell\s+me|let\s+me\s+know|ping\s+me|reply|message\s+me|say\s+the\s+word|give\s+me\s+a\s+shout|confirm(?:ation)?|approve|decide|choose|advise)\b/iu;
-const CONFIG_ITEM = String.raw`(?:(?:(?:access|api|auth|bearer|refresh|session)[ -])?tokens?|passwords?|credentials?|secrets?|(?:api|access|private|ssh)[ -]keys?|environment variables?|config(?:uration)? files?)\b`;
+const CONFIG_ITEM = String.raw`(?:(?:(?:access|api|auth|bearer|refresh|session)[ -])?tokens?|passwords?|credentials?|secrets?|(?:api|access|private|public|ssh(?:[ -]public)?)[ -]keys?|environment variables?|config(?:uration)? files?)`;
+const FORMATTED_CONFIG_ITEM_RE = new RegExp("([`*_]{1,3})" + CONFIG_ITEM + "\\1", "giu");
 /** Exclude compounds like "your verification token" where the action word modifies a setting. */
-const OWED_BY_YOU = String.raw`(?:input|action|decision|approval|confirmation|reply|response|answer|attention|help|eyes?|look|review|check|call|choice|pick|word|feedback|signature|blessing|take|verification|go[- ]ahead|green light|ok(?:ay)?|sign[- ]?(?:in|off)|log[- ]?in)(?!(?:\*\*|__)?[\s-]+${CONFIG_ITEM})`;
+const OWED_BY_YOU = String.raw`(?:input|action|decision|approval|confirmation|reply|response|answer|attention|help|eyes?|look|review|check|call|choice|pick|word|feedback|signature|blessing|take|verification|go[- ]ahead|green light|ok(?:ay)?|sign[- ]?(?:in|off)|log[- ]?in)(?!(?:\*\*|__)?[\s-]+${CONFIG_ITEM}\b)`;
 const NEEDS_YOU = String.raw`needs\s+(?:you|your\s+${OWED_BY_YOU})`;
 const WAITING_TIME = String.raw`(?:today|tonight|tomorrow|(?:right\s+)?now|here|(?:this|next)\s+(?:morning|afternoon|evening|week|month))`;
 const WAITING_SCOPE = String.raw`(?:to|for|before|on|about|in|at|of|by|from|with)`;
 const SHORT_LABEL = String.raw`[\p{L}\p{N}][\p{L}\p{N} '’/-]{0,63}`;
 // An open label can have modifiers before the technical noun. Stop checking at the label colon.
-const ACTION_LABEL = String.raw`(?![^:\n]{0,63}\b${CONFIG_ITEM})${SHORT_LABEL}`;
+const ACTION_LABEL = String.raw`(?![^:\n]{0,63}\b${CONFIG_ITEM}\b)${SHORT_LABEL}`;
 const HEADING_PARENTHETICAL = String.raw`(?:\s*\([^()\n]{1,64}\))?`;
 /** Consume short qualifiers in a heading so its separator still introduces the preview. */
 const WAITING_HEADING_END = String.raw`(?:\s+${WAITING_TIME})?(?:\s+${WAITING_SCOPE}\s+${SHORT_LABEL})?${HEADING_PARENTHETICAL}(?:\*\*|__)?(?=$|\s*[:–—-])`;
@@ -584,8 +585,15 @@ function findWaitingStatus(block: MarkdownBlock) {
   const lines = block.raw.split("\n");
   for (const [lineIndex, line] of lines.entries()) {
     if (QUOTE_LINE_RE.test(line) || !WAITING_ON_YOU_WORDS_RE.test(line)) continue;
+    // Keep configuration nouns visible to both guards before masking inline code.
+    const normalized = line.replace(FORMATTED_CONFIG_ITEM_RE, (item) =>
+      item.replace(/[`*_]/gu, " "),
+    );
     // Hide the colon inside "by 5:00 PM:" while keeping offsets into the original line.
-    const masked = maskEmbeddedQuotes(maskNonQuestionContent(line)).replace(CLOCK_COLON_RE, " ");
+    const masked = maskEmbeddedQuotes(maskNonQuestionContent(normalized)).replace(
+      CLOCK_COLON_RE,
+      " ",
+    );
     for (const boundary of masked.matchAll(
       /(?:^|[.!?][ \t]+|[,;][ \t]+(?:and[ \t]+)?(?=it(?:['’]s| is)\s)|\((?=(?<aside>[^()]*)\)))/gu,
     )) {

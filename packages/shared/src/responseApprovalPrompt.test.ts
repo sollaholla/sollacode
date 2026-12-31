@@ -200,6 +200,7 @@ describe("extractResponseApprovalPrompt", () => {
     "What still needs your second opinion:",
     "Still needs your verification:",
     "Still needs your review of the token policy:",
+    "Still needs your review of the SSH public key policy:",
   ])("recognizes the action heading %s with or without details", (heading) => {
     expect(extractResponseApprovalPrompt(heading)?.kind).toBe("waiting-on-you");
     expect(hasResponseWaitingOnPerson(heading)).toBe(true);
@@ -360,6 +361,12 @@ describe("extractResponseApprovalPrompt", () => {
     "Still needs your token in the environment.",
     "The API needs your verification token in the header.",
     "Still needs your verification token in the header.",
+    "Still needs your verification **token** in the header.",
+    "Still needs your verification `token` in the header.",
+    "**What needs your verification `token` in the header:**",
+    "It still needs your verification __token__ in the header.",
+    "Still needs your public key in the environment:",
+    "**Still needs your SSH public key in the environment:**\n- Set PUBLIC_KEY.",
     "Still needs your token in the environment:",
     "What needs your token in the environment:",
     "**What needs your verification token in the header:**",
