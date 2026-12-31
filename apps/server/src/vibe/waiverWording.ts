@@ -25,18 +25,24 @@ const ID = /\bC\d+\b/giu;
 const NEGATED =
   /\b(?:not|never|no|none|nothing|nobody|neither|nor|without|cannot|refus\w*|declin\w*|avoid\w*|instead|rather)\b|n't\b/iu;
 const CONDITIONAL =
-  /\b(?:if|unless|until|till|when|whenever|once|provided|providing|assuming|pending|whether|depend(?:s|ing)|contingent|subject to|as long as|in case)\b/iu;
+  /\b(?:if|unless|until|till|when|whenever|once|provided|providing|assuming|pending|whether|depend(?:s|ing)|conditional|contingent|subject to|as long as|in case)\b/iu;
 /** Timing that turns a waiver with no stated part into a promise. */
 const DEFERRED = /\b(?:after|before|later|yet|eventually)\b/iu;
-const REMAINDER = /\b(?:rest|remainder|remaining|remains?|still|everything else|other parts?)\b/iu;
+const REST = /\b(?:rest|remainder|remaining|everything else|other parts?)\b/iu;
 const REST_OF = /\b(?:rest|remainder|other parts?) of\b/iu;
-const PARTIAL = /\b(?:parts?|portion|only|partly|partially|some|half)\b/iu;
+const PARTIAL = /\b(?:parts?|portion|only|partly|partial(?:ly)?|some|half)\b/iu;
+const EXCLUSION = /^not\b|\b(?:except|excluding|excludes?|excluded|apart from|other than)\b/iu;
+const REQUIRED =
+  /\b(?:must|mandatory|required|needs? to|has to|have to|in force|in scope|still (?:appl(?:y|ies)|counts?|needs?))\b/iu;
+const OTHER_CRITERIA = /^(?:all |the )?other criteria (?:still )?apply[.!;]*$/iu;
+const CHECK_ORDER =
+  /^(?:(?:please|still|also|then|and) )*(?:test|verify|check|prove|enforce|run)\s+/iu;
 
 const LIST = String.raw`C\d+(?:(?:,\s*(?:and )?|\s+and\s+|\s*&\s*)C\d+)*`;
 const NOUN = String.raw`(?:(?:the )?(?:acceptance )?(?:criterion|criteria|checks?)\s+)?`;
 const PART_OF = String.raw`(?:parts?|portion|half|bit|piece|wording|clause|requirement|rule|sentence)\s+(?:of|in|from)\s+${NOUN}`;
 const WHOLE_ACTIVE = new RegExp(
-  String.raw`^(?:please\s+|(?:this|that|it|i|you)(?:\s+(?:option|choice|answer))?\s+)?(?:also\s+|fully\s+)?waives?\s+(?:all of\s+)?${NOUN}(${LIST})(?:\s+(?:in full|entirely|completely|fully|for (?:this|the) (?:item|ticket|change|fix|work)))?$`,
+  String.raw`^(?:please\s+|(?:this|that|it|i|you)(?:\s+(?:option|choice|answer))?\s+)?(?:also\s+|fully\s+)?waives?\s+(?:all of\s+)?${NOUN}(${LIST})(?:\s+(?:in full|entirely|completely|fully|for this run|for (?:this|the) (?:item|ticket|change|fix|work)))?$`,
   "iu",
 );
 const WHOLE_PASSIVE = new RegExp(
@@ -128,15 +134,22 @@ export function optionWaivers(option: {
     const waives = WAIVE.test(sentence);
     // "Waives C2. Only if the build passes." is one conditional statement.
     if (
-      previousWaived &&
-      /^(?:but|only|unless|until|except|provided|as long as)\b/iu.test(sentence)
+      (previousWaived && /^(?:but|only|except)\b/iu.test(sentence)) ||
+      ((previousWaived || found.size > 0) && CONDITIONAL.test(sentence))
     )
       return [];
     previousWaived = waives;
+    // "Still offline" alone is background. "C8 still applies" limits the waiver.
+    const remainder =
+      REST.test(sentence) ||
+      ((waives || ids.length > 0) && /\b(?:remains?|still)\b/iu.test(sentence));
+    const limited = remainder || PARTIAL.test(sentence) || EXCLUSION.test(sentence);
     if (ids.length === 0) {
-      if (!waives) continue;
-      if (NEGATED.test(sentence) && !REMAINDER.test(sentence)) return [];
-      if (PARTIAL.test(sentence) || REMAINDER.test(sentence)) narrowed = true;
+      if (OTHER_CRITERIA.test(sentence)) continue;
+      if (waives && NEGATED.test(sentence) && !remainder) return [];
+      // A limit like "Keyboard checks still apply" need not repeat the ID.
+      if (limited || REQUIRED.test(sentence) || (found.size > 0 && CHECK_ORDER.test(sentence)))
+        narrowed = true;
       continue;
     }
     let verdict: Verdict | null;
@@ -144,7 +157,8 @@ export function optionWaivers(option: {
       verdict = readSentence(sentence, ids);
       // "Does not waive the rest of C2" narrows a waiver; it does not refuse one.
       if (verdict === "refused" && NEGATED.test(sentence) && REST_OF.test(sentence)) verdict = null;
-    } else if (REMAINDER.test(sentence)) verdict = null;
+    } else if (limited) verdict = null;
+    else if (requiresCriterion(sentence)) verdict = "refused";
     else continue;
     for (const id of ids) {
       const entry = found.get(id);
@@ -277,6 +291,15 @@ const NOT_SKIPPED = new RegExp(
   String.raw`${NOT}${words("to|just|you|want")}\s+(?:skip|drop|ignore|exempt)(?:ping|ing)?\s+${SUBJECT}|${SUBJECT}\s+(?:(?:must|should|can|is|are|may)\s*(?:not|n't)|cannot)(?:\s+be)?\s+(?:skipped|dropped|ignored|exempt(?:ed)?|optional)\b`,
   "iu",
 );
+/** An option cannot both waive a criterion and ask for it in another sentence. */
+function requiresCriterion(sentence: string) {
+  return clausesOf(sentence).some(
+    (clause) =>
+      NOT_SKIPPED.test(clause) ||
+      HAND_IN_WAITS.test(clause) ||
+      WANTED.some((pattern) => pattern.test(clause)),
+  );
+}
 /** "Everything except C2 must hold" wants the others. */
 const LEFT_OUT =
   /\b(?:except(?: for)?|other than|besides|apart from|aside from|excluding|but)\s*$/iu;

@@ -8,9 +8,31 @@ const read = (label: string, description = "") =>
     .join(" ") || "refused";
 
 describe("optionWaivers", () => {
+  const thisRun = "Waive C8 for this run (Recommended)";
+
   it.each([
     ["Keep the taps", "Waives C2.", "C2:whole"],
     ["Waive C2 (Recommended)", "", "C2:whole"],
+    [thisRun, "Waives C8.", "C8:whole"],
+    [thisRun, "Waives C8. The test device is still offline.", "C8:whole"],
+    [thisRun, "Waives C8. C9 must hold.", "C8:whole"],
+    [thisRun, "Waives C8. The other criteria still apply.", "C8:whole"],
+    ["Continue", "Waives C8 for this run.", "C8:whole"],
+    ["Waive C8 for the run", "Waives C8.", "C8:part"],
+    ["Waive C8 for this run on phones", "Waives C8.", "C8:part"],
+    ["Waive C8 for this run except keyboard checks", "Waives C8.", "C8:part"],
+    [thisRun, "Waives the part of C8 about icon taps.", "C8:part"],
+    [thisRun, "Waives C8 for icon taps, not for the keyboard.", "C8:part"],
+    [thisRun, "Waives C8. Keyboard checks still apply.", "C8:part"],
+    [thisRun, "Waives C8. Keyboard checks are required.", "C8:part"],
+    [thisRun, "Waives C8. The rest remains in force.", "C8:part"],
+    [thisRun, "Waives C8. Still test the keyboard.", "C8:part"],
+    [thisRun, "Waives C8. Test the keyboard.", "C8:part"],
+    [thisRun, "Waives C8. Keyboard verification remains in scope.", "C8:part"],
+    [thisRun, "Waives C8. Icon taps only.", "C8:part"],
+    [thisRun, "Waives C8. Keyboard checks are excluded.", "C8:part"],
+    [thisRun, "Waives C8. Not for the keyboard.", "C8:part"],
+    [thisRun, "Waives C8. The waiver is partial.", "C8:part"],
     ["Keep the taps", "C2 is waived.", "C2:whole"],
     ["Keep both", "Waives C2 and C4.", "C2:whole C4:whole"],
     ["Keep all", "Waives C2, C3 and C4.", "C2:whole C3:whole C4:whole"],
@@ -25,6 +47,19 @@ describe("optionWaivers", () => {
   });
 
   it.each([
+    [thisRun, "Waives C8 if the build passes."],
+    [thisRun, "Waives C8. If the build passes."],
+    [thisRun, "Waives C8. The waiver depends on a passing build."],
+    [thisRun, "Waives C8. It depends on a passing build."],
+    [thisRun, "Waives C8. The device is offline. If the build passes."],
+    [thisRun, "Waives C8. This is conditional on the build passing."],
+    [thisRun, "Waives C8. Do not hand in until C8 passes."],
+    [thisRun, "Waives C8. Except for keyboard checks."],
+    [thisRun, "Waives C8. C8 must hold."],
+    [thisRun, "Waives C8. Test C8."],
+    [thisRun, "Waives C8. Do not skip C8."],
+    [thisRun, "Does not waive C8."],
+    ["Waive C8 for this run?", "Waives C8."],
     // The card that sent the owner to a second surface: no criterion ID in the option.
     ["Keep the taps", "This waives that part of the criterion."],
     ["Keep the taps", "Accepts this for this item's second criterion."],

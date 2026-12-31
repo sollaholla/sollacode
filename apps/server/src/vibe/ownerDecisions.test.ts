@@ -14,6 +14,7 @@ import { VibeStoreLive } from "../persistence/Layers/VibeStore.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { VibeStore } from "../persistence/Services/VibeStore.ts";
+import { inspectionFor, inspectionStatus, recordChecks } from "./inspection.ts";
 import {
   applyOwnerInstruction,
   isOwnerAnswerCommand,
@@ -26,7 +27,7 @@ import {
   recordOwnerAnswer,
 } from "./ownerDecisions.ts";
 import { vibeQuestionDecision } from "./questionPolicy.ts";
-import { ownerCriterionDigest } from "./reviewEvidence.ts";
+import { ownerCriterionDigest, reviewCriteria } from "./reviewEvidence.ts";
 
 const toJson = Schema.encodeSync(Schema.UnknownFromJsonString);
 const layer = () => VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()));
@@ -303,6 +304,68 @@ describe("owner decisions", () => {
       // By position: the lead-in line was C1, so C3 is the second list item.
       const [, open] = yield* store.listOwnerDecisions(itemId);
       assert.strictEqual(open!.criteria["C3"], ownerCriterionDigest("C1: A tap does nothing"));
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("accepts the whole C8 card from status only for the same item, wording and run", () =>
+    Effect.gen(function* () {
+      const store = yield* setUp;
+      yield* store.saveItem({
+        ...(yield* getItem()),
+        description: "## Acceptance\n- C8: A tap on the icon does nothing",
+        scheduleRunCount: 3,
+      });
+      const option = { label: "Waive C8 for this run (Recommended)", description: "Waives C8." };
+      yield* ask("run", [option, fixTaps]);
+      yield* answer("run", option.label);
+      const item = yield* getItem();
+      const decisions = yield* store.listOwnerDecisions(itemId);
+      assert.strictEqual(decisions[0]!.scheduleRun, 3);
+      const [status] = ownerDecisionStatus(item, decisions);
+      assert.ok(status);
+      assert.strictEqual(status.waiver, `card:${decisions[0]!.decisionId}`);
+      assert.deepInclude(status.waives[0], { criterion: "C8", state: "whole" });
+
+      const revision = "icons";
+      const check = {
+        criterion: "C8",
+        kind: "behavior",
+        status: "waived",
+        waiver: status.waiver,
+        expected: "Icon taps leave the panel closed",
+        risk: "A tap might open the panel",
+        steps: "Read the selected icon tap option on the card",
+        observed: "The owner waived the icon tap check for this run",
+        artifact: status.waiver,
+      } as const;
+      const record = (target: typeof item) =>
+        recordChecks(
+          inspectionFor(target),
+          { action: "record", revision, checks: [check] },
+          revision,
+          reviewCriteria(target),
+          target.description,
+          ownerCards(target, decisions),
+        );
+      const recorded = record(item);
+      if (typeof recorded === "string") return assert.fail(recorded);
+      assert.deepInclude(recorded.records[0], check);
+      // Recheck the saved citation at hand-in even if the revision itself has not changed.
+      const handIn = (target: typeof item) =>
+        inspectionStatus(recorded, revision, reviewCriteria(target), ownerCards(target, decisions));
+      assert.isTrue(handIn(item).ready);
+      for (const other of [
+        { ...item, scheduleRunCount: 4 },
+        { ...item, itemId: VibeItemId.make("beta") },
+      ]) {
+        assert.deepEqual(ownerDecisionStatus(other, decisions), []);
+        assert.include(String(record(other)), "No card");
+        assert.deepEqual(handIn(other).missing, ["C8 waiver no longer holds"]);
+      }
+      const changed = { ...item, description: "## Acceptance\n- C8: A tap opens the panel" };
+      assert.strictEqual(ownerDecisionStatus(changed, decisions)[0]!.waives[0]!.state, "changed");
+      assert.include(String(record(changed)), "earlier wording");
+      assert.deepEqual(handIn(changed).missing, ["C8 waiver no longer holds"]);
     }).pipe(Effect.provide(layer())),
   );
 

@@ -225,9 +225,12 @@ function wordedWaivers(
   });
 }
 
-/** A recurring item starts over each run, so an earlier run's answers do not carry. */
+/** A card belongs to one item and, for recurring items, one run of it. */
 const thisRun = (item: VibeItemRecord, decisions: ReadonlyArray<VibeOwnerDecisionRecord>) =>
-  decisions.filter((decision) => decision.scheduleRun === (item.scheduleRunCount ?? 0));
+  decisions.filter(
+    (decision) =>
+      decision.itemId === item.itemId && decision.scheduleRun === (item.scheduleRunCount ?? 0),
+  );
 
 function waiversOf(
   decision: VibeOwnerDecisionRecord,
