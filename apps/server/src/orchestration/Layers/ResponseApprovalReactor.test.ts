@@ -16,7 +16,10 @@ import {
   type OrchestrationThreadShell,
 } from "@t3tools/contracts";
 import { AGENT_CONTINUE_PROMPT } from "@t3tools/shared/agentMode";
-import { automaticMessageChip } from "@t3tools/shared/automaticMessages";
+import {
+  automaticMessageChip,
+  VM_AGENT_TASK_MESSAGE_ID_PREFIX,
+} from "@t3tools/shared/automaticMessages";
 import { browserTabCleanupIds } from "@t3tools/shared/browserTabCleanup";
 import { CREDENTIAL_REQUEST_ID_PREFIX } from "@t3tools/shared/credentialRequest";
 import {
@@ -371,6 +374,58 @@ describe("ResponseApprovalReactor", () => {
       expect(command.message.text).toContain("AGENT_STOP");
     }),
   );
+
+  for (const heading of [
+    "**What needs your eye today (Thu Dec 31):**",
+    "**What needs your careful review today (Thu Dec 31):**",
+    "**Still needs your review:**",
+  ]) {
+    it.effect(`nudges once with the scheduled summary bullet under ${heading}`, () =>
+      Effect.gen(function* () {
+        const shell = makeShell({ projectId: AGENTS_PROJECT_ID, interactionMode: "agent" });
+        const messages = [
+          makeUserMessage("[Scheduled task: Daily summary]", {
+            id: MessageId.make(`${VM_AGENT_TASK_MESSAGE_ID_PREFIX}daily-summary`),
+          }),
+          makeAssistantMessage(
+            [
+              heading,
+              "- **Billing notice:** Check your subscription settings.",
+              "",
+              "The archive is up to date.",
+              "",
+              "AGENT_STOP",
+            ].join("\n"),
+          ),
+        ];
+        const events = [makeSessionSetEvent("ready")];
+        const commands = yield* runScenario({ shell, messages, events });
+        expect(commands).toHaveLength(1);
+        const [command] = commands;
+        if (command?.type !== "thread.turn.start") {
+          throw new Error("Expected a nudge for the settled scheduled summary");
+        }
+        const { messageId, inputOrigin, text } = command.message;
+        expect(messageId).toBe(`response-request-nudge:${ASSISTANT_MSG_ID}`);
+        expect(inputOrigin).toBe("agent-loop");
+        expect(automaticMessageChip({ id: messageId, text })).toEqual({
+          kind: "response-request-nudge",
+          label: "Suggested user card",
+        });
+        expect(text).toContain('("- Billing notice: Check your subscription settings.")');
+        expect(text).not.toContain("The archive is up to date.");
+
+        // Replay settlement after the nudge has appeared in the snapshot.
+        expect(
+          yield* runScenario({
+            shell,
+            messages: [...messages, makeUserMessage(text, { id: messageId, inputOrigin })],
+            events,
+          }),
+        ).toHaveLength(0);
+      }),
+    );
+  }
 
   it.effect("does not interrupt a running turn before it settles", () =>
     Effect.gen(function* () {

@@ -511,17 +511,29 @@ function boundCapturedContext(blocks: ReadonlyArray<string>): string {
 const MAX_SUPPORTING_BLOCKS_BEFORE_QUESTION = 6;
 const WAITING_ON_YOU_WORDS_RE =
   /\b(?:wait(?:ing)?|awaiting|standing by|blocked|blockers?|need(?:s|ed)?|require[ds]?|requiring|owe|your\s+(?:turn|call)|over\s+to\s+you|for\s+you|from\s+you|tell\s+me|let\s+me\s+know|ping\s+me|reply|message\s+me|say\s+the\s+word|give\s+me\s+a\s+shout|confirm(?:ation)?|approve|decide|choose|advise)\b/iu;
-/** What a person can owe the agent: "your go-ahead", "your input", "your sign-in". */
-const OWED_BY_YOU = String.raw`(?:input|action|decision|approval|confirmation|reply|response|answer|attention|help|go[- ]ahead|green light|ok(?:ay)?|sign[- ]?(?:in|off)|log[- ]?in)`;
+const CONFIG_ITEM = String.raw`(?:(?:(?:access|api|auth|bearer|refresh|session)[ -])?tokens?|passwords?|credentials?|secrets?|(?:api|access|private|public|ssh(?:[ -]public)?)[ -]keys?|environment variables?|config(?:uration)? files?)`;
+const FORMATTED_CONFIG_ITEM_RE = new RegExp("([`*_]{1,3})" + CONFIG_ITEM + "\\1", "giu");
+/** Exclude compounds like "your verification token" where the action word modifies a setting. */
+const OWED_BY_YOU = String.raw`(?:input|action|decision|approval|confirmation|reply|response|answer|attention|help|eyes?|look|review|check|call|choice|pick|word|feedback|signature|blessing|take|verification|go[- ]ahead|green light|ok(?:ay)?|sign[- ]?(?:in|off)|log[- ]?in)(?!(?:\*\*|__)?[\s-]+${CONFIG_ITEM}\b)`;
+const NEEDS_YOU = String.raw`needs\s+(?:you|your\s+${OWED_BY_YOU})`;
+const WAITING_TIME = String.raw`(?:today|tonight|tomorrow|(?:right\s+)?now|here|(?:this|next)\s+(?:morning|afternoon|evening|week|month))`;
+const WAITING_SCOPE = String.raw`(?:to|for|before|on|about|in|at|of|by|from|with)`;
+const SHORT_LABEL = String.raw`[\p{L}\p{N}][\p{L}\p{N} '’/-]{0,63}`;
+// An open label can have modifiers before the technical noun. Stop checking at the label colon.
+const ACTION_LABEL = String.raw`(?![^:\n]{0,63}\b${CONFIG_ITEM}\b)${SHORT_LABEL}`;
+const HEADING_PARENTHETICAL = String.raw`(?:\s*\([^()\n]{1,64}\))?`;
+/** Consume short qualifiers in a heading so its separator still introduces the preview. */
+const WAITING_HEADING_END = String.raw`(?:\s+${WAITING_TIME})?(?:\s+${WAITING_SCOPE}\s+${SHORT_LABEL})?${HEADING_PARENTHETICAL}(?:\*\*|__)?(?=$|\s*[:–—-])`;
 /** Where a waiting status ends: a separator, the sentence end, or a linking word. */
-const WAITING_STATUS_END = String.raw`(?:\*\*|__)?(?=$|\s*[:–—(\-]|[.,;?!](?:\s|$)|\s+(?:to|for|before|on|about|whether|if|so|and|since|because|once)\b)`;
+const WAITING_STATUS_END = String.raw`(?:\*\*|__)?(?=$|\s*[:–—(\-]|[.,;?!](?:\s|$)|\s+(?:${WAITING_TIME}|${WAITING_SCOPE}|whether|if|so|and|since|because|once)\b)`;
 /**
  * Any subject for a "... is waiting on you" / "... needs your go-ahead" claim,
  * as long as it does not negate it ("nothing", "no longer"), describe a
  * category ("which of those items are waiting on you") or open a condition
- * ("if the heading needs your OK, it asks first").
+ * ("if the heading needs your OK, it asks first"). Keep Markdown prefixes
+ * outside the subject so backtracking cannot hide a leading "No" or "If".
  */
-const WAITING_SUBJECT = String.raw`(?!(?:no|nothing|nobody|none|no\s+one|if|when|whenever|unless|once|whether)\b)(?:(?!\b(?:not|never|no\s+longer|nothing|nobody|which|whichever|what|whatever)\b)(?:[^.!?:;()\n]|\.(?=\S))){1,120}?`;
+const WAITING_SUBJECT = String.raw`(?![\s*#>‘'"]|__|[-+•]\s)(?!(?:no|nothing|nobody|none|no\s+one|if|when|whenever|unless|once|whether)\b)(?:(?!\b(?:not|never|no\s+longer|nothing|nobody|which|whichever|what|whatever)\b)(?:[^.!?:;()\n]|\.(?=\S))){1,120}?`;
 const WAITING_ON_YOU_STATUS_RE = new RegExp(
   [
     String.raw`^([ \t]*(?:(?:#{1,6}|[-*+•]|\d+[.)])\s+)?)(?:\*\*|__)?`,
@@ -530,9 +542,15 @@ const WAITING_ON_YOU_STATUS_RE = new RegExp(
     String.raw`you\s+still\s+(?:need|owe)\b(?!(?:\*\*|__)?[ \t]+(?:no|not|nothing|zero)\b)(?:\*\*|__)?|`,
     // "What I/we (still) need from you: ..."
     String.raw`what\s+(?:i|we)\s+(?:still\s+)?need\s+from\s+you(?:\s+(?:now|next|here))?(?:\*\*|__)?(?=$|\s*[:–—(\-]|[.,;?!](?:\s|$)|\s+(?:is|now|next|before|to)\b)|`,
+    // "What still needs your eye today (Thu Dec 31):" or "Still needs you".
+    String.raw`(?:what\s+)?(?:still\s+)?${NEEDS_YOU}${WAITING_HEADING_END}|`,
+    // Broader phrases like "What needs your final say" require a colon or a bold heading.
+    String.raw`(?:what\s+(?:still\s+)?|still\s+)needs\s+your\s+${ACTION_LABEL}${HEADING_PARENTHETICAL}(?:(?:\*\*|__)(?=$|\s*:)|(?=\s*:))|`,
+    String.raw`(?:still\s+)?${NEEDS_YOU}(?:\*\*|__)?(?=[.,!?]?(?:\s|$))|`,
+    String.raw`(?:this|it|the\s+(?:work|task))\s+(?:still\s+)?needs\s+(?:you\s+to\b|your\s+${OWED_BY_YOU}\b)(?:\*\*|__)?|`,
     // Explicit human-action lead-ins / labels ("Action needed from you:", "One decision for you", "Needs you:", "Your turn:")
     String.raw`your\s+call(?:\*\*|__)?(?=\s*(?:[:–—-]|$))|`,
-    String.raw`(?:(?:the\s+)?(?:(?:one|only|single|next|last|final|remaining)\s+)?(?:step|thing|action|input|help|decision|approval|confirmation|sign[- ]?in|log[- ]?in)\s+(?:(?:still\s+)?(?:needed|required)\s+from\s+you|(?:i|we)\s+(?:still\s+)?need\s+from\s+you|for\s+you\s+to\s+(?:do|take|complete|finish))|(?:needed|required)\s+from\s+you|(?:(?:the\s+)?(?:(?:one|a|only|single|next|last|final|remaining|open)\s+)?(?:quick\s+)?(?:(?:step|thing|action)\s+from\s+you|(?:decision|decisions|question|questions)\s+(?:for|from)\s+you))(?=(?:\*\*|__)?(?:\s*[:–—-]|\s*$))|your\s+(?:action|input|help|decision|approval|confirmation|sign[- ]?in|log[- ]?in|attention)\s+(?:is\s+)?(?:needed|required)|needs\s+(?:you|your\s+(?:help|input|action|decision|approval|confirmation|reply|response|attention|sign[- ]?in|log[- ]?in|sign[- ]?off))(?=(?:\*\*|__)?\s*[:–—-]|(?:\*\*|__)?[.,!?]?(?:\s|$))|(?:this|it|the\s+(?:work|task))\s+(?:still\s+)?needs\s+(?:you\s+to\b|your\s+(?:help|input|action|decision|approval|confirmation|reply|response|attention|sign[- ]?in|log[- ]?in|sign[- ]?off)\b)|(?:your\s+turn|over\s+to\s+you)(?=(?:\*\*|__)?\s*[:–—-]|(?:\*\*|__)?[.,!?]?(?:\s|$)))(?:\*\*|__)?|`,
+    String.raw`(?:(?:the\s+)?(?:(?:one|only|single|next|last|final|remaining)\s+)?(?:step|thing|action|input|help|decision|approval|confirmation|sign[- ]?in|log[- ]?in)\s+(?:(?:still\s+)?(?:needed|required)\s+from\s+you|(?:i|we)\s+(?:still\s+)?need\s+from\s+you|for\s+you\s+to\s+(?:do|take|complete|finish))|(?:needed|required)\s+from\s+you|(?:(?:the\s+)?(?:(?:one|a|only|single|next|last|final|remaining|open)\s+)?(?:quick\s+)?(?:(?:step|thing|action)\s+from\s+you|(?:decision|decisions|question|questions)\s+(?:for|from)\s+you))(?=(?:\*\*|__)?(?:\s*[:–—-]|\s*$))|your\s+(?:action|input|help|decision|approval|confirmation|sign[- ]?in|log[- ]?in|attention)\s+(?:is\s+)?(?:needed|required)|(?:your\s+turn|over\s+to\s+you)(?=(?:\*\*|__)?\s*[:–—-]|(?:\*\*|__)?[.,!?]?(?:\s|$)))(?:\*\*|__)?|`,
     // Broadened "waiting on / blocked on / awaiting / standing by" for you or a step from you
     String.raw`(?:(?:I(?:['’]m| am|['’]ll| will)|We(?:['’]re| are|['’]ll| will)|(?:The\s+)?(?:work|task|job|build|deploy(?:ment)?|release|update|download|upload|install(?:ation)?|process|rest|thread|agent|app|script|setup|migration|fix|pr|check|pipeline)|This|It|Everything)(?:\s+(?:is|remains)|['’]s)?\s+)?`,
     String.raw`(?:still\s+|currently\s+|now\s+)?`,
@@ -545,8 +563,8 @@ const WAITING_ON_YOU_STATUS_RE = new RegExp(
     // Any subject that is waiting on the person: "Windows is still waiting on
     // your go-ahead", "Two things are waiting on you:", "Going to production
     // needs your go-ahead." Not a relative clause ("anything that needs your
-    // decision"), which describes a category rather than a request.
-    String.raw`${WAITING_SUBJECT}\s(?<!\b(?:that|which|what|whatever|anything|something|everything)\s)(?:(?:is|are|remains?)\s+(?:still\s+|currently\s+|now\s+)?(?:(?:waiting|blocked)\s+(?:on|for)\s+(?:you\b|your\s+${OWED_BY_YOU})|awaiting\s+your\s+${OWED_BY_YOU})|(?:still\s+)?(?:needs|requires)\s+your\s+${OWED_BY_YOU})${WAITING_STATUS_END}|`,
+    // decision"). Keep "still" with the verb so it cannot hide a preceding "that".
+    String.raw`${WAITING_SUBJECT}(?<!\s|\b(?:that|which|what|whatever|anything|something|everything|still))\s+(?:(?:is|are|remains?)\s+(?:still\s+|currently\s+|now\s+)?(?:(?:waiting|blocked)\s+(?:on|for)\s+(?:you\b|your\s+${OWED_BY_YOU})|awaiting\s+your\s+${OWED_BY_YOU})|(?:still\s+)?(?:needs|requires)\s+your\s+${OWED_BY_YOU})${WAITING_STATUS_END}|`,
     // A request put to the person outright: "**Please confirm:** ...",
     // "Confirmation needed: ...", "Please approve the plan.", "Please decide
     // which ...". Past tense ("Confirmed:") and mid-sentence uses do not match.
@@ -560,12 +578,22 @@ const WAITING_ON_YOU_STATUS_RE = new RegExp(
   "iu",
 );
 const WAITING_ON_YOU_SEPARATOR_RE = /^\s*[:–—-](?:\*\*|__)?\s*/u;
+const CLOCK_COLON_RE = /(?<=\b(?:[01]?\d|2[0-3])):(?=[0-5]\d(?!\d))/gu;
 
 function findWaitingStatus(block: MarkdownBlock) {
   if (block.kind === "quote" || block.kind === "code") return null;
-  for (const line of block.raw.split("\n")) {
-    if (!WAITING_ON_YOU_WORDS_RE.test(line)) continue;
-    const masked = maskEmbeddedQuotes(maskNonQuestionContent(line));
+  const lines = block.raw.split("\n");
+  for (const [lineIndex, line] of lines.entries()) {
+    if (QUOTE_LINE_RE.test(line) || !WAITING_ON_YOU_WORDS_RE.test(line)) continue;
+    // Keep configuration nouns visible to both guards before masking inline code.
+    const normalized = line.replace(FORMATTED_CONFIG_ITEM_RE, (item) =>
+      item.replace(/[`*_]/gu, " "),
+    );
+    // Hide the colon inside "by 5:00 PM:" while keeping offsets into the original line.
+    const masked = maskEmbeddedQuotes(maskNonQuestionContent(normalized)).replace(
+      CLOCK_COLON_RE,
+      " ",
+    );
     for (const boundary of masked.matchAll(
       /(?:^|[.!?][ \t]+|[,;][ \t]+(?:and[ \t]+)?(?=it(?:['’]s| is)\s)|\((?=(?<aside>[^()]*)\)))/gu,
     )) {
@@ -577,6 +605,11 @@ function findWaitingStatus(block: MarkdownBlock) {
       const tail = line.slice(start + status[0].length, end);
       const separator = WAITING_ON_YOU_SEPARATOR_RE.exec(tail);
       const details = separator === null ? tail : tail.slice(separator[0].length);
+      const emptyDetails = /^[\s.!?*_]*$/u.test(details);
+      // Both a plain list lead-in and a bold heading can share a block with their details.
+      if (lineIndex === 0 && start === 0 && emptyDetails && lines.length > 1) {
+        return { prompt: lines.slice(1).join("\n"), standalone: false };
+      }
       const matchedHandoffOnly = status[2] !== undefined && start > 0;
       return {
         prompt:
@@ -585,7 +618,7 @@ function findWaitingStatus(block: MarkdownBlock) {
             : matchedHandoffOnly
               ? line.trim()
               : line.slice(start + status[1]!.length, end),
-        standalone: block.kind === "leadin" || /^[\s.!?*_]*$/u.test(details),
+        standalone: block.kind === "leadin" || emptyDetails,
       };
     }
   }

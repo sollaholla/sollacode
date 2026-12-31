@@ -5,6 +5,12 @@ attachments in the environment that owns the thread.
 
 For individual folders and cache files, use [Settings → Projects](projects.md#browse-files-and-review-cache-cleanup).
 
+## When browser storage is full or blocked
+
+You can still open chats, switch panels, and dismiss notifications. These changes stay in effect
+for the current session. If your browser couldn't save them, your previous layout may return and
+dismissed notifications may reappear when you reload.
+
 ## Start a storage cleanup thread
 
 Tap the free-space number beside the disk icon in the thread header, the Vibe overview or project

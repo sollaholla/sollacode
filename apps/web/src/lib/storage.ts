@@ -40,6 +40,40 @@ export function resolveStorage(storage: Partial<StateStorage> | null | undefined
   return isStateStorage(storage) ? storage : createMemoryStorage();
 }
 
+/** For UI preferences only. Draft saves need to observe failed writes to confirm attachments. */
+export function createSafeLocalStorage(): StateStorage {
+  let storage: StateStorage;
+  try {
+    storage = resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined);
+  } catch {
+    return createMemoryStorage();
+  }
+
+  return {
+    getItem(name) {
+      try {
+        return storage.getItem(name);
+      } catch {
+        return null;
+      }
+    },
+    setItem(name, value) {
+      try {
+        storage.setItem(name, value);
+      } catch {
+        // Zustand keeps the live state. The next change can save it if space opens up.
+      }
+    },
+    removeItem(name) {
+      try {
+        storage.removeItem(name);
+      } catch {
+        // Storage access can be revoked after initialization.
+      }
+    },
+  };
+}
+
 export function createDebouncedStorage(
   baseStorage: Partial<StateStorage> | null | undefined,
   debounceMs: number = 300,
