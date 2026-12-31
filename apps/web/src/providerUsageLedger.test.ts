@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   EMPTY_PROVIDER_USAGE_LEDGER,
+  MAX_LEDGER_TURNS,
   digestProviderUsage,
   recordActivitiesIntoLedger,
   totalTokens,
@@ -27,7 +28,55 @@ function activity(
   } as never;
 }
 
+function tokenUpdate(id: number, offset = id) {
+  return activity(
+    `usage-${id}`,
+    "context-window.updated",
+    String(id),
+    new Date(NOW + offset).toISOString(),
+    { lastInputTokens: 1 },
+  );
+}
+
+function fullLedger() {
+  return recordActivitiesIntoLedger(
+    EMPTY_PROVIDER_USAGE_LEDGER,
+    "codex",
+    Array.from({ length: MAX_LEDGER_TURNS }, (_, index) => tokenUpdate(index + 1)),
+  );
+}
+
 describe("providerUsageLedger", () => {
+  it("preserves ledger identity when every replayed turn is immediately evicted", () => {
+    const ledger = fullLedger();
+    const replay = recordActivitiesIntoLedger(ledger, "codex", [tokenUpdate(0), tokenUpdate(-1)]);
+    expect(replay).toBe(ledger);
+  });
+
+  it("keeps a delayed cost for a retained turn in a batch with an expired replay", () => {
+    const ledger = fullLedger();
+    const updated = recordActivitiesIntoLedger(ledger, "codex", [
+      tokenUpdate(0),
+      activity("cost", "turn.completed", "1", new Date(NOW + 10_000).toISOString(), {
+        totalCostUsd: 0.42,
+      }),
+    ]);
+    expect(updated.turns["codex:0"]).toBeUndefined();
+    expect(updated.turns["codex:1"]).toEqual({ ...ledger.turns["codex:1"], costUsd: 0.42 });
+    expect(ledger.turns["codex:1"]?.costUsd).toBeNull();
+  });
+
+  it.each([
+    { timestamp: "tied", offset: 1 },
+    { timestamp: "newer", offset: MAX_LEDGER_TURNS + 1 },
+  ])("evicts the original oldest turn for a $timestamp timestamp", ({ offset }) => {
+    const ledger = fullLedger();
+    const updated = recordActivitiesIntoLedger(ledger, "codex", [tokenUpdate(0, offset)]);
+    expect(Object.keys(updated.turns)).toHaveLength(MAX_LEDGER_TURNS);
+    expect(updated.turns["codex:1"]).toBeUndefined();
+    expect(updated.turns["codex:0"]?.at).toBe(new Date(NOW + offset).toISOString());
+  });
+
   it("records a turn's last-token counters once, keyed by turn", () => {
     const first = activity("a1", "context-window.updated", "turn-1", "2026-09-03T11:00:00.000Z", {
       usedTokens: 10_000,

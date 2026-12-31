@@ -111,6 +111,8 @@ export function recordActivitiesIntoLedger(
     for (const key of sorted.slice(0, keys.length - MAX_LEDGER_TURNS)) {
       delete turns[key];
     }
+    // The sorted keys still include evictions, so losing an original turn counts as a change.
+    if (sorted.every((key) => turns![key] === ledger.turns[key])) return ledger;
   }
   return { version: 1, turns };
 }
