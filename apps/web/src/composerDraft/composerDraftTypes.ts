@@ -224,6 +224,8 @@ export interface ComposerThreadDraftState {
   prompt: string;
   images: ComposerImageAttachment[];
   nonPersistedImageIds: string[];
+  /** Serialized files for the next save, kept until the browser confirms the write. */
+  pendingAttachments: PersistedComposerImageAttachment[] | null;
   persistedAttachments: PersistedComposerImageAttachment[];
   terminalContexts: TerminalContextDraft[];
   /**
@@ -530,6 +532,7 @@ export const EMPTY_THREAD_DRAFT = Object.freeze<ComposerThreadDraftState>({
   prompt: "",
   images: EMPTY_IMAGES,
   nonPersistedImageIds: EMPTY_IDS,
+  pendingAttachments: null,
   persistedAttachments: EMPTY_PERSISTED_ATTACHMENTS,
   terminalContexts: EMPTY_TERMINAL_CONTEXTS,
   elementContexts: EMPTY_ELEMENT_CONTEXTS,
@@ -552,6 +555,7 @@ export function createEmptyThreadDraft(): ComposerThreadDraftState {
     prompt: "",
     images: [],
     nonPersistedImageIds: [],
+    pendingAttachments: null,
     persistedAttachments: [],
     terminalContexts: [],
     elementContexts: [],
