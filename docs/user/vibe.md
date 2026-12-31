@@ -79,7 +79,9 @@ The **Vibe** overview behaves the same way for each computer. A line under the h
 
 For standard items, the builder records what should happen, what might break, how it checked and what it observed. You can follow the findings on the board. For motion work, look in the builder chat for marked frames from the player camera. The observation must name the affected behavior and describe what happened. A passing build or score alone cannot clear a defect.
 
-When the title, or a line of the brief above its acceptance criteria, asks for visible motion, footage becomes the default for every check on that item. Lines that only protect something, such as "Leave the walk animation unchanged" or a list under **Out of scope**, do not count. The builder can see which line it was. If nothing visible changes for one of those checks, the builder can give other evidence and say specifically why. The reviewer checks that reason against the diff. A check that itself names visible motion, or that already has a motion record, always needs footage unless you waive it.
+When the title, or a line of the brief above its acceptance criteria, asks for visible motion, footage becomes the default for every check on that item. Lines that only protect something, such as "Leave the walk animation unchanged" or a list under **Out of scope**, do not count. The builder can see which line it was. If nothing visible changes for one of those checks, the builder can give other evidence and say specifically why. The reviewer checks that reason against the diff.
+
+A rule like "Do not introduce continuously repainting animations" still needs evidence, but by itself it does not require footage. If the same check also asks for visible motion, or already has a motion record, it always needs footage unless you waive it.
 
 After a failure the builder keeps the evidence, changes the work, repeats the failing steps and checks a nearby working case. A repeated failure calls for a different fix. If work stops, the builder can reuse checks that still match the revision. Missing or stale checks hold hand-in. To waive a check, pick the option on the builder's question card that says it waives that check, such as "Waives C2." or "Waives the part of C2 about icon taps." Your answer is saved on the item and is enough on its own: you never need to repeat it in **Steer**. You can also waive a check without being asked by naming its ID or the specific test in your instructions, for example "Waive C2". A waiver covers only the check, and the part of it, that it names; the builder still has to prove the rest. It ends if the check is reworded, or if you later say the check must hold. A feature that skips a step does not waive verification. Human decisions stay separate.
 
@@ -243,6 +245,8 @@ If the option you pick says it waives a check, the agent can cite that card inst
 - a card that was cancelled or replaced before you answered;
 - an option that does not name the check and say it is waived, or that adds a condition;
 - a card about another item, or about an earlier wording of the check.
+
+On a recurring item, choosing "Waive C8 for this run" waives all of C8 for that run. If the option excludes keyboard checks, the builder still has to verify them. The next run needs its own evidence or waiver.
 
 `[owner]` checks are still yours to verify, and an action that needs approval still asks for it separately. Changed your mind? Say so in the chat or with **Steer** and name the check, for example "C2 must hold after all". "Forget the waiver" works too. Confirming a waiver or asking about it doesn't end it. Your latest instruction wins.
 

@@ -1,7 +1,80 @@
 import { describe, expect, it } from "vite-plus/test";
-import { motionMark } from "./motionWork.ts";
+import { isMotionWork, motionMark } from "./motionWork.ts";
 
 const mark = (description: string) => motionMark("Tidy the workshop", description);
+
+describe("prohibitions in briefs and criteria", () => {
+  const rule =
+    "**No generic AI slop or visual churn**: Do not introduce glows, hue gradients, decorative badges/emojis, arbitrary one-off font sizes outside the app's type scale, off-grid spacing, or continuously repainting animations that tax the GPU.";
+  const request = "Retime the panel animation.";
+
+  it.each([
+    rule,
+    "Do not add new animations.",
+    "Never introduce continuously repainting animations.",
+    "No new animations",
+    "Do not add glows or decorative animations.",
+    "No new badges or animations.",
+  ])("keeps %s as a constraint", (text) => {
+    expect(mark("- " + text)).toBeUndefined();
+    expect(isMotionWork(text)).toBe(false);
+  });
+
+  it.each([
+    rule.replace("Do not introduce", "Introduce"),
+    request + " " + rule,
+    rule + " " + request,
+    rule.replace("Do not", "Fix the player camera and do not"),
+    rule.replace("off-grid spacing", "retime the reload animation"),
+    rule.slice(0, -1) + " and smooth the panel animation.",
+    rule.slice(0, -1) + " and shorten them.",
+    rule + " Retime them.",
+    "Do not add animations, but make them faster.",
+    "Do not introduce animations that clip the wrist when reloading.",
+    "No new animations, and halve animation speed.",
+    "No new animations, and shorten animation timing.",
+    "No new animations, and double animation speed.",
+    "No new animations, and triple animation speed.",
+    "No new animations, and reverse animations.",
+    "No new animations, and reverse playback.",
+    "Check the data. No new animations and reverse animations.",
+    "Do not introduce glows or truncate animation timing.",
+    "No new animations, and shorten them.",
+  ])("keeps footage for %s", (text) => {
+    expect(mark("- " + text)).toBe("- " + text);
+    expect(isMotionWork(text)).toBe(true);
+  });
+
+  it("keeps ticket structure out of individual criteria", () => {
+    expect(isMotionWork("Out of scope: the player camera")).toBe(true);
+    expect(isMotionWork("No new wrist clipping.")).toBe(true);
+    expect(mark(rule + "\n" + request)).toBe(request);
+    expect(mark(request + "\n" + rule)).toBe(request);
+    expect(isMotionWork("")).toBe(false);
+  });
+
+  it("recognizes a pronoun referring to the ban on the previous line", () => {
+    const followUp = "Retime them.";
+    const mixed = rule + "\n" + followUp;
+    expect(mark(mixed)).toBe(followUp);
+    expect(isMotionWork(mixed)).toBe(true);
+    expect(mark("No new animations.\nShorten them.")).toBe("Shorten them.");
+    expect(mark(rule + "\nDo not change them.")).toBeUndefined();
+    expect(mark(rule + "\nCheck the data keys.\nFix them.")).toBeUndefined();
+    expect(mark(rule + "\n## Acceptance criteria\n- " + followUp)).toBeUndefined();
+    expect(mark(rule + "\n## Out of scope\n- " + followUp)).toBeUndefined();
+  });
+
+  it("checks the end of a long list of motion names", () => {
+    const list = "Do not introduce " + "idle animations, ".repeat(10_000);
+    const ban = list + "or continuously repainting animations that tax the GPU.";
+    const mixed = list + "and retime the panel animation.";
+    expect(mark(ban)).toBeUndefined();
+    expect(isMotionWork(ban)).toBe(false);
+    expect(mark(mixed)).toBe(mixed);
+    expect(isMotionWork(mixed)).toBe(true);
+  });
+});
 
 describe("motionMark", () => {
   it.each([
@@ -172,6 +245,9 @@ describe("motionMark", () => {
     const long = "Keep the walk animation in step with every shelf, and the ".repeat(4000);
     const padded = "Fix the animation" + " ".repeat(200_000) + "on reload:";
     const colons = ": ".repeat(50_000) + "fix the animation:";
-    for (const line of [long, padded, colons]) expect(mark(line)).toBe(line.trim());
+    const punctuation = "Do not add animations" + ".".repeat(50_000) + "Fix the player camera.";
+    const nested = "The animation stays untouched, ".repeat(4000) + "retime the idle animation.";
+    for (const line of [long, padded, colons, punctuation, nested])
+      expect(mark(line)).toBe(line.trim());
   });
 });

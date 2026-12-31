@@ -1,7 +1,6 @@
 /**
- * Decides from plain wording whether visible motion is at stake. Criteria use
- * `isMotionWork` on their own text and stay strict. A ticket uses `motionMark`,
- * which also ignores lines that only protect or exclude something.
+ * Both criteria and briefs can forbid new motion without asking for it.
+ * Only briefs also have exclusions like a list under "Out of scope".
  */
 
 export const conditionalMotion =
@@ -16,9 +15,6 @@ const motion =
 const pattern = (source: string) => new RegExp(source, "iu");
 const namesMotion = pattern(`\\b${motion}\\b`);
 
-export const isMotionWork = (text: string) =>
-  !conditionalMotion.test(text) && !nonvisual.test(text) && namesMotion.test(text);
-
 // A line loses its mark only when all of its motion words sit inside something it
 // protects, and that something reads as a plain name such as "the walk animation".
 // Any wording these patterns don't recognise keeps the mark: a wrong mark costs the
@@ -26,7 +22,7 @@ export const isMotionWork = (text: string) =>
 const det =
   "(?:the|an?|all|any|each|every|both|existing|current|approved|its|their|our|this|that|these|those)";
 const ask =
-  "(?:add|adjust|animate|blend|bring|build|change|clean|correct|create|double|enable|finish|fix|give|improve|increase|let|loop|make|move|need|needs|overhaul|play|polish|port|raise|rebuild|redo|reduce|refine|refresh|remake|repair|replace|restore|retime|rework|rewrite|slow|smooth|speed|swap|sync|tighten|trim|tune|tweak|update|use|want)";
+  "(?:add|adjust|animate|blend|bring|build|change|clean|correct|create|double|enable|finish|fix|give|halve|improve|increase|let|loop|make|move|need|needs|overhaul|play|polish|port|raise|rebuild|redo|reduce|refine|refresh|remake|repair|replace|restore|retime|rework|rewrite|shorten|slow|smooth|speed|swap|sync|tighten|trim|tune|tweak|update|use|want)";
 const better =
   "(?:new|better|cleaner|extra|faster|fewer|improved|less|longer|more|quicker|shorter|slower|smoother|snappier|softer)";
 const grammar =
@@ -76,9 +72,11 @@ const labelled = pattern(`^${excluding}(?: ?:| [—–-]) (.+)$`);
 
 const starters =
   "(?:leave|leaving|keep|keeping|preserve|preserving|respect|do not|don['’]t|never|not|without|no)";
+// Match a punctuation run only from its start, even when no space follows.
+const sentenceBreak = /(?<![.;!?])[.;!?]+(?:\s+|$)/u;
 const pieceBreak = pattern(
   [
-    "[.;!?]+(?:\\s+|$)",
+    sentenceBreak.source,
     ":\\s+",
     "\\s[—–-]\\s",
     "[()]",
@@ -95,20 +93,20 @@ const leadIn = /^(?:(?:please|make sure|ensure|check|and)(?: that)? )+/iu;
  * Whether every entry of a protected list that mentions motion is a plain name.
  * `first` and `last` say how much the entries next to the protecting words may hold.
  */
-const onlyNames = (list: string, first = shortName, last = shortName) =>
-  list.split(listBreak).every((entry, index, entries) => {
-    if (!namesMotion.test(entry)) return true;
+function onlyNames(list: string, first = shortName, last = shortName) {
+  // "Walk and idle animations" shares one noun. Remember whether an earlier
+  // entry asks for work ("blend the walk") without rescanning the whole prefix.
+  let plainPrefix = true;
+  return list.split(listBreak).every((entry, index, entries) => {
+    if (!namesMotion.test(entry)) {
+      plainPrefix &&= otherName.test(entry + " ");
+      return true;
+    }
     const name = index === 0 ? first : index === entries.length - 1 ? last : shortName;
     if (!name.test(entry) || (index > 0 && startsBetter.test(entry))) return false;
-    // "walk and idle animations" shares one noun, so a request before it, as in
-    // "blend the walk and idle animations", covers the whole list.
-    return (
-      startsWithDet.test(entry) ||
-      entries
-        .slice(0, index)
-        .every((other) => namesMotion.test(other) || otherName.test(other + " "))
-    );
+    return plainPrefix || startsWithDet.test(entry);
   });
+}
 /** As in a sentence. Entries that only commas join, as in "Reload animation, lights stay …", are no list. */
 const sentenceList = (list: string) =>
   onlyNames(list, longName) &&
@@ -127,10 +125,15 @@ function onlySubject(list: string, singular: boolean) {
   );
 }
 /** Whether nothing in this piece of a line asks for motion. */
-function onlyProtects(text: string): boolean {
+function onlyProtects(text: string, depth = 0): boolean {
   if (!namesMotion.test(text)) return true;
+  // A chain of nested qualifications is ambiguous. Bound the tail scans
+  // independently of how many plain names a protected list contains.
+  if (depth >= 8) return false;
   const piece = text.trim().replace(leadIn, "");
-  const rest = (tail = "") => onlyProtects(tail.replace(/^[ ,]*(?:(?:and|or) )?/iu, ""));
+  const rest = (tail = "") => onlyProtects(tail.replace(/^[ ,]*(?:(?:and|or) )?/iu, ""), depth + 1);
+  const additions = noAdditions.exec(piece)?.[1];
+  if (additions) return onlyProhibitsNewMotion(additions);
   const left = leaves.exec(piece);
   if (left && !mentionsRest.test(left[1]!.split(listBreak).slice(1).join(", ")))
     return onlyNames(left[1]!, longName) && rest(left[2]);
@@ -158,20 +161,79 @@ const plain = (line: string) =>
 const asksAgain = pattern(
   `(?<!\\b(?:not|don['’]t|never|to) )\\b(?:${ask} (?:(?:it|them)\\b|(?:this|that|these|those)(?= *(?:$|[,.;!])))|but (?:just |only )?${better}\\b)`,
 );
-function asksForMotion(line: string): boolean {
-  if (!isMotionWork(line)) return false;
-  const text = plain(line).replace(/ ?\([^()]*\)/gu, (aside) =>
-    namesMotion.test(aside) ? aside : "",
-  );
-  if (asksAgain.test(plain(line))) return true;
+
+// A ban on adding decorations can name longer style terms than a list of
+// existing clips. Keep those exceptions local and match each entry in full.
+const noAdditions =
+  /^(?:(?:do not|don['’]t|never) (?:add|introduce)|no (?:new|further|continuous(?:ly)?)) (.+)$/iu;
+const decoration =
+  /^(?:(?:decorative )?(?:glows?|badges?(?:\/emojis?)?|emojis?)|(?:hue )?gradients?|off-grid spacing)$/iu;
+const fontSize =
+  /^(?:arbitrary )?(?:one-off )?font sizes? outside (?:the )?(?:app['’]s )?type scale$/iu;
+const repainting = /^(?:continuously )?repainting animations?(?: that tax(?:es)? the GPU)?$/iu;
+const plainAnimation = /^(?:(?:decorative|idle|looping|continuous) )?animations?$/iu;
+
+function prohibitedAdditions(text: string) {
+  // A Markdown label can introduce the rule, but must not hide a request.
+  const colon = text.indexOf(": ");
+  if (colon >= 0 && namesMotion.test(text.slice(0, colon))) return;
+  const rule = (colon < 0 ? text : text.slice(colon + 2)).replace(leadIn, "").replace(/[.!]$/u, "");
+  return noAdditions.exec(rule)?.[1];
+}
+
+function onlyProhibitsNewMotion(list: string) {
+  const conjunction = joined.test(list);
+  return list.split(listBreak).every((entry, index) => {
+    if (!namesMotion.test(entry)) {
+      // A decoration can come on either side of the animation. An unknown
+      // multiword phrase could be a separate action ("reverse playback").
+      if (decoration.test(entry) || fontSize.test(entry)) return true;
+      if (/\b(?:it|them|ones)\b/iu.test(entry)) return false;
+      if (entry.includes(" ") && !startsWithDet.test(entry)) return false;
+      return otherName.test(entry.replaceAll("/", " ") + " ");
+    }
+    // A constraint like "no new wrist clipping" still needs visual proof.
+    if (!/\banimations?\b/iu.test(entry)) return false;
+    if (repainting.test(entry) || plainAnimation.test(entry)) return true;
+    if (index === 0) return longName.test(entry);
+    // After a conjunction a free modifier can be an imperative, as in
+    // "and halve animation speed". Accept only clearly named animations.
+    return conjunction && startsWithDet.test(entry) && shortName.test(entry);
+  });
+}
+
+type MotionIntent = "request" | "prohibition" | undefined;
+
+function motionIntent(
+  line: string,
+  scope: "criterion" | "brief",
+  followsBan = false,
+): MotionIntent {
+  if (conditionalMotion.test(line) || nonvisual.test(line)) return;
+  const named = namesMotion.test(line);
+  if (!named && !followsBan) return;
+  const words = plain(line);
+  if (asksAgain.test(words)) return "request";
+  if (!named) return;
+  const additions = prohibitedAdditions(words);
+  if (additions) return onlyProhibitsNewMotion(additions) ? "prohibition" : "request";
+  if (scope === "criterion") return "request";
+
+  const text = words.replace(/ ?\([^()]*\)/gu, (aside) => (namesMotion.test(aside) ? aside : ""));
   const inside = labelled.exec(text)?.[1];
   if (inside !== undefined) {
-    const [list = "", ...after] = inside.split(/[.;!?]+(?:\s+|$)/u);
+    const [list = "", ...after] = inside.split(sentenceBreak);
     const protectedList = list.replace(startsBetter, "").trim();
-    if (onlyNames(protectedList, longName)) return after.some((part) => asksForMotion(part));
+    if (onlyNames(protectedList, longName)) {
+      return after.some((part) => motionIntent(part, scope) === "request") ? "request" : undefined;
+    }
   }
-  return !text.split(pieceBreak).every(onlyProtects);
+  return text.split(pieceBreak).every((piece) => onlyProtects(piece)) ? undefined : "request";
 }
+
+/** A criterion stands on its own, even under a ticket's exclusion heading. */
+export const isMotionWork = (text: string) => motionIntent(text, "criterion") === "request";
+
 /** Whether a heading or label says that everything under it is left alone. */
 function excludesList(line: string) {
   const label = plain(line).replace(/:$/u, "").trim();
@@ -192,7 +254,8 @@ function excludesList(line: string) {
  */
 export function motionMark(title: string, description: string): string | undefined {
   if (documentsOnly.test(description)) return undefined;
-  if (asksForMotion(title)) return title.trim();
+  let intent = motionIntent(title, "brief");
+  if (intent === "request") return title.trim();
   // The level of the excluding heading we are under, if any.
   let section: number | null = null;
   // The indent of the excluding label whose list we are in, or -1 when it is not itself a list line.
@@ -200,6 +263,10 @@ export function motionMark(title: string, description: string): string | undefin
   for (const line of description.split(/\r?\n/u)) {
     const text = line.trim();
     if (!text) continue;
+    // "Retime them" can refer to the rule on the previous line. Don't carry
+    // that context through an unrelated instruction or an excluded list.
+    const followsBan = intent === "prohibition";
+    intent = undefined;
     if (/^(?:#+\s*)?acceptance(?: criteria)?\s*:?$/iu.test(text)) return undefined;
     const heading = /^ {0,3}(#{1,6})\s+(.*)$/u.exec(line);
     if (heading) {
@@ -214,8 +281,12 @@ export function motionMark(title: string, description: string): string | undefin
     if (list !== null && indent > list && (listed || indent > 0)) continue;
     list = null;
     const label = /:(?:\*\*|__)?$|^(?:(?:[-*+]|\d+[.)])\s+)?(\*\*|__).+\1$/u.test(text);
-    if (label && excludesList(text)) list = listed ? indent : -1;
-    else if (asksForMotion(text)) return text;
+    if (label && excludesList(text)) {
+      list = listed ? indent : -1;
+      continue;
+    }
+    intent = motionIntent(text, "brief", followsBan);
+    if (intent === "request") return text;
   }
   return undefined;
 }

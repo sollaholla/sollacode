@@ -17,6 +17,7 @@ import { createComposerDraftContentActions } from "./composerDraft/composerDraft
 import { deriveEffectiveComposerModelState } from "./composerDraft/composerDraftModelSelection";
 import {
   composerDebouncedStorage,
+  createComposerDraftStorage,
   hydrateImagesFromPersisted,
   mergePersistedComposerDraftStoreState,
   migratePersistedComposerDraftStoreState,
@@ -27,6 +28,8 @@ import {
   COMPOSER_DRAFT_STORAGE_KEY,
   COMPOSER_DRAFT_STORAGE_VERSION,
   type ComposerDraftModelState,
+  type ComposerDraftStoreGet,
+  type ComposerDraftStoreSet,
   type ComposerDraftStoreState,
   type ComposerImageAttachment,
   type ComposerThreadDraftState,
@@ -38,6 +41,7 @@ import {
   EMPTY_COMPOSER_DRAFT_MODEL_STATE,
   EMPTY_THREAD_DRAFT,
   type EffectiveComposerModelState,
+  type PersistedComposerDraftStoreState,
   PersistedComposerImageAttachment,
   type ProjectDraftSession,
   createEmptyThreadDraft,
@@ -67,33 +71,37 @@ export type {
   ProjectDraftSession,
 };
 
-const composerDraftStore = create<ComposerDraftStoreState>()(
-  persist(
-    (setBase, get) => {
-      const set = setBase;
+function createDraftState(
+  set: ComposerDraftStoreSet,
+  get: ComposerDraftStoreGet,
+): ComposerDraftStoreState {
+  return {
+    draftsByThreadKey: {},
+    draftThreadsByThreadKey: {},
+    logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+    stickyModelSelectionByProvider: {},
+    stickyActiveProvider: null,
+    ...createComposerDraftSessionActions(set, get),
+    ...createComposerDraftContentActions(set, get),
+  };
+}
 
-      return {
-        draftsByThreadKey: {},
-        draftThreadsByThreadKey: {},
-        logicalProjectDraftThreadKeyByLogicalProjectKey: {},
-        stickyModelSelectionByProvider: {},
-        stickyActiveProvider: null,
-        ...createComposerDraftSessionActions(set, get),
-        ...createComposerDraftContentActions(set, get),
-      };
-    },
-    {
-      name: COMPOSER_DRAFT_STORAGE_KEY,
-      version: COMPOSER_DRAFT_STORAGE_VERSION,
-      storage: createJSONStorage(() => composerDebouncedStorage),
-      migrate: migratePersistedComposerDraftStoreState,
-      partialize: partializeComposerDraftStoreState,
-      merge: mergePersistedComposerDraftStoreState,
-    },
-  ),
+// Save confirmations update subscribers through Zustand's original setter. Going through
+// persist again would enqueue another write for the same files, even on a no-op update.
+export const useComposerDraftStore = create<ComposerDraftStoreState>()<
+  [["zustand/persist", PersistedComposerDraftStoreState]]
+>((setInMemory, get, api) =>
+  persist(createDraftState, {
+    name: COMPOSER_DRAFT_STORAGE_KEY,
+    version: COMPOSER_DRAFT_STORAGE_VERSION,
+    storage: createJSONStorage<PersistedComposerDraftStoreState>(() =>
+      createComposerDraftStorage(setInMemory, get),
+    ),
+    migrate: migratePersistedComposerDraftStoreState,
+    partialize: partializeComposerDraftStoreState,
+    merge: mergePersistedComposerDraftStoreState,
+  })(setInMemory, get, api),
 );
-
-export const useComposerDraftStore = composerDraftStore;
 
 export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): void {
   useComposerDraftStore.setState((state) => {

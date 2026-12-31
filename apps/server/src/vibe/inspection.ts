@@ -41,7 +41,7 @@ export const Observation = Schema.Struct({
   noVisibleChange: Schema.optionalKey(
     Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(300)).annotate({
       description:
-        "Why nothing visible changes for this criterion. Replaces footage only where status shows a motionMark and the criterion itself names no visible motion. The Reviewer checks it against the diff.",
+        "Why nothing visible changes for this criterion. Can replace footage inherited from a motionMark only if the criterion itself does not request motion and has no motion record. The Reviewer checks it against the diff.",
     }),
   ),
   ask: Schema.optionalKey(
@@ -493,7 +493,7 @@ export function recordChecks(
           return issue(
             FOOTAGE_NEEDED +
               (check.noVisibleChange
-                ? " noVisibleChange cannot replace footage here, because this check names visible motion or already has a motion record. Only an owner waiver can."
+                ? " noVisibleChange cannot replace footage here, because this check requests visible motion or already has a motion record. Only an owner waiver can."
                 : ""),
           );
         if (check.kind === "motion" && !inherits) return issue(FOOTAGE_NEEDED);
@@ -573,7 +573,7 @@ export function recordChecks(
   return next;
 }
 const MOTION_OPTIONS =
-  "This line makes player footage the default for every check. Record kind motion with footage. If nothing visible changes for a criterion that names no visible motion itself, record static or behavior evidence with a specific reason in noVisibleChange. The Reviewer checks that reason against the diff.";
+  "This line makes player footage the default for every check. Record kind motion with footage. If nothing visible changes and the criterion neither requests motion nor has a motion record, record static or behavior evidence with a specific reason in noVisibleChange. The Reviewer checks that reason against the diff.";
 /** `cards` is required so a waiver the owner took back can never hold a hand-in open. */
 export function inspectionStatus(
   state: Inspection,
