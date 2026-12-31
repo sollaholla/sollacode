@@ -7,7 +7,7 @@ import {
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
-import { resolveStorage } from "~/lib/storage";
+import { createSafeLocalStorage } from "~/lib/storage";
 
 import type { CodeLanguageId } from "./languageRegistry";
 
@@ -601,9 +601,7 @@ export const useCodeIdeStore = create<CodeIdeStoreState>()(
           recentExternalFoldersByEnvId: raw.recentExternalFoldersByEnvId ?? {},
         };
       },
-      storage: createJSONStorage(() =>
-        resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
-      ),
+      storage: createJSONStorage(createSafeLocalStorage),
       partialize: (state) => ({
         byThreadKey: state.byThreadKey,
         breakpointsByWorkspaceKey: state.breakpointsByWorkspaceKey,

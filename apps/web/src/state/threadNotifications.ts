@@ -5,9 +5,10 @@ import {
 } from "@t3tools/client-runtime/state/thread-notifications";
 import { useMemo } from "react";
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 
 import { environmentCatalog } from "../connection/catalog";
+import { createSafeLocalStorage } from "../lib/storage";
 import { environmentThreadShells } from "./threads";
 import { vmAgentEnvironment } from "./vmAgents";
 
@@ -36,6 +37,7 @@ export const useNotificationDismissals = create<{
     }),
     {
       name: "solla-notification-dismissals",
+      storage: createJSONStorage(createSafeLocalStorage),
       partialize: (state) => ({ dismissed: state.dismissed }),
     },
   ),

@@ -70,13 +70,17 @@ import {
   useComposerDraftStore,
   DraftId,
 } from "./composerDraftStore";
-import { removeLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorage";
+import { PersistedComposerDraftStoreStorage } from "./composerDraft/composerDraftTypes";
 import {
   INLINE_TERMINAL_CONTEXT_PLACEHOLDER,
   insertInlineTerminalContextPlaceholder,
   type TerminalContextDraft,
 } from "./lib/terminalContext";
 import { createDebouncedStorage } from "./lib/storage";
+
+const decodeStoredDrafts = Schema.decodeSync(
+  Schema.fromJsonString(PersistedComposerDraftStoreStorage),
+);
 
 function makeImage(input: {
   id: string;
@@ -301,62 +305,6 @@ describe("composerDraftStore clearComposerContent", () => {
     const draft = draftFor(threadId, TEST_ENVIRONMENT_ID);
     expect(draft).toBeUndefined();
     expect(revokeSpy).not.toHaveBeenCalledWith("blob:optimistic");
-  });
-});
-
-describe("composerDraftStore syncPersistedAttachments", () => {
-  const threadId = ThreadId.make("thread-sync-persisted");
-  const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);
-
-  beforeEach(() => {
-    removeLocalStorageItem(COMPOSER_DRAFT_STORAGE_KEY);
-    useComposerDraftStore.setState({
-      draftsByThreadKey: {},
-      draftThreadsByThreadKey: {},
-      logicalProjectDraftThreadKeyByLogicalProjectKey: {},
-      stickyModelSelectionByProvider: {},
-      stickyActiveProvider: null,
-    });
-  });
-
-  afterEach(() => {
-    removeLocalStorageItem(COMPOSER_DRAFT_STORAGE_KEY);
-  });
-
-  it("treats malformed persisted draft storage as empty", async () => {
-    const image = makeImage({
-      id: "img-persisted",
-      previewUrl: "blob:persisted",
-    });
-    useComposerDraftStore.getState().addImage(threadRef, image);
-    setLocalStorageItem(
-      COMPOSER_DRAFT_STORAGE_KEY,
-      {
-        version: 2,
-        state: {
-          draftsByThreadId: {
-            [threadId]: {
-              attachments: "not-an-array",
-            },
-          },
-        },
-      },
-      Schema.Unknown,
-    );
-
-    useComposerDraftStore.getState().syncPersistedAttachments(threadRef, [
-      {
-        id: image.id,
-        name: image.name,
-        mimeType: image.mimeType,
-        sizeBytes: image.sizeBytes,
-        dataUrl: image.previewUrl,
-      },
-    ]);
-    await Promise.resolve();
-
-    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.persistedAttachments).toEqual([]);
-    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.nonPersistedImageIds).toEqual([image.id]);
   });
 });
 
@@ -1699,15 +1647,20 @@ describe("composerDraftStore runtime and interaction settings", () => {
 
 function createMockStorage() {
   const store = new Map<string, string>();
-  return {
+  const storage = {
+    full: false,
     getItem: vi.fn((name: string) => store.get(name) ?? null),
     setItem: vi.fn((name: string, value: string) => {
+      if (storage.full) {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
       store.set(name, value);
     }),
     removeItem: vi.fn((name: string) => {
       store.delete(name);
     }),
   };
+  return storage;
 }
 
 describe("createDebouncedStorage", () => {
@@ -1754,6 +1707,40 @@ describe("createDebouncedStorage", () => {
     expect(base.setItem).toHaveBeenCalledTimes(1);
     expect(base.setItem).toHaveBeenCalledWith("key", "v3");
   });
+
+  it.each(["timer", "flush"])(
+    "consumes a rejected %s write once and accepts the next edit",
+    (path) => {
+      const base = createMockStorage();
+      const storage = createDebouncedStorage(base);
+      const saved = vi.fn();
+      base.setItem("draft", "last good");
+      base.setItem("settings", "dark");
+      base.setItem.mockClear();
+      base.full = true;
+      storage.setItem("draft", "unsaved", saved);
+      vi.advanceTimersByTime(299);
+      expect(base.setItem).not.toHaveBeenCalled();
+      if (path === "timer") vi.advanceTimersByTime(1);
+      else storage.flush();
+      expect(base.setItem).toHaveBeenCalledTimes(1);
+      expect(saved).not.toHaveBeenCalled();
+      expect(base.getItem("draft")).toBe("last good");
+      expect(base.getItem("settings")).toBe("dark");
+      expect(base.removeItem).not.toHaveBeenCalled();
+
+      base.full = false;
+      storage.flush();
+      vi.advanceTimersByTime(3000);
+      expect(base.setItem).toHaveBeenCalledTimes(1);
+      storage.setItem("draft", "superseded", saved);
+      storage.setItem("draft", "latest", saved);
+      vi.advanceTimersByTime(300);
+      expect(base.setItem).toHaveBeenCalledTimes(2);
+      expect(base.getItem("draft")).toBe("latest");
+      expect(saved).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("removeItem cancels a pending setItem write", () => {
     const base = createMockStorage();
@@ -1812,6 +1799,235 @@ describe("createDebouncedStorage", () => {
     vi.advanceTimersByTime(300);
     expect(base.setItem).toHaveBeenCalledTimes(1);
     expect(base.setItem).toHaveBeenCalledWith("key", "v2");
+  });
+});
+
+describe("composer draft saves with limited browser storage", () => {
+  const thread = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("draft"));
+  const other = scopeThreadRef(OTHER_TEST_ENVIRONMENT_ID, thread.threadId);
+  const key = COMPOSER_DRAFT_STORAGE_KEY;
+  const image = makeImage({ id: "photo", previewUrl: "blob:photo" });
+  const attachment = {
+    id: image.id,
+    name: image.name,
+    mimeType: image.mimeType,
+    sizeBytes: image.sizeBytes,
+    dataUrl: "data:image/png;base64,AQEBAQ==",
+  };
+
+  async function openStore(initialDraft?: string) {
+    vi.resetModules();
+    const storage = createMockStorage();
+    if (initialDraft) {
+      storage.setItem(key, initialDraft);
+      storage.setItem.mockClear();
+      storage.full = true;
+    }
+    const listeners = new Map<string, () => void>();
+    vi.stubGlobal("localStorage", storage);
+    vi.stubGlobal("window", {
+      localStorage: storage,
+      addEventListener: (event: string, listener: () => void) => listeners.set(event, listener),
+    });
+    const { useComposerDraftStore: store, clearComposerDraftsEnvironment: clearEnvironment } =
+      await import("./composerDraftStore");
+    return { store, actions: store.getState(), storage, listeners, clearEnvironment };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("safely flushes pending saves on departure and environment removal without retrying", async () => {
+    const initialDraft = JSON.stringify({
+      version: 8,
+      state: {
+        draftsByThreadKey: { [scopedThreadKey(thread)]: { prompt: "saved", attachments: [] } },
+      },
+    });
+    const { actions, storage, listeners, clearEnvironment } = await openStore(initialDraft);
+    expect(actions.getComposerDraft(thread)?.prompt).toBe("saved");
+    for (const event of ["pagehide", "beforeunload"]) {
+      actions.setPrompt(thread, event);
+      listeners.get(event)!();
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+      listeners.get(event)!();
+      vi.advanceTimersByTime(3000);
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+      storage.setItem.mockClear();
+    }
+    actions.setPrompt(other, "also editable");
+    clearEnvironment(TEST_ENVIRONMENT_ID);
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(3000);
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    expect(actions.getComposerDraft(thread)).toBeNull();
+    expect(actions.getComposerDraft(other)?.prompt).toBe("also editable");
+    expect(storage.getItem(key)).toBe(initialDraft);
+  });
+
+  it("keeps the live file across threads and confirms its new bytes on a text-only save", async () => {
+    const { store, actions, storage } = await openStore();
+    storage.setItem("settings", "dark");
+    const previous = { ...attachment, dataUrl: "data:image/png;base64,AgICAg==" };
+    actions.addImage(thread, makeImage({ id: image.id, previewUrl: "blob:previous" }));
+    actions.syncPersistedAttachments(thread, [previous]);
+    await Promise.resolve();
+    expect(actions.getComposerDraft(thread)?.persistedAttachments).toEqual([previous]);
+    const lastGood = storage.getItem(key);
+    expect(lastGood).toContain(previous.dataUrl);
+    storage.setItem.mockClear();
+    storage.full = true;
+
+    actions.removeImage(thread, image.id);
+    actions.addImage(thread, image);
+    actions.syncPersistedAttachments(thread, [attachment]);
+    expect(actions.getComposerDraft(thread)?.persistedAttachments).toEqual([]);
+    await Promise.resolve();
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(3000);
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+
+    actions.setPrompt(thread, "still typing");
+    vi.advanceTimersByTime(300);
+    actions.setPrompt(other, "switch chats");
+    vi.advanceTimersByTime(300);
+    expect(storage.setItem).toHaveBeenCalledTimes(3);
+    expect(actions.getComposerDraft(thread)).toMatchObject({
+      prompt: "still typing",
+      nonPersistedImageIds: [image.id],
+      persistedAttachments: [],
+    });
+    expect(actions.getComposerDraft(thread)?.images[0]?.file).toBe(image.file);
+    expect(actions.getComposerDraft(thread)?.images[0]?.previewUrl).toBe(image.previewUrl);
+    expect(storage.getItem(key)).toBe(lastGood);
+    expect(storage.getItem("settings")).toBe("dark");
+    expect(storage.removeItem).not.toHaveBeenCalled();
+
+    storage.full = false;
+    storage.getItem.mockReturnValueOnce(lastGood);
+    actions.setPrompt(thread, "stale readback");
+    vi.advanceTimersByTime(300);
+    expect(actions.getComposerDraft(thread)?.persistedAttachments).toEqual([]);
+    expect(actions.getComposerDraft(thread)?.nonPersistedImageIds).toEqual([image.id]);
+
+    actions.setPrompt(thread, "latest");
+    vi.advanceTimersByTime(300);
+    expect(actions.getComposerDraft(thread)).toMatchObject({
+      persistedAttachments: [attachment],
+      nonPersistedImageIds: [],
+    });
+    expect(actions.getComposerDraft(thread)?.images[0]?.file).toBe(image.file);
+    vi.advanceTimersByTime(3000);
+    expect(storage.setItem).toHaveBeenCalledTimes(5);
+    const saved = decodeStoredDrafts(storage.getItem(key)!);
+    expect(saved.version).toBe(8);
+    expect(saved.state.draftsByThreadKey[scopedThreadKey(thread)]).toEqual({
+      prompt: "latest",
+      attachments: [attachment],
+    });
+    await store.persist.rehydrate();
+    expect(actions.getComposerDraft(thread)?.images[0]?.previewUrl).toBe(attachment.dataUrl);
+    expect(actions.getComposerDraft(other)?.prompt).toBe("switch chats");
+  });
+
+  it("keeps the warning when a write cannot be verified, including malformed readback", async () => {
+    const { actions, storage, listeners } = await openStore();
+    actions.addImage(thread, image);
+    storage.getItem.mockReturnValueOnce('{"version":2,"state":{"attachments":"not-an-array"}}');
+    actions.syncPersistedAttachments(thread, [attachment]);
+    await Promise.resolve();
+    expect(actions.getComposerDraft(thread)?.persistedAttachments).toEqual([]);
+    expect(actions.getComposerDraft(thread)?.nonPersistedImageIds).toEqual([image.id]);
+
+    storage.getItem.mockImplementationOnce(() => {
+      throw new DOMException("Storage denied", "SecurityError");
+    });
+    actions.setPrompt(thread, "edited");
+    listeners.get("pagehide")!();
+    expect(actions.getComposerDraft(thread)?.nonPersistedImageIds).toEqual([image.id]);
+    actions.setPrompt(thread, "edited again");
+    listeners.get("beforeunload")!();
+    expect(actions.getComposerDraft(thread)?.persistedAttachments).toEqual([attachment]);
+    expect(actions.getComposerDraft(thread)?.nonPersistedImageIds).toEqual([]);
+    vi.advanceTimersByTime(3000);
+    expect(storage.setItem).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not revive removed files or cleared drafts when a later save succeeds", async () => {
+    const { actions, storage, store } = await openStore();
+    actions.setPrompt(thread, "old");
+    vi.advanceTimersByTime(300);
+    const lastGood = storage.getItem(key);
+    storage.full = true;
+    actions.addImage(thread, image);
+    actions.syncPersistedAttachments(thread, [attachment]);
+    await Promise.resolve();
+    actions.syncPersistedAttachments(thread, [attachment]);
+    actions.clearComposerContent(thread);
+    actions.setPrompt(other, "keep this");
+    actions.addImage(other, image);
+    actions.syncPersistedAttachments(other, [attachment]);
+    actions.removeImage(other, image.id);
+    await Promise.resolve();
+    expect(storage.setItem).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(300);
+    expect(storage.getItem(key)).toBe(lastGood);
+    expect(actions.getComposerDraft(thread)).toBeNull();
+
+    storage.full = false;
+    actions.setPrompt(other, "keep this edit");
+    vi.advanceTimersByTime(300);
+    await store.persist.rehydrate();
+    expect(actions.getComposerDraft(thread)).toBeNull();
+    expect(actions.getComposerDraft(other)).toMatchObject({
+      prompt: "keep this edit",
+      images: [],
+      nonPersistedImageIds: [],
+      persistedAttachments: [],
+    });
+    expect(storage.getItem(key)).not.toContain(attachment.dataUrl);
+    expect(storage.setItem).toHaveBeenCalledTimes(4);
+  });
+
+  it("saves only the retained voice note after cutting images during a failed save", async () => {
+    const { actions, storage, store } = await openStore();
+    const note = {
+      type: "audio" as const,
+      id: "voice",
+      name: "note.m4a",
+      mimeType: "audio/mp4",
+      sizeBytes: 3,
+      durationMs: 500,
+    };
+    storage.full = true;
+    actions.addImages(thread, [
+      image,
+      {
+        ...note,
+        previewUrl: "blob:voice",
+        file: new File(["abc"], note.name, { type: note.mimeType }),
+      },
+    ]);
+    actions.syncPersistedAttachments(thread, [
+      attachment,
+      { ...note, dataUrl: "data:audio/mp4;base64,YWJj" },
+    ]);
+    await Promise.resolve();
+    expect(actions.getComposerDraft(thread)?.nonPersistedImageIds).toEqual([image.id, note.id]);
+    actions.clearComposerPromptAndImages(thread);
+    storage.full = false;
+    vi.advanceTimersByTime(300);
+    expect(actions.getComposerDraft(thread)?.nonPersistedImageIds).toEqual([]);
+    await store.persist.rehydrate();
+    expect(actions.getComposerDraft(thread)?.images).toMatchObject([note]);
+    expect(storage.getItem(key)).not.toContain(attachment.dataUrl);
   });
 });
 

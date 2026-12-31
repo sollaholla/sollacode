@@ -14,13 +14,11 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { type DeepMutable } from "effect/Types";
-import { getLocalStorageItem } from "../hooks/useLocalStorage";
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE } from "../types";
 import { ensureInlineTerminalContextPlaceholders } from "../lib/terminalContext";
-import { createDebouncedStorage } from "../lib/storage";
+import { createDebouncedStorage, isStateStorage } from "../lib/storage";
 import {
-  COMPOSER_DRAFT_STORAGE_KEY,
-  COMPOSER_DRAFT_STORAGE_VERSION,
+  type ComposerDraftStoreGet,
   type ComposerDraftStoreSet,
   type ComposerDraftStoreState,
   type ComposerImageAttachment,
@@ -31,7 +29,6 @@ import {
   type LegacyPersistedComposerDraftStoreState,
   type LegacyPersistedComposerThreadDraftState,
   type PersistedComposerDraftStoreState,
-  PersistedComposerDraftStoreStorage,
   type PersistedComposerImageAttachment,
   type PersistedComposerThreadDraftState,
   type PersistedDraftThreadState,
@@ -43,7 +40,6 @@ import {
   isRuntimeMode,
   normalizeLegacyComposerStorageKey,
   projectDraftKey,
-  shouldRemoveDraft,
 } from "./composerDraftTypes";
 import {
   compactModelSelectionByProvider,
@@ -57,32 +53,63 @@ import {
 
 const COMPOSER_PERSIST_DEBOUNCE_MS = 300;
 
-/**
- * Reading the `localStorage` property itself can throw `SecurityError` when
- * storage is blocked by policy or the page is a sandboxed iframe, and Node
- * ≥22 defines a methodless `localStorage` global unless `--localstorage-file`
- * is valid — so the read is guarded and the result is passed through
- * `createDebouncedStorage`, whose `resolveStorage` shape-check falls back to
- * memory storage for anything non-conforming.
- */
+// The property can throw under a storage policy. Only a usable browser store can
+// confirm attachments, even when the debounce helper falls back to memory.
 function readGuardedLocalStorage(): Storage | null {
   try {
-    return typeof localStorage !== "undefined" ? localStorage : null;
+    const storage = typeof localStorage !== "undefined" ? localStorage : null;
+    return isStateStorage(storage) ? storage : null;
   } catch {
     return null;
   }
 }
 
+const browserStorage = readGuardedLocalStorage();
 export const composerDebouncedStorage = createDebouncedStorage(
-  readGuardedLocalStorage(),
+  browserStorage,
   COMPOSER_PERSIST_DEBOUNCE_MS,
 );
 
-// Flush pending composer draft writes before page unload to prevent data loss.
+// Mobile browsers can send pagehide without beforeunload. An idle flush is a no-op.
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-  window.addEventListener("beforeunload", () => {
-    composerDebouncedStorage.flush();
-  });
+  window.addEventListener("beforeunload", composerDebouncedStorage.flush);
+  window.addEventListener("pagehide", composerDebouncedStorage.flush);
+}
+
+/** Only the latest coalesced write can confirm its own snapshot of the draft files. */
+export function createComposerDraftStorage(
+  setInMemory: ComposerDraftStoreSet,
+  get: ComposerDraftStoreGet,
+) {
+  return {
+    ...composerDebouncedStorage,
+    setItem(name: string, value: string) {
+      const drafts = get().draftsByThreadKey;
+      composerDebouncedStorage.setItem(name, value, () => {
+        if (!browserStorage || get().draftsByThreadKey !== drafts) return;
+        if (!Object.values(drafts).some((draft) => draft.pendingAttachments?.length)) return;
+        try {
+          // Exact readback also excludes an older file with the same id and the memory fallback.
+          if (browserStorage.getItem(name) !== value) return;
+        } catch {
+          return;
+        }
+        const next = { ...drafts };
+        for (const [threadKey, draft] of Object.entries(drafts)) {
+          const attachments = draft.pendingAttachments;
+          if (!attachments?.length) continue;
+          const savedIds = new Set(attachments.map((attachment) => attachment.id));
+          next[threadKey] = {
+            ...draft,
+            persistedAttachments: attachments,
+            pendingAttachments: null,
+            nonPersistedImageIds: draft.nonPersistedImageIds.filter((id) => !savedIds.has(id)),
+          };
+        }
+        setInMemory({ draftsByThreadKey: next });
+      });
+    },
+  };
 }
 
 function normalizePersistedAttachment(value: unknown): PersistedComposerImageAttachment | null {
@@ -607,11 +634,12 @@ export function partializeComposerDraftStoreState(
     if (typeof threadKey !== "string" || threadKey.length === 0) {
       continue;
     }
+    const attachments = draft.pendingAttachments ?? draft.persistedAttachments;
     const hasModelData =
       Object.keys(draft.modelSelectionByProvider).length > 0 || draft.activeProvider !== null;
     if (
       draft.prompt.length === 0 &&
-      draft.persistedAttachments.length === 0 &&
+      attachments.length === 0 &&
       draft.terminalContexts.length === 0 &&
       draft.elementContexts.length === 0 &&
       draft.previewAnnotations.length === 0 &&
@@ -624,7 +652,7 @@ export function partializeComposerDraftStoreState(
     }
     const persistedDraft: DeepMutable<PersistedComposerThreadDraftState> = {
       prompt: draft.prompt,
-      attachments: draft.persistedAttachments,
+      attachments,
       ...(draft.terminalContexts.length > 0
         ? {
             terminalContexts: draft.terminalContexts.map((context) => ({
@@ -762,68 +790,6 @@ function normalizeCurrentPersistedComposerDraftStoreState(
   };
 }
 
-function readPersistedAttachmentIdsFromStorage(threadKey: string): string[] {
-  if (threadKey.length === 0) {
-    return [];
-  }
-  try {
-    const persisted = getLocalStorageItem(
-      COMPOSER_DRAFT_STORAGE_KEY,
-      PersistedComposerDraftStoreStorage,
-    );
-    if (!persisted || persisted.version !== COMPOSER_DRAFT_STORAGE_VERSION) {
-      return [];
-    }
-    return (persisted.state.draftsByThreadKey[threadKey]?.attachments ?? []).map(
-      (attachment) => attachment.id,
-    );
-  } catch {
-    return [];
-  }
-}
-
-export function verifyPersistedAttachments(
-  threadKey: string,
-  attachments: PersistedComposerImageAttachment[],
-  set: ComposerDraftStoreSet,
-): void {
-  let persistedIdSet = new Set<string>();
-  try {
-    composerDebouncedStorage.flush();
-    persistedIdSet = new Set(readPersistedAttachmentIdsFromStorage(threadKey));
-  } catch {
-    persistedIdSet = new Set();
-  }
-  set((state) => {
-    const current = state.draftsByThreadKey[threadKey];
-    if (!current) {
-      return state;
-    }
-    const imageIdSet = new Set(current.images.map((image) => image.id));
-    const persistedAttachments = attachments.filter(
-      (attachment) => imageIdSet.has(attachment.id) && persistedIdSet.has(attachment.id),
-    );
-    const nonPersistedImageIds: string[] = [];
-    for (const image of current.images) {
-      if (!persistedIdSet.has(image.id)) {
-        nonPersistedImageIds.push(image.id);
-      }
-    }
-    const nextDraft: ComposerThreadDraftState = {
-      ...current,
-      persistedAttachments,
-      nonPersistedImageIds,
-    };
-    const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
-    if (shouldRemoveDraft(nextDraft)) {
-      delete nextDraftsByThreadKey[threadKey];
-    } else {
-      nextDraftsByThreadKey[threadKey] = nextDraft;
-    }
-    return { draftsByThreadKey: nextDraftsByThreadKey };
-  });
-}
-
 function hydratePersistedComposerImageAttachment(
   attachment: PersistedComposerImageAttachment,
 ): File | null {
@@ -890,6 +856,7 @@ function toHydratedThreadDraft(
     prompt: persistedDraft.prompt,
     images: hydrateImagesFromPersisted(persistedDraft.attachments),
     nonPersistedImageIds: [],
+    pendingAttachments: null,
     persistedAttachments: [...persistedDraft.attachments],
     terminalContexts:
       persistedDraft.terminalContexts?.map((context) => ({

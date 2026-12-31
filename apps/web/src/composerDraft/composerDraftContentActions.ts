@@ -39,7 +39,7 @@ import {
   normalizeModelSelection,
   normalizeProviderDriverKind,
 } from "./composerDraftModelSelection";
-import { verifyPersistedAttachments } from "./composerDraftPersistence";
+import { composerDebouncedStorage } from "./composerDraftPersistence";
 
 export type ComposerDraftContentActions = Pick<
   ComposerDraftStoreState,
@@ -75,6 +75,15 @@ export type ComposerDraftContentActions = Pick<
   | "clearComposerContent"
   | "clearComposerPromptAndImages"
 >;
+
+function retainAttachments(draft: ComposerThreadDraftState, keep: (id: string) => boolean) {
+  return {
+    images: draft.images.filter((image) => keep(image.id)),
+    pendingAttachments: draft.pendingAttachments?.filter((file) => keep(file.id)) ?? null,
+    persistedAttachments: draft.persistedAttachments.filter((file) => keep(file.id)),
+    nonPersistedImageIds: draft.nonPersistedImageIds.filter(keep),
+  };
+}
 
 export function createComposerDraftContentActions(
   set: ComposerDraftStoreSet,
@@ -504,11 +513,7 @@ export function createComposerDraftContentActions(
         }
         const nextDraft: ComposerThreadDraftState = {
           ...current,
-          images: current.images.filter((image) => image.id !== imageId),
-          nonPersistedImageIds: current.nonPersistedImageIds.filter((id) => id !== imageId),
-          persistedAttachments: current.persistedAttachments.filter(
-            (attachment) => attachment.id !== imageId,
-          ),
+          ...retainAttachments(current, (id) => id !== imageId),
         };
         const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
         if (shouldRemoveDraft(nextDraft)) {
@@ -783,13 +788,7 @@ export function createComposerDraftContentActions(
         const nextDraft = {
           ...current,
           previewAnnotations,
-          images: current.images.filter((image) => image.id !== annotationId),
-          persistedAttachments: current.persistedAttachments.filter(
-            (image) => image.id !== annotationId,
-          ),
-          nonPersistedImageIds: current.nonPersistedImageIds.filter(
-            (imageId) => imageId !== annotationId,
-          ),
+          ...retainAttachments(current, (id) => id !== annotationId),
         };
         const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
         if (shouldRemoveDraft(nextDraft)) delete nextDraftsByThreadKey[threadKey];
@@ -856,8 +855,9 @@ export function createComposerDraftContentActions(
         }
         const nextDraft: ComposerThreadDraftState = {
           ...current,
+          pendingAttachments: null,
           persistedAttachments: [],
-          nonPersistedImageIds: [],
+          nonPersistedImageIds: current.images.map((image) => image.id),
         };
         const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
         if (shouldRemoveDraft(nextDraft)) {
@@ -873,30 +873,37 @@ export function createComposerDraftContentActions(
       if (!threadKey) {
         return;
       }
-      const attachmentIdSet = new Set(attachments.map((attachment) => attachment.id));
-      set((state) => {
-        const current = state.draftsByThreadKey[threadKey];
-        if (!current) {
-          return state;
-        }
-        const nextDraft: ComposerThreadDraftState = {
-          ...current,
-          // Stage attempted attachments so persist middleware can try writing them.
-          persistedAttachments: attachments,
-          nonPersistedImageIds: current.nonPersistedImageIds.filter(
-            (id) => !attachmentIdSet.has(id),
-          ),
-        };
-        const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
-        if (shouldRemoveDraft(nextDraft)) {
-          delete nextDraftsByThreadKey[threadKey];
-        } else {
-          nextDraftsByThreadKey[threadKey] = nextDraft;
-        }
-        return { draftsByThreadKey: nextDraftsByThreadKey };
-      });
+      const current = get().draftsByThreadKey[threadKey];
+      if (!current?.images.length) return;
+
+      // File reads can finish after a removal or another batch. Only stage live files,
+      // retaining any previous serialization for a file missing from this batch.
+      const byId = new Map(
+        (current.pendingAttachments ?? current.persistedAttachments).map((file) => [file.id, file]),
+      );
+      for (const file of attachments) byId.set(file.id, file);
+      const pendingAttachments = current.images.flatMap((image) => byId.get(image.id) ?? []);
+      const persistedAttachments = current.persistedAttachments.filter((file) =>
+        Equal.equals(file, byId.get(file.id)),
+      );
+      const savedIds = new Set(persistedAttachments.map((file) => file.id));
+      set((state) => ({
+        draftsByThreadKey: {
+          ...state.draftsByThreadKey,
+          [threadKey]: {
+            ...current,
+            pendingAttachments,
+            persistedAttachments,
+            nonPersistedImageIds: current.images
+              .filter((image) => !savedIds.has(image.id))
+              .map((image) => image.id),
+          },
+        },
+      }));
       Promise.resolve().then(() => {
-        verifyPersistedAttachments(threadKey, attachments, set);
+        if (get().draftsByThreadKey[threadKey]?.pendingAttachments === pendingAttachments) {
+          composerDebouncedStorage.flush();
+        }
       });
     },
     clearComposerContent: (threadRef) => {
@@ -914,6 +921,7 @@ export function createComposerDraftContentActions(
           prompt: "",
           images: [],
           nonPersistedImageIds: [],
+          pendingAttachments: null,
           persistedAttachments: [],
           terminalContexts: [],
           elementContexts: [],
@@ -949,13 +957,7 @@ export function createComposerDraftContentActions(
         const nextDraft: ComposerThreadDraftState = {
           ...current,
           prompt: ensureInlineTerminalContextPlaceholders("", current.terminalContexts.length),
-          images: retainedAudio,
-          nonPersistedImageIds: current.nonPersistedImageIds.filter((id) =>
-            retainedAudioIds.has(id),
-          ),
-          persistedAttachments: current.persistedAttachments.filter((attachment) =>
-            retainedAudioIds.has(attachment.id),
-          ),
+          ...retainAttachments(current, (id) => retainedAudioIds.has(id)),
         };
         const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
         if (shouldRemoveDraft(nextDraft)) {

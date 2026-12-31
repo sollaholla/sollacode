@@ -2,7 +2,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
-import { resolveStorage } from "./lib/storage";
+import { createSafeLocalStorage } from "./lib/storage";
 
 export interface VibeBoardLocation {
   readonly environmentId: EnvironmentId;
@@ -37,9 +37,7 @@ export const useVibeNavigationStore = create<VibeNavigationState>()(
     }),
     {
       name: "t3code:vibe-navigation:v1",
-      storage: createJSONStorage(() =>
-        resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
-      ),
+      storage: createJSONStorage(createSafeLocalStorage),
       partialize: (state) => ({
         lastBoard: state.lastBoard,
         snoozedShelfExpanded: state.snoozedShelfExpanded,
