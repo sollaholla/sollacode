@@ -188,25 +188,36 @@ function onlyProhibitsNewMotion(text: string) {
   });
 }
 
-function asksForMotion(line: string, scope: "criterion" | "brief"): boolean {
-  if (conditionalMotion.test(line) || nonvisual.test(line) || !namesMotion.test(line)) return false;
+type MotionIntent = "request" | "prohibition" | undefined;
+
+function motionIntent(
+  line: string,
+  scope: "criterion" | "brief",
+  followsBan = false,
+): MotionIntent {
+  if (conditionalMotion.test(line) || nonvisual.test(line)) return;
+  const named = namesMotion.test(line);
+  if (!named && !followsBan) return;
   const words = plain(line);
-  if (asksAgain.test(words)) return true;
-  if (onlyProhibitsNewMotion(words)) return false;
-  if (scope === "criterion") return true;
+  if (asksAgain.test(words)) return "request";
+  if (!named) return;
+  if (onlyProhibitsNewMotion(words)) return "prohibition";
+  if (scope === "criterion") return "request";
 
   const text = words.replace(/ ?\([^()]*\)/gu, (aside) => (namesMotion.test(aside) ? aside : ""));
   const inside = labelled.exec(text)?.[1];
   if (inside !== undefined) {
     const [list = "", ...after] = inside.split(sentenceBreak);
     const protectedList = list.replace(startsBetter, "").trim();
-    if (onlyNames(protectedList, longName)) return after.some((part) => asksForMotion(part, scope));
+    if (onlyNames(protectedList, longName)) {
+      return after.some((part) => motionIntent(part, scope) === "request") ? "request" : undefined;
+    }
   }
-  return !text.split(pieceBreak).every((piece) => onlyProtects(piece));
+  return text.split(pieceBreak).every((piece) => onlyProtects(piece)) ? undefined : "request";
 }
 
 /** A criterion stands on its own, even under a ticket's exclusion heading. */
-export const isMotionWork = (text: string) => asksForMotion(text, "criterion");
+export const isMotionWork = (text: string) => motionIntent(text, "criterion") === "request";
 
 /** Whether a heading or label says that everything under it is left alone. */
 function excludesList(line: string) {
@@ -228,7 +239,8 @@ function excludesList(line: string) {
  */
 export function motionMark(title: string, description: string): string | undefined {
   if (documentsOnly.test(description)) return undefined;
-  if (asksForMotion(title, "brief")) return title.trim();
+  let intent = motionIntent(title, "brief");
+  if (intent === "request") return title.trim();
   // The level of the excluding heading we are under, if any.
   let section: number | null = null;
   // The indent of the excluding label whose list we are in, or -1 when it is not itself a list line.
@@ -236,6 +248,10 @@ export function motionMark(title: string, description: string): string | undefin
   for (const line of description.split(/\r?\n/u)) {
     const text = line.trim();
     if (!text) continue;
+    // "Retime them" can refer to the rule on the previous line. Don't carry
+    // that context through an unrelated instruction or an excluded list.
+    const followsBan = intent === "prohibition";
+    intent = undefined;
     if (/^(?:#+\s*)?acceptance(?: criteria)?\s*:?$/iu.test(text)) return undefined;
     const heading = /^ {0,3}(#{1,6})\s+(.*)$/u.exec(line);
     if (heading) {
@@ -250,8 +266,12 @@ export function motionMark(title: string, description: string): string | undefin
     if (list !== null && indent > list && (listed || indent > 0)) continue;
     list = null;
     const label = /:(?:\*\*|__)?$|^(?:(?:[-*+]|\d+[.)])\s+)?(\*\*|__).+\1$/u.test(text);
-    if (label && excludesList(text)) list = listed ? indent : -1;
-    else if (asksForMotion(text, "brief")) return text;
+    if (label && excludesList(text)) {
+      list = listed ? indent : -1;
+      continue;
+    }
+    intent = motionIntent(text, "brief", followsBan);
+    if (intent === "request") return text;
   }
   return undefined;
 }

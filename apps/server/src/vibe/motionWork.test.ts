@@ -42,6 +42,17 @@ describe("prohibitions in briefs and criteria", () => {
     expect(isMotionWork("")).toBe(false);
   });
 
+  it("recognizes a pronoun referring to the ban on the previous line", () => {
+    const followUp = "Retime them.";
+    const mixed = rule + "\n" + followUp;
+    expect(mark(mixed)).toBe(followUp);
+    expect(isMotionWork(mixed)).toBe(true);
+    expect(mark(rule + "\nDo not change them.")).toBeUndefined();
+    expect(mark(rule + "\nCheck the data keys.\nFix them.")).toBeUndefined();
+    expect(mark(rule + "\n## Acceptance criteria\n- " + followUp)).toBeUndefined();
+    expect(mark(rule + "\n## Out of scope\n- " + followUp)).toBeUndefined();
+  });
+
   it("checks the end of a long list of motion names", () => {
     const list = "Do not introduce " + "idle animations, ".repeat(10_000);
     const ban = list + "or continuously repainting animations that tax the GPU.";
