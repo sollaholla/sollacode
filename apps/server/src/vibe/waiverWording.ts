@@ -30,11 +30,15 @@ const CONDITIONAL =
 const DEFERRED = /\b(?:after|before|later|yet|eventually)\b/iu;
 const REST = /\b(?:rest|remainder|remaining|everything else|other parts?)\b/iu;
 const REST_OF = /\b(?:rest|remainder|other parts?) of\b/iu;
-const PARTIAL = /\b(?:parts?|portion|only|partly|partial(?:ly)?|some|half)\b/iu;
+const PARTIAL =
+  /\b(?:parts?|portion|only|partly|partial(?:ly)?|some|half|alone|solely|just|exclusively|(?:limited|restricted|confined) to)\b/iu;
 const EXCLUSION = /^not\b|\b(?:except|excluding|excludes?|excluded|apart from|other than)\b/iu;
 const REQUIRED =
   /\b(?:must|mandatory|required|needs? to|has to|have to|in force|in scope|still (?:appl(?:y|ies)|counts?|needs?))\b/iu;
 const OTHER_CRITERIA = /^(?:all |the )?other criteria (?:still )?apply[.!;]*$/iu;
+/** Match the entire explanation so a qualification after it cannot get lost. */
+const AVAILABILITY =
+  /^(?:(?:the|our|this) )?(?:(?:test|target|build) )?(?:device|hardware|runner|host|machine|environment|server) (?:is|was|remains) (?:still |currently )?(?:offline|unavailable|not available|disconnected|down)[.!;]*$/iu;
 const CHECK_ORDER =
   /^(?:(?:please|still|also|then|and) )*(?:test|verify|check|prove|enforce|run)\s+/iu;
 /** A negation about coverage or skipping work limits the grant. Background like "no device" doesn't. */
@@ -129,6 +133,7 @@ export function optionWaivers(option: {
 }): ReadonlyArray<WordedWaiver> {
   const found = new Map<string, { verdict: Verdict; texts: string[] }>();
   const limits: string[] = [];
+  const runGrants = new Set<string>();
   let previousWaived = false;
   for (const sentence of [option.label, option.description].flatMap((text) =>
     sentencesOf(normalize(text)),
@@ -151,6 +156,7 @@ export function optionWaivers(option: {
     const retained =
       (negated || /\b(?:keep|retain|preserve|continue)\b/iu.test(sentence)) &&
       CHECK_SCOPE.test(sentence);
+    let verdict: Verdict | null;
     if (ids.length === 0) {
       if (OTHER_CRITERIA.test(sentence)) continue;
       if (waives && negated && !remainder) return [];
@@ -160,23 +166,32 @@ export function optionWaivers(option: {
         retained ||
         REQUIRED.test(sentence) ||
         (found.size > 0 && CHECK_ORDER.test(sentence))
-      )
+      ) {
         limits.push(sentence);
-      continue;
-    }
-    let verdict: Verdict | null;
-    if (waives) {
+        continue;
+      }
+      // Unexplained follow-ups can qualify a run-specific grant even after
+      // another "Waives C8." Keep them with the grants already made.
+      if (runGrants.size === 0 || AVAILABILITY.test(sentence)) continue;
+      ids.push(...runGrants);
+      verdict = null;
+    } else if (waives) {
       verdict = readSentence(sentence, ids);
+      if (verdict === "whole" && /\bfor this run[.!;]*$/iu.test(sentence)) {
+        for (const id of ids) runGrants.add(id);
+      }
       // "Does not waive the rest of C2" narrows a waiver; it does not refuse one.
       if (verdict === "refused" && negated && REST_OF.test(sentence)) verdict = null;
     } else if (limited) verdict = null;
     else if (retained || requiresCriterion(sentence)) verdict = "refused";
+    else if (ids.some((id) => runGrants.has(id))) verdict = null;
     else continue;
     for (const id of ids) {
       const entry = found.get(id);
       if (verdict === null) {
         if (entry) {
           if (entry.verdict === "whole") entry.verdict = "part";
+          if (entry.texts.length > 0) entry.texts.push(sentence);
         } else found.set(id, { verdict: "part", texts: [] });
         continue;
       }

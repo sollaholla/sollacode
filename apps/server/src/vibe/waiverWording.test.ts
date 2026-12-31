@@ -26,6 +26,14 @@ describe("optionWaivers", () => {
     [thisRun, "Waives the part of C8 about icon taps.", "C8:part"],
     [thisRun, "Waives C8 for icon taps, not for the keyboard.", "C8:part"],
     [thisRun, "Waives C8. Keyboard checks still apply.", "C8:part"],
+    [thisRun, "Waives C8. This is limited to icon taps.", "C8:part"],
+    [thisRun, "Waives C8. This applies to icon taps alone.", "C8:part"],
+    [thisRun, "Waives C8. This covers just icon taps.", "C8:part"],
+    [thisRun, "Waives C8. This is restricted to icon taps.", "C8:part"],
+    [thisRun, "Waives C8. This is confined to icon taps.", "C8:part"],
+    [thisRun, "Waives C8. This applies solely to icon taps.", "C8:part"],
+    [thisRun, "Waives C8. This covers icon taps exclusively.", "C8:part"],
+    ["Keep the taps", "Waives C8. This is limited to icon taps.", "C8:part"],
     [thisRun, "Waives C8. Do not skip keyboard checks.", "C8:part"],
     [thisRun, "Waives C8. This does not cover keyboard checks.", "C8:part"],
     [thisRun, "Waives C8. Don't omit screen reader testing.", "C8:part"],
@@ -52,6 +60,21 @@ describe("optionWaivers", () => {
     ["Keep the taps", "Waives the part of C2 about taps. It does not waive the rest.", "C2:part"],
   ])("reads %j / %j as %s", (label, description, expected) => {
     expect(read(label, description)).toBe(expected);
+  });
+
+  it.each([
+    "The exception concerns icon taps.",
+    "Icon taps are the extent of it.",
+    "C8 covers taps here.",
+    "The device is offline, so leave keyboard testing in place.",
+  ])("keeps an unfamiliar qualification on the run-specific grant: %s", (limit) => {
+    const [run, separate] = optionWaivers({
+      label: thisRun,
+      description: `Waives C8. ${limit} Waives C9.`,
+    });
+    expect(run).toMatchObject({ criterion: "C8", scope: "part" });
+    expect(run?.text).toContain(limit);
+    expect(separate).toEqual({ criterion: "C9", scope: "whole", text: "Waives C9." });
   });
 
   it.each([

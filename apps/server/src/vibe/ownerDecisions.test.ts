@@ -378,45 +378,50 @@ describe("owner decisions", () => {
     }).pipe(Effect.provide(layer())),
   );
 
-  it.effect.each(["Do not skip keyboard checks.", "This does not cover keyboard checks."])(
-    "requires keyboard evidence at hand-in for a C8 card saying %s",
-    (limit) =>
-      Effect.gen(function* () {
-        const { item, decisions, status, revision, check, record } = yield* answerRunCard(
-          `Waives C8. ${limit}`,
-        );
-        const cards = ownerCards(item, decisions);
-        const criteria = reviewCriteria(item);
-        assert.deepInclude(status.waives[0], { criterion: "C8", state: "part" });
-        assert.include(status.waives[0]!.text, limit);
-        const refused = record(item, check);
-        assert.include(String(refused), "waives only part");
-        assert.include(String(refused), limit);
+  it.effect.each([
+    "Do not skip keyboard checks.",
+    "This does not cover keyboard checks.",
+    "This is limited to icon taps.",
+    "This applies to icon taps alone.",
+    "This covers just icon taps.",
+    "The exception concerns icon taps.",
+  ])("requires keyboard evidence at hand-in for a C8 card saying %s", (limit) =>
+    Effect.gen(function* () {
+      const { item, decisions, status, revision, check, record } = yield* answerRunCard(
+        `Waives C8. ${limit}`,
+      );
+      const cards = ownerCards(item, decisions);
+      const criteria = reviewCriteria(item);
+      assert.deepInclude(status.waives[0], { criterion: "C8", state: "part" });
+      assert.include(status.waives[0]!.text, limit);
+      const refused = record(item, check);
+      assert.include(String(refused), "waives only part");
+      assert.include(String(refused), limit);
 
-        // A check recorded under the old whole reading must also fail revalidation.
-        const previous = record(item, check, {
-          ...cards,
-          waivers: cards.waivers.map((waiver) => ({ ...waiver, state: "whole" as const })),
-        });
-        if (typeof previous === "string") return assert.fail(previous);
-        assert.deepEqual(inspectionStatus(previous, revision, criteria, cards).missing, [
-          "C8 waiver no longer holds",
-        ]);
-        const keyboard = {
-          ...check,
-          status: "passed",
-          steps: "Focus the icon and press Enter",
-          observed: "The panel stayed closed after keyboard activation",
-          artifact: "icons.test.ts:12",
-        } as const;
-        assert.include(
-          String(record(item, { ...keyboard, observed: "All tests passed" })),
-          "distinct observed",
-        );
-        const checked = record(item, keyboard);
-        if (typeof checked === "string") return assert.fail(checked);
-        assert.isTrue(inspectionStatus(checked, revision, criteria, cards).ready);
-      }).pipe(Effect.provide(layer())),
+      // A check recorded under the old whole reading must also fail revalidation.
+      const previous = record(item, check, {
+        ...cards,
+        waivers: cards.waivers.map((waiver) => ({ ...waiver, state: "whole" as const })),
+      });
+      if (typeof previous === "string") return assert.fail(previous);
+      assert.deepEqual(inspectionStatus(previous, revision, criteria, cards).missing, [
+        "C8 waiver no longer holds",
+      ]);
+      const keyboard = {
+        ...check,
+        status: "passed",
+        steps: "Focus the icon and press Enter",
+        observed: "The panel stayed closed after keyboard activation",
+        artifact: "icons.test.ts:12",
+      } as const;
+      assert.include(
+        String(record(item, { ...keyboard, observed: "All tests passed" })),
+        "distinct observed",
+      );
+      const checked = record(item, keyboard);
+      if (typeof checked === "string") return assert.fail(checked);
+      assert.isTrue(inspectionStatus(checked, revision, criteria, cards).ready);
+    }).pipe(Effect.provide(layer())),
   );
 
   it.effect("keeps an answer on its own item and its own run", () =>
