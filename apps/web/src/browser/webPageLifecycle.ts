@@ -1,30 +1,35 @@
 import {
+  WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
   WEB_PAGE_LIFECYCLE_MAX_EVENTS,
   WEB_PAGE_LIFECYCLE_PATH,
   WebPageCheckpoint,
+  WebPageErrorKind,
   type WebPageLifecycleEvent,
   type WebPageMemorySample,
   type WebPageLifecycleReport,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { hasDynamicImportRecoveryQuery } from "../routes/-rootErrorRecovery.logic";
+import { errorField, webPageErrorDiagnostic } from "./webPageErrorDiagnostic";
 
 const STORAGE_KEY = "solla:web-page-lifecycle:v1";
 const MAX_CHECKPOINT_LENGTH = 2_048;
+const MAX_ERROR_REPORTS = 3;
 const decodeCheckpoint = Schema.decodeUnknownSync(Schema.fromJsonString(WebPageCheckpoint));
+const isErrorKind = Schema.is(WebPageErrorKind);
 
 type HistoryNavigation = EventTarget & {
   readonly currentEntry: { readonly index: number } | null;
 };
 
-let recordCurrentPage: ((event: WebPageLifecycleEvent) => void) | undefined;
+let recordCurrentPage: ((event: WebPageLifecycleEvent, error?: unknown) => void) | undefined;
 
 /** What the chat on screen holds; carried on every memory sample until the next chat opens. */
 let openThreadLoad: { readonly messages: number; readonly activities: number } | null = null;
 
-export function recordWebPageLifecycleEvent(event: WebPageLifecycleEvent): void {
+export function recordWebPageLifecycleEvent(event: WebPageLifecycleEvent, error?: unknown): void {
   if (event === "thread-open") openThreadLoad = null;
-  recordCurrentPage?.(event);
+  recordCurrentPage?.(event, error);
 }
 
 /** A chat finished its first load: remember its size, then record the event. */
@@ -110,6 +115,37 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
     navigationApi: historyNavigation !== undefined,
     events,
   };
+  const baseReport = {
+    page,
+    previous: null,
+    previousStorage: "none",
+    navigation: navigationKind(target),
+    standalone,
+    discarded: (document as Document & { wasDiscarded?: boolean }).wasDiscarded ?? null,
+    recoveryMarker: hasDynamicImportRecoveryQuery(target.location.href),
+  } satisfies WebPageLifecycleReport;
+  const sendReport = async (body: string) => {
+    try {
+      if (
+        !navigator.onLine ||
+        new TextEncoder().encode(body).byteLength > WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES
+      ) {
+        return false;
+      }
+      const response = await target.fetch(WEB_PAGE_LIFECYCLE_PATH, {
+        method: "POST",
+        body,
+        headers: { "content-type": "application/json" },
+        credentials: "same-origin",
+        keepalive: true,
+        referrerPolicy: "no-referrer",
+      });
+      return response.ok;
+    } catch {
+      // Reporting a failure must never cause another uncaught error or rejection.
+      return false;
+    }
+  };
   const persist = () => {
     let serialized = JSON.stringify(page);
     // Traversals carry more fields than ordinary events. Keep the newest
@@ -137,7 +173,25 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
     persist();
   };
   let splashDismissed = false;
-  const record = (kind: WebPageLifecycleEvent) => {
+  let errorAttempts = 0;
+  const record = (kind: WebPageLifecycleEvent, error?: unknown, event?: Event) => {
+    if (isErrorKind(kind)) {
+      const elapsed = elapsedMs();
+      page.lastError = webPageErrorDiagnostic(
+        kind,
+        elapsed,
+        target.location.pathname,
+        error,
+        event,
+      );
+      append({ kind, elapsedMs: elapsed });
+      // A failed storage write or a missing pagehide must not lose this report.
+      if (errorAttempts < MAX_ERROR_REPORTS && navigator.onLine) {
+        errorAttempts += 1;
+        void sendReport(JSON.stringify({ ...baseReport, phase: "error" }));
+      }
+      return;
+    }
     if (kind === "splash-dismissed") {
       if (splashDismissed) return;
       splashDismissed = true;
@@ -191,34 +245,25 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
       direction,
     });
   };
-  const onModuleError = () => record("module-error");
+  const onModuleError = (event: Event) => record("module-error", errorField(event, "payload"));
   const onScriptError = (event: Event) => {
-    const tagName = (event.target as Element | null)?.tagName;
     if ("message" in event) {
-      const message = typeof event.message === "string" ? event.message : "";
+      const message = errorField(event, "message");
       // Safari dispatches benign ResizeObserver loop notifications as window
       // error events; ignore them so `script-error` reflects real runtime bugs.
-      if (message.startsWith("ResizeObserver loop")) return;
-      record("script-error");
+      if (typeof message === "string" && message.startsWith("ResizeObserver loop")) return;
+      record("script-error", errorField(event, "error"), event);
       return;
     }
-    if (tagName === "SCRIPT") record("script-error");
+    if ((event.target as Element | null)?.tagName === "SCRIPT")
+      record("script-error", undefined, event);
   };
-  const onRejection = () => record("unhandled-rejection");
+  const onRejection = (event: Event) => record("unhandled-rejection", errorField(event, "reason"));
   const onOffline = () => record("offline");
 
   onVisibility();
   if (!navigator.onLine) onOffline();
 
-  const baseReport = {
-    page,
-    previous: null,
-    previousStorage: "none",
-    navigation: navigationKind(target),
-    standalone,
-    discarded: (document as Document & { wasDiscarded?: boolean }).wasDiscarded ?? null,
-    recoveryMarker: hasDynamicImportRecoveryQuery(target.location.href),
-  } satisfies WebPageLifecycleReport;
   const startupBody = JSON.stringify({
     ...baseReport,
     phase: "startup",
@@ -226,20 +271,6 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
     previousStorage: session ? "session" : previous ? "standalone" : "none",
   } satisfies WebPageLifecycleReport);
 
-  const sendReport = (body: string) => {
-    if (!navigator.onLine) return Promise.resolve(false);
-    return target
-      .fetch(WEB_PAGE_LIFECYCLE_PATH, {
-        method: "POST",
-        body,
-        headers: { "content-type": "application/json" },
-        credentials: "same-origin",
-        keepalive: true,
-        referrerPolicy: "no-referrer",
-      })
-      .then((response) => response.ok)
-      .catch(() => false);
-  };
   let attempts = 0;
   let sent = false;
   const reportStartup = () => {

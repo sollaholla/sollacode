@@ -136,6 +136,7 @@ import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
+import { recordServerTrace } from "./observability/serverTrace.test-fixture.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
 import * as ProjectSetupScriptRunner from "./project/ProjectSetupScriptRunner.ts";
@@ -1783,7 +1784,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
   it.effect("accepts bounded iOS page lifecycle reports from a paired browser", () =>
     Effect.gen(function* () {
-      yield* buildAppUnderTest();
+      const { records, traced } = yield* recordServerTrace;
+      yield* traced(buildAppUnderTest());
       const { cookie } = yield* bootstrapBrowserSession();
       const url = yield* getHttpServerUrl(WEB_PAGE_LIFECYCLE_PATH);
       const report = {
@@ -1802,6 +1804,50 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         body: jsonRequestBody(report),
       });
       assert.equal(accepted.status, 204);
+      const lastError = {
+        kind: "script-error",
+        elapsedMs: 12,
+        name: "QuotaExceededError",
+        message: "Storage quota exceeded",
+        route: "/$environmentId/$threadId",
+        frame: { bundle: "index.js", line: 7, column: 23 },
+      } as const;
+      const crash = {
+        ...report,
+        phase: "error",
+        page: { ...report.page, events: [{ kind: lastError.kind, elapsedMs: 12 }], lastError },
+      } satisfies WebPageLifecycleReport;
+      const immediate = yield* fetchEffect(url, {
+        method: "POST",
+        headers,
+        body: jsonRequestBody({
+          ...crash,
+          page: { ...crash.page, lastError: { ...lastError, stack: "private" } },
+        }),
+      });
+      assert.equal(immediate.status, 204);
+      for (const invalidField of [
+        { message: "private" },
+        { name: "x".repeat(49) },
+        { route: "/env/thread" },
+        { frame: { bundle: "/assets/index.js" } },
+        { frame: { bundle: "index.js", line: -1 } },
+      ]) {
+        const malformed = yield* fetchEffect(url, {
+          method: "POST",
+          headers,
+          body: jsonRequestBody({
+            ...crash,
+            page: { ...crash.page, lastError: { ...lastError, ...invalidField } },
+          }),
+        });
+        assert.equal(malformed.status, 400);
+      }
+      const tracedReports = records.flatMap(({ attributes }) => {
+        const value = attributes["web.page_lifecycle"];
+        return typeof value === "string" ? [JSON.parse(value)] : [];
+      });
+      assert.deepEqual(tracedReports, [report, crash]);
       const invalid = yield* fetchEffect(url, {
         method: "POST",
         headers,

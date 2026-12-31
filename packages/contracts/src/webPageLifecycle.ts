@@ -60,12 +60,99 @@ export const WebPageMemorySample = Schema.Struct({
 });
 export type WebPageMemorySample = typeof WebPageMemorySample.Type;
 
+export const WebPageErrorKind = WebPageLifecycleEvent.pick([
+  "route-error",
+  "module-error",
+  "script-error",
+  "unhandled-rejection",
+]);
+
+// Use the same closed vocabulary for fresh errors, recovered storage and server traces.
+export const WebPageErrorName = Schema.Literals([
+  "Error",
+  "TypeError",
+  "ReferenceError",
+  "RangeError",
+  "SyntaxError",
+  "URIError",
+  "AggregateError",
+  "DOMException",
+  "QuotaExceededError",
+  "SecurityError",
+  "InvalidStateError",
+  "DataCloneError",
+  "AbortError",
+  "TimeoutError",
+  "NetworkError",
+  "NotAllowedError",
+  "NotFoundError",
+  "ChunkLoadError",
+  "PrimaryEnvironmentRequestError",
+]);
+
+export const WebPageErrorBundle = Schema.Literals([
+  "index.js",
+  "main.js",
+  "app.js",
+  "vendor-react.js",
+  "vendor-effect.js",
+  "vendor-router.js",
+  "vendor-ui.js",
+  "other",
+]);
+const SourcePosition = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 999_999_999 }));
+
+export const WebPageErrorDiagnostic = Schema.Struct({
+  kind: WebPageErrorKind,
+  elapsedMs: EventElapsedMs,
+  name: WebPageErrorName,
+  message: Schema.Literals([
+    "Storage quota exceeded",
+    "Module load failed",
+    "Script load failed",
+    "Network request failed",
+    "Maximum call stack size exceeded",
+    "Maximum update depth exceeded",
+    "Too many re-renders",
+    "Cannot read properties of undefined",
+    "Cannot read properties of null",
+    "Not a function",
+    "Undefined variable",
+    "Unexpected token",
+    "Script error",
+    "Unknown error",
+  ]),
+  route: Schema.Literals([
+    "/",
+    "/pair",
+    "/settings",
+    "/orchestrator",
+    "/draft/$draftId",
+    "/$environmentId/$threadId",
+    "/agents/$agentId",
+    "/agents/$environmentId/$agentId",
+    "/vibe",
+    "/vibe/$environmentId/$projectId",
+    "/call/$environmentId/$callId",
+    "other",
+  ]),
+  frame: Schema.optionalKey(
+    Schema.Struct({
+      bundle: WebPageErrorBundle,
+      line: Schema.optionalKey(SourcePosition),
+      column: Schema.optionalKey(SourcePosition),
+    }),
+  ),
+});
+export type WebPageErrorDiagnostic = typeof WebPageErrorDiagnostic.Type;
+
 export const WebPageCheckpoint = Schema.Struct({
   version: Schema.String.check(Schema.isPattern(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/u)),
   startedAt: Schema.Int.check(Schema.isGreaterThan(0)),
   navigationApi: Schema.optionalKey(Schema.Boolean),
   /** Last observed state, even after the transition leaves the recent events. */
   lastPageState: Schema.optionalKey(Schema.Literals(["visible", "hidden", "pagehide", "cached"])),
+  lastError: Schema.optionalKey(WebPageErrorDiagnostic),
   events: Schema.Array(
     Schema.Union([
       Schema.Struct({ kind: WebPageLifecycleEvent, elapsedMs: EventElapsedMs }),
@@ -89,7 +176,7 @@ export const WebPageLifecycleReport = Schema.Struct({
   page: WebPageCheckpoint,
   previous: Schema.NullOr(WebPageCheckpoint),
   previousStorage: Schema.Literals(["session", "standalone", "none"]),
-  phase: Schema.optionalKey(Schema.Literals(["startup", "departure", "cache-restore"])),
+  phase: Schema.optionalKey(Schema.Literals(["startup", "departure", "cache-restore", "error"])),
   navigation: Schema.Literals(["navigate", "reload", "back_forward", "prerender", "unknown"]),
   standalone: Schema.Boolean,
   discarded: Schema.NullOr(Schema.Boolean),

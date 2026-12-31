@@ -469,7 +469,7 @@ function RootRouteErrorView({ error, reset }: ErrorComponentProps) {
   );
 
   useEffect(() => {
-    recordWebPageLifecycleEvent(dynamicImportFailure ? "module-error" : "route-error");
+    recordWebPageLifecycleEvent(dynamicImportFailure ? "module-error" : "route-error", error);
   }, [error, dynamicImportFailure]);
 
   useEffect(() => {
