@@ -37,6 +37,9 @@ const REQUIRED =
 const OTHER_CRITERIA = /^(?:all |the )?other criteria (?:still )?apply[.!;]*$/iu;
 const CHECK_ORDER =
   /^(?:(?:please|still|also|then|and) )*(?:test|verify|check|prove|enforce|run)\s+/iu;
+/** A negation about coverage or skipping work limits the grant. Background like "no device" doesn't. */
+const CHECK_SCOPE =
+  /\b(?:skip\w*|omit\w*|drop\w*|ignor\w*|exempt\w*|bypass\w*|cover\w*|includ\w*|extend\w*|appl(?:y|ies|ied)|optional|checks?|tests|testing|verify|verification|evidence)\b/iu;
 
 const LIST = String.raw`C\d+(?:(?:,\s*(?:and )?|\s+and\s+|\s*&\s*)C\d+)*`;
 const NOUN = String.raw`(?:(?:the )?(?:acceptance )?(?:criterion|criteria|checks?)\s+)?`;
@@ -125,7 +128,7 @@ export function optionWaivers(option: {
   readonly description: string;
 }): ReadonlyArray<WordedWaiver> {
   const found = new Map<string, { verdict: Verdict; texts: string[] }>();
-  let narrowed = false;
+  const limits: string[] = [];
   let previousWaived = false;
   for (const sentence of [option.label, option.description].flatMap((text) =>
     sentencesOf(normalize(text)),
@@ -144,21 +147,30 @@ export function optionWaivers(option: {
       REST.test(sentence) ||
       ((waives || ids.length > 0) && /\b(?:remains?|still)\b/iu.test(sentence));
     const limited = remainder || PARTIAL.test(sentence) || EXCLUSION.test(sentence);
+    const negated = NEGATED.test(sentence);
+    const retained =
+      (negated || /\b(?:keep|retain|preserve|continue)\b/iu.test(sentence)) &&
+      CHECK_SCOPE.test(sentence);
     if (ids.length === 0) {
       if (OTHER_CRITERIA.test(sentence)) continue;
-      if (waives && NEGATED.test(sentence) && !remainder) return [];
-      // A limit like "Keyboard checks still apply" need not repeat the ID.
-      if (limited || REQUIRED.test(sentence) || (found.size > 0 && CHECK_ORDER.test(sentence)))
-        narrowed = true;
+      if (waives && negated && !remainder) return [];
+      // Keep the restriction in the citation even when it doesn't repeat the ID.
+      if (
+        limited ||
+        retained ||
+        REQUIRED.test(sentence) ||
+        (found.size > 0 && CHECK_ORDER.test(sentence))
+      )
+        limits.push(sentence);
       continue;
     }
     let verdict: Verdict | null;
     if (waives) {
       verdict = readSentence(sentence, ids);
       // "Does not waive the rest of C2" narrows a waiver; it does not refuse one.
-      if (verdict === "refused" && NEGATED.test(sentence) && REST_OF.test(sentence)) verdict = null;
+      if (verdict === "refused" && negated && REST_OF.test(sentence)) verdict = null;
     } else if (limited) verdict = null;
-    else if (requiresCriterion(sentence)) verdict = "refused";
+    else if (retained || requiresCriterion(sentence)) verdict = "refused";
     else continue;
     for (const id of ids) {
       const entry = found.get(id);
@@ -177,14 +189,15 @@ export function optionWaivers(option: {
       else if (verdict === "part") entry.verdict = "part";
     }
   }
+  const restriction = limits.length ? " " + limits.join(" ") : "";
   return [...found].flatMap(([criterion, { verdict, texts }]) =>
     verdict === "refused" || texts.length === 0
       ? []
       : [
           {
             criterion,
-            scope: narrowed ? ("part" as const) : verdict,
-            text: texts.join(" "),
+            scope: restriction ? ("part" as const) : verdict,
+            text: texts.join(" ") + restriction,
           },
         ],
   );

@@ -14,7 +14,7 @@ import { VibeStoreLive } from "../persistence/Layers/VibeStore.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { VibeStore } from "../persistence/Services/VibeStore.ts";
-import { inspectionFor, inspectionStatus, recordChecks } from "./inspection.ts";
+import { inspectionFor, inspectionStatus, type Observation, recordChecks } from "./inspection.ts";
 import {
   applyOwnerInstruction,
   isOwnerAnswerCommand,
@@ -102,6 +102,50 @@ const waivers = Effect.gen(function* () {
   return ownerCards(yield* getItem(), yield* store.listOwnerDecisions(itemId)).waivers.map(
     ({ criterion, state }) => `${criterion}:${state}`,
   );
+});
+
+const answerRunCard = Effect.fn("test.answerRunCard")(function* (wording: string) {
+  const store = yield* setUp;
+  yield* store.saveItem({
+    ...(yield* getItem()),
+    description: "## Acceptance\n- C8: Icon taps and keyboard input leave the panel closed",
+    scheduleRunCount: 3,
+  });
+  const option = { label: "Waive C8 for this run (Recommended)", description: wording };
+  yield* ask("run", [option, fixTaps]);
+  yield* answer("run", option.label);
+  const item = yield* getItem();
+  const decisions = yield* store.listOwnerDecisions(itemId);
+  assert.strictEqual(decisions[0]!.scheduleRun, 3);
+  const [status] = ownerDecisionStatus(item, decisions);
+  assert.ok(status);
+  assert.strictEqual(status.waiver, `card:${decisions[0]!.decisionId}`);
+  const revision = "icons";
+  const check = {
+    criterion: "C8",
+    kind: "behavior",
+    status: "waived",
+    waiver: status.waiver,
+    expected: "Icon taps and keyboard input leave the panel closed",
+    risk: "Tapping or pressing Enter might open the panel",
+    steps: "Read the selected option for the icon check",
+    observed: "The card names the icon check for this run",
+    artifact: status.waiver,
+  } as const;
+  const record = (
+    target: typeof item,
+    observation: typeof Observation.Type,
+    cards = ownerCards(target, decisions),
+  ) =>
+    recordChecks(
+      inspectionFor(target),
+      { action: "record", revision, checks: [observation] },
+      revision,
+      reviewCriteria(target),
+      target.description,
+      cards,
+    );
+  return { item, decisions, status, revision, check, record };
 });
 
 describe("owner decisions", () => {
@@ -309,45 +353,10 @@ describe("owner decisions", () => {
 
   it.effect("accepts the whole C8 card from status only for the same item, wording and run", () =>
     Effect.gen(function* () {
-      const store = yield* setUp;
-      yield* store.saveItem({
-        ...(yield* getItem()),
-        description: "## Acceptance\n- C8: A tap on the icon does nothing",
-        scheduleRunCount: 3,
-      });
-      const option = { label: "Waive C8 for this run (Recommended)", description: "Waives C8." };
-      yield* ask("run", [option, fixTaps]);
-      yield* answer("run", option.label);
-      const item = yield* getItem();
-      const decisions = yield* store.listOwnerDecisions(itemId);
-      assert.strictEqual(decisions[0]!.scheduleRun, 3);
-      const [status] = ownerDecisionStatus(item, decisions);
-      assert.ok(status);
-      assert.strictEqual(status.waiver, `card:${decisions[0]!.decisionId}`);
+      const { item, decisions, status, revision, check, record } =
+        yield* answerRunCard("Waives C8.");
       assert.deepInclude(status.waives[0], { criterion: "C8", state: "whole" });
-
-      const revision = "icons";
-      const check = {
-        criterion: "C8",
-        kind: "behavior",
-        status: "waived",
-        waiver: status.waiver,
-        expected: "Icon taps leave the panel closed",
-        risk: "A tap might open the panel",
-        steps: "Read the selected icon tap option on the card",
-        observed: "The owner waived the icon tap check for this run",
-        artifact: status.waiver,
-      } as const;
-      const record = (target: typeof item) =>
-        recordChecks(
-          inspectionFor(target),
-          { action: "record", revision, checks: [check] },
-          revision,
-          reviewCriteria(target),
-          target.description,
-          ownerCards(target, decisions),
-        );
-      const recorded = record(item);
+      const recorded = record(item, check);
       if (typeof recorded === "string") return assert.fail(recorded);
       assert.deepInclude(recorded.records[0], check);
       // Recheck the saved citation at hand-in even if the revision itself has not changed.
@@ -359,14 +368,55 @@ describe("owner decisions", () => {
         { ...item, itemId: VibeItemId.make("beta") },
       ]) {
         assert.deepEqual(ownerDecisionStatus(other, decisions), []);
-        assert.include(String(record(other)), "No card");
+        assert.include(String(record(other, check)), "No card");
         assert.deepEqual(handIn(other).missing, ["C8 waiver no longer holds"]);
       }
       const changed = { ...item, description: "## Acceptance\n- C8: A tap opens the panel" };
       assert.strictEqual(ownerDecisionStatus(changed, decisions)[0]!.waives[0]!.state, "changed");
-      assert.include(String(record(changed)), "earlier wording");
+      assert.include(String(record(changed, check)), "earlier wording");
       assert.deepEqual(handIn(changed).missing, ["C8 waiver no longer holds"]);
     }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect.each(["Do not skip keyboard checks.", "This does not cover keyboard checks."])(
+    "requires keyboard evidence at hand-in for a C8 card saying %s",
+    (limit) =>
+      Effect.gen(function* () {
+        const { item, decisions, status, revision, check, record } = yield* answerRunCard(
+          `Waives C8. ${limit}`,
+        );
+        const cards = ownerCards(item, decisions);
+        const criteria = reviewCriteria(item);
+        assert.deepInclude(status.waives[0], { criterion: "C8", state: "part" });
+        assert.include(status.waives[0]!.text, limit);
+        const refused = record(item, check);
+        assert.include(String(refused), "waives only part");
+        assert.include(String(refused), limit);
+
+        // A check recorded under the old whole reading must also fail revalidation.
+        const previous = record(item, check, {
+          ...cards,
+          waivers: cards.waivers.map((waiver) => ({ ...waiver, state: "whole" as const })),
+        });
+        if (typeof previous === "string") return assert.fail(previous);
+        assert.deepEqual(inspectionStatus(previous, revision, criteria, cards).missing, [
+          "C8 waiver no longer holds",
+        ]);
+        const keyboard = {
+          ...check,
+          status: "passed",
+          steps: "Focus the icon and press Enter",
+          observed: "The panel stayed closed after keyboard activation",
+          artifact: "icons.test.ts:12",
+        } as const;
+        assert.include(
+          String(record(item, { ...keyboard, observed: "All tests passed" })),
+          "distinct observed",
+        );
+        const checked = record(item, keyboard);
+        if (typeof checked === "string") return assert.fail(checked);
+        assert.isTrue(inspectionStatus(checked, revision, criteria, cards).ready);
+      }).pipe(Effect.provide(layer())),
   );
 
   it.effect("keeps an answer on its own item and its own run", () =>
