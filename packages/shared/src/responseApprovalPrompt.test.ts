@@ -195,6 +195,8 @@ describe("extractResponseApprovalPrompt", () => {
     "Still needs your final say:",
     "**Still needs your go/no-go**:",
     "What still needs your second opinion:",
+    "Still needs your verification:",
+    "Still needs your review of the token policy:",
   ])("recognizes the action heading %s with or without details", (heading) => {
     expect(extractResponseApprovalPrompt(heading)?.kind).toBe("waiting-on-you");
     expect(hasResponseWaitingOnPerson(heading)).toBe(true);
@@ -219,6 +221,9 @@ describe("extractResponseApprovalPrompt", () => {
     "The draft needs your feedback from yesterday.",
     "The team still needs your help with the report.",
     "Still needs you to choose a date.",
+    "Needs your help choosing a time.",
+    "This needs your approval first.",
+    "Still needs you there at noon.",
   ])("keeps a qualified waiting sentence intact: %s", (text) => {
     expect(extractResponseApprovalPrompt(text)).toEqual({
       kind: "waiting-on-you",
@@ -255,6 +260,39 @@ describe("extractResponseApprovalPrompt", () => {
       expect(extractResponseApprovalPrompt(text)?.kind, text).toBe("waiting-on-you");
       expect(hasResponseWaitingOnPerson(text), text).toBe(true);
     }
+  });
+
+  it.each([
+    "What needs your review by 5:00 PM:",
+    "**What needs your review by 5:00 PM:**",
+    "## What still needs you today at 17:30 (Thu Dec 31)",
+    "Still needs your final say by 9:15am:",
+  ])("keeps the clock in %s out of the bullet preview", (heading) => {
+    const context = `${heading}\n- Billing.`;
+    expect(extractResponseApprovalPrompt(context)).toEqual({
+      kind: "waiting-on-you",
+      question: "- Billing.",
+      context,
+    });
+    expect(hasResponseWaitingOnPerson(context)).toBe(true);
+  });
+
+  it("keeps clock times in inline details after a timed heading", () => {
+    const context = "**What needs your review by 5:00 PM:** Confirm the 6:30 PM booking.";
+    expect(extractResponseApprovalPrompt(context)).toEqual({
+      kind: "waiting-on-you",
+      question: "Confirm the 6:30 PM booking.",
+      context,
+    });
+  });
+
+  it("allows a technical topic in the details of an action label", () => {
+    const context = "Still needs your final say: Rotate the API key today.";
+    expect(extractResponseApprovalPrompt(context)).toEqual({
+      kind: "waiting-on-you",
+      question: "Rotate the API key today.",
+      context,
+    });
   });
 
   it.each([
@@ -317,6 +355,15 @@ describe("extractResponseApprovalPrompt", () => {
     "This build still needs your token in the environment.",
     "Still needs your token in the environment.",
     "The API needs your verification token in the header.",
+    "Still needs your verification token in the header.",
+    "Still needs your token in the environment:",
+    "**Still needs your verification token in the header:**\n- Use the bearer scheme.",
+    "What still needs your API key in the environment:",
+    "Needs your verification token.",
+    "It still needs your verification token.",
+    "The task needs your verification-token in the header.",
+    "Still needs your verification access token.",
+    "This needs your verification API key.",
     "The example reads “What needs your eye today (Thu Dec 31):”",
     '"Still needs your review: check the terms."',
     "'Still needs your review: check the terms.'",
