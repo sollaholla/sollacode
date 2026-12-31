@@ -46,6 +46,13 @@ the ranking refreshes the next time the shortcut drawer opens. The control fades
 runs beneath it and returns to full opacity on hover or keyboard focus. When **Cut** is available, it
 stays in a separate protected space beside the emoji controls.
 
+## When browser storage is full
+
+You can keep typing and switch chats in the same tab. Your draft and attachments stay available
+there, and the next edit saves the latest draft if space is available. A warning on an image means
+the browser couldn't confirm it was saved. Until a save succeeds, reloading or closing the tab can
+lose recent edits or bring back an earlier draft.
+
 ## Move a draft to another chat
 
 When the composer contains prompt text or image attachments, a **Cut** button appears in its
