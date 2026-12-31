@@ -68,6 +68,25 @@ afterEach(() => {
 });
 
 describe("provider usage persistence", () => {
+  it("skips writes and notifications when a full ledger evicts only the replayed turn", async () => {
+    const storage = installStorage();
+    const store = await loadStore();
+    const { recordActivities } = store.getState();
+    const subscriber = vi.fn();
+    const unsubscribe = store.subscribe(subscriber);
+    recordActivities(
+      "codex",
+      Array.from({ length: MAX_LEDGER_TURNS }, (_, i) => activity(i + 1)),
+    );
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    expect(subscriber).toHaveBeenCalledTimes(1);
+
+    recordActivities("codex", [activity(0)]);
+    unsubscribe();
+    expect.soft(storage.setItem).toHaveBeenCalledTimes(1);
+    expect.soft(subscriber).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps recording and clearing in memory, then saves the latest state on an unchanged replay", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const storage = installStorage({
