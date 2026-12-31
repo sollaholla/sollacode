@@ -17,6 +17,8 @@ describe("optionWaivers", () => {
     [thisRun, "Waives C8. The test device is still offline.", "C8:whole"],
     [thisRun, "Waives C8. The test device is not available.", "C8:whole"],
     [thisRun, "Waives C8. Do not skip C9.", "C8:whole"],
+    [thisRun, "Waives C8. Do not skip keyboard checks or C9.", "C8:part"],
+    [thisRun, "Waives C8. This is limited to icon taps, as in C9.", "C8:part"],
     [thisRun, "Waives C8. C9 must hold.", "C8:whole"],
     [thisRun, "Waives C8. The other criteria still apply.", "C8:whole"],
     ["Continue", "Waives C8 for this run.", "C8:whole"],

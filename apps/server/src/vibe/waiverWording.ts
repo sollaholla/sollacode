@@ -156,17 +156,24 @@ export function optionWaivers(option: {
     const retained =
       (negated || /\b(?:keep|retain|preserve|continue)\b/iu.test(sentence)) &&
       CHECK_SCOPE.test(sentence);
+    const isRestriction =
+      limited ||
+      retained ||
+      REQUIRED.test(sentence) ||
+      (found.size > 0 && CHECK_ORDER.test(sentence));
+    // A reference to C9 doesn't make "keyboard checks or C9" solely about C9.
+    const mixed =
+      runGrants.size > 0 &&
+      ids.length > 0 &&
+      !waives &&
+      isRestriction &&
+      !NAMED_CHECKS_ONLY.test(sentence);
     let verdict: Verdict | null;
     if (ids.length === 0) {
       if (OTHER_CRITERIA.test(sentence)) continue;
       if (waives && negated && !remainder) return [];
       // Keep the restriction in the citation even when it doesn't repeat the ID.
-      if (
-        limited ||
-        retained ||
-        REQUIRED.test(sentence) ||
-        (found.size > 0 && CHECK_ORDER.test(sentence))
-      ) {
+      if (isRestriction) {
         limits.push(sentence);
         continue;
       }
@@ -184,11 +191,13 @@ export function optionWaivers(option: {
       if (verdict === "refused" && negated && REST_OF.test(sentence)) verdict = null;
     } else if (limited) verdict = null;
     else if (retained || requiresCriterion(sentence)) verdict = "refused";
-    else if (ids.some((id) => runGrants.has(id))) verdict = null;
+    else if (mixed || ids.some((id) => runGrants.has(id))) verdict = null;
     else continue;
-    for (const id of ids) {
+    // Keep the named verdict, but also narrow the earlier run grant.
+    const targets = mixed ? new Set([...ids, ...runGrants]) : ids;
+    for (const id of targets) {
       const entry = found.get(id);
-      if (verdict === null) {
+      if (verdict === null || (mixed && !ids.includes(id))) {
         if (entry) {
           if (entry.verdict === "whole") entry.verdict = "part";
           if (entry.texts.length > 0) entry.texts.push(sentence);
@@ -279,6 +288,15 @@ const DUE = String.raw`time\s+(?:for you\s+)?to|(?:needs|has|have|got|decided|be
 const ASKING = String.raw`(?:${ORDER}|\b(?:please|let's|should|must|${WISH}|${DUE})\s+(?:(?:please|now|also|just|actually|really|first)\s+)*)`;
 const RESULT = String.raw`(?:done|tested|verified|checked|fixed|met|enforced|working|passing|proven|finished|completed|covered|implemented|restored|reinstated)`;
 const HOLDS = String.raw`(?:holds?|works?|pass(?:es)?|appl(?:y|ies)|${RESULT})`;
+const NAMED_CHECKS_ONLY = new RegExp(
+  "^(?:" +
+    String.raw`(?:please )?(?:(?:do not|don't|never) (?:skip|omit|drop|ignore|bypass)|keep|retain) ${SUBJECT}` +
+    String.raw`|${CHECK_ORDER.source}${SUBJECT}` +
+    String.raw`|${SUBJECT} (?:still )?(?:(?:must|should) (?:still )?)?${HOLDS}` +
+    String.raw`|${SUBJECT} (?:is|are|remains?) (?:still )?(?:required|mandatory|in force|in scope)` +
+    ")[.!;]*$",
+  "iu",
+);
 /** Requests to do the criterion. These count when put politely as a question too. */
 const REQUESTED = [
   String.raw`${ASKING}(?:re-?)?(?:test|verify|check|prove|fix|do|build|hold|implement|enforce|meet|satisfy|finish|complete|restore|reinstate|cover|honou?r|require|address|tackle|(?:start )?work on|take care of|bring back|put back|go back to|return to|carry on with|continue with)(?:\s+(?:the work|work) (?:on|for))?\s+${SUBJECT}${ENDING}`,

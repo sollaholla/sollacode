@@ -380,6 +380,8 @@ describe("owner decisions", () => {
 
   it.effect.each([
     "Do not skip keyboard checks.",
+    "Do not skip keyboard checks or C9.",
+    "This is limited to icon taps, as in C9.",
     "This does not cover keyboard checks.",
     "This is limited to icon taps.",
     "This applies to icon taps alone.",
