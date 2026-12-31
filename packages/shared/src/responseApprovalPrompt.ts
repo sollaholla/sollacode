@@ -520,8 +520,9 @@ const WAITING_SCOPE = String.raw`(?:to|for|before|on|about|in|at|of|by|from|with
 const SHORT_LABEL = String.raw`[\p{L}\p{N}][\p{L}\p{N} '’/-]{0,63}`;
 // An open label can have modifiers before the technical noun. Stop checking at the label colon.
 const ACTION_LABEL = String.raw`(?![^:\n]{0,63}\b${CONFIG_ITEM})${SHORT_LABEL}`;
+const HEADING_PARENTHETICAL = String.raw`(?:\s*\([^()\n]{1,64}\))?`;
 /** Consume short qualifiers in a heading so its separator still introduces the preview. */
-const WAITING_HEADING_END = String.raw`(?:\s+${WAITING_TIME})?(?:\s+${WAITING_SCOPE}\s+${SHORT_LABEL})?(?:\s*\([^()\n]{1,64}\))?(?:\*\*|__)?(?=$|\s*[:–—-])`;
+const WAITING_HEADING_END = String.raw`(?:\s+${WAITING_TIME})?(?:\s+${WAITING_SCOPE}\s+${SHORT_LABEL})?${HEADING_PARENTHETICAL}(?:\*\*|__)?(?=$|\s*[:–—-])`;
 /** Where a waiting status ends: a separator, the sentence end, or a linking word. */
 const WAITING_STATUS_END = String.raw`(?:\*\*|__)?(?=$|\s*[:–—(\-]|[.,;?!](?:\s|$)|\s+(?:${WAITING_TIME}|${WAITING_SCOPE}|whether|if|so|and|since|because|once)\b)`;
 /**
@@ -542,8 +543,8 @@ const WAITING_ON_YOU_STATUS_RE = new RegExp(
     String.raw`what\s+(?:i|we)\s+(?:still\s+)?need\s+from\s+you(?:\s+(?:now|next|here))?(?:\*\*|__)?(?=$|\s*[:–—(\-]|[.,;?!](?:\s|$)|\s+(?:is|now|next|before|to)\b)|`,
     // "What still needs your eye today (Thu Dec 31):" or "Still needs you".
     String.raw`(?:what\s+)?(?:still\s+)?${NEEDS_YOU}${WAITING_HEADING_END}|`,
-    // Allow other short labels ("Still needs your final say:") only with an explicit colon.
-    String.raw`(?:what\s+)?still\s+needs\s+your\s+${ACTION_LABEL}(?:\*\*|__)?(?=\s*:)|`,
+    // Broader phrases like "What needs your final say" require a colon or a bold heading.
+    String.raw`(?:what\s+(?:still\s+)?|still\s+)needs\s+your\s+${ACTION_LABEL}${HEADING_PARENTHETICAL}(?:(?:\*\*|__)(?=$|\s*:)|(?=\s*:))|`,
     String.raw`(?:still\s+)?${NEEDS_YOU}(?:\*\*|__)?(?=[.,!?]?(?:\s|$))|`,
     String.raw`(?:this|it|the\s+(?:work|task))\s+(?:still\s+)?needs\s+(?:you\s+to\b|your\s+${OWED_BY_YOU}\b)(?:\*\*|__)?|`,
     // Explicit human-action lead-ins / labels ("Action needed from you:", "One decision for you", "Needs you:", "Your turn:")

@@ -182,6 +182,9 @@ describe("extractResponseApprovalPrompt", () => {
     "**What needs your eye today (Thu Dec 31):**",
     "**What still needs your attention:**",
     "**What needs your review:**",
+    "What needs your final say:",
+    "**What needs your careful review today (Thu Dec 31):**",
+    "**What needs your second opinion**",
     "**What still needs you:**",
     "## What needs you this week (Dec 28 to Jan 3)",
     "__What still needs your eyes here__",
@@ -265,6 +268,7 @@ describe("extractResponseApprovalPrompt", () => {
   it.each([
     "What needs your review by 5:00 PM:",
     "**What needs your review by 5:00 PM:**",
+    "What needs your second opinion by 5:00 PM:",
     "## What still needs you today at 17:30 (Thu Dec 31)",
     "Still needs your final say by 9:15am:",
   ])("keeps the clock in %s out of the bullet preview", (heading) => {
@@ -357,6 +361,9 @@ describe("extractResponseApprovalPrompt", () => {
     "The API needs your verification token in the header.",
     "Still needs your verification token in the header.",
     "Still needs your token in the environment:",
+    "What needs your token in the environment:",
+    "**What needs your verification token in the header:**",
+    "I checked what needs your final say: nothing is pending.",
     "**Still needs your verification token in the header:**\n- Use the bearer scheme.",
     "What still needs your API key in the environment:",
     "Needs your verification token.",

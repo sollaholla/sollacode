@@ -377,6 +377,7 @@ describe("ResponseApprovalReactor", () => {
 
   for (const heading of [
     "**What needs your eye today (Thu Dec 31):**",
+    "**What needs your careful review today (Thu Dec 31):**",
     "**Still needs your review:**",
   ]) {
     it.effect(`nudges once with the scheduled summary bullet under ${heading}`, () =>
