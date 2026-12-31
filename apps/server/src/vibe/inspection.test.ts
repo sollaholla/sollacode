@@ -194,13 +194,17 @@ describe("builder inspection", () => {
       noVisibleChange:
         "Only a lookup key in the region table changed. No components, styles or animation callbacks changed.",
     };
-    const recordAudit = (state: Inspection, changes: Partial<typeof Observation.Type> = {}) =>
+    const recordAudit = (
+      state: Inspection,
+      changes: Partial<typeof Observation.Type> = {},
+      brief = audit,
+    ) =>
       recordChecks(
         state,
         { action: "record", revision: "a", checks: [{ ...dataCheck, ...changes }] },
         "a",
-        auditCriteria,
-        audit.description,
+        reviewCriteria(brief),
+        brief.description,
         NO_OWNER_CARDS,
       );
 
@@ -217,6 +221,22 @@ describe("builder inspection", () => {
       expect(noVisibleChangeClaims(saved)).toContain(
         "- C8: " + JSON.stringify(dataCheck.noVisibleChange),
       );
+    });
+
+    it.each([
+      "halve animation speed",
+      "shorten animation timing",
+      "double animation speed",
+      "triple animation speed",
+      "reverse animations",
+    ])("rejects static evidence when the rule also asks to %s", (action) => {
+      const mixed = {
+        ...audit,
+        description: `## Acceptance criteria\n- C8: No new animations, and ${action}.`,
+      };
+      const state = inspectionFor(mixed);
+      expect(state.motionLine).toBeUndefined();
+      expect(recordAudit(state, {}, mixed)).toMatch(/C8.*player footage.*cannot replace footage/);
     });
 
     it("still requires a reason on a marked ticket and behavior for an execution guardrail", () => {

@@ -13,6 +13,8 @@ describe("prohibitions in briefs and criteria", () => {
     "Do not add new animations.",
     "Never introduce continuously repainting animations.",
     "No new animations",
+    "Do not add glows or decorative animations.",
+    "No new badges or animations.",
   ])("keeps %s as a constraint", (text) => {
     expect(mark("- " + text)).toBeUndefined();
     expect(isMotionWork(text)).toBe(false);
@@ -29,6 +31,15 @@ describe("prohibitions in briefs and criteria", () => {
     rule + " Retime them.",
     "Do not add animations, but make them faster.",
     "Do not introduce animations that clip the wrist when reloading.",
+    "No new animations, and halve animation speed.",
+    "No new animations, and shorten animation timing.",
+    "No new animations, and double animation speed.",
+    "No new animations, and triple animation speed.",
+    "No new animations, and reverse animations.",
+    "No new animations, and reverse playback.",
+    "Check the data. No new animations and reverse animations.",
+    "Do not introduce glows or truncate animation timing.",
+    "No new animations, and shorten them.",
   ])("keeps footage for %s", (text) => {
     expect(mark("- " + text)).toBe("- " + text);
     expect(isMotionWork(text)).toBe(true);
@@ -47,6 +58,7 @@ describe("prohibitions in briefs and criteria", () => {
     const mixed = rule + "\n" + followUp;
     expect(mark(mixed)).toBe(followUp);
     expect(isMotionWork(mixed)).toBe(true);
+    expect(mark("No new animations.\nShorten them.")).toBe("Shorten them.");
     expect(mark(rule + "\nDo not change them.")).toBeUndefined();
     expect(mark(rule + "\nCheck the data keys.\nFix them.")).toBeUndefined();
     expect(mark(rule + "\n## Acceptance criteria\n- " + followUp)).toBeUndefined();

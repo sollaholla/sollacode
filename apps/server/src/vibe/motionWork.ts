@@ -22,7 +22,7 @@ const namesMotion = pattern(`\\b${motion}\\b`);
 const det =
   "(?:the|an?|all|any|each|every|both|existing|current|approved|its|their|our|this|that|these|those)";
 const ask =
-  "(?:add|adjust|animate|blend|bring|build|change|clean|correct|create|double|enable|finish|fix|give|improve|increase|let|loop|make|move|need|needs|overhaul|play|polish|port|raise|rebuild|redo|reduce|refine|refresh|remake|repair|replace|restore|retime|rework|rewrite|slow|smooth|speed|swap|sync|tighten|trim|tune|tweak|update|use|want)";
+  "(?:add|adjust|animate|blend|bring|build|change|clean|correct|create|double|enable|finish|fix|give|halve|improve|increase|let|loop|make|move|need|needs|overhaul|play|polish|port|raise|rebuild|redo|reduce|refine|refresh|remake|repair|replace|restore|retime|rework|rewrite|shorten|slow|smooth|speed|swap|sync|tighten|trim|tune|tweak|update|use|want)";
 const better =
   "(?:new|better|cleaner|extra|faster|fewer|improved|less|longer|more|quicker|shorter|slower|smoother|snappier|softer)";
 const grammar =
@@ -132,6 +132,8 @@ function onlyProtects(text: string, depth = 0): boolean {
   if (depth >= 8) return false;
   const piece = text.trim().replace(leadIn, "");
   const rest = (tail = "") => onlyProtects(tail.replace(/^[ ,]*(?:(?:and|or) )?/iu, ""), depth + 1);
+  const additions = noAdditions.exec(piece)?.[1];
+  if (additions) return onlyProhibitsNewMotion(additions);
   const left = leaves.exec(piece);
   if (left && !mentionsRest.test(left[1]!.split(listBreak).slice(1).join(", ")))
     return onlyNames(left[1]!, longName) && rest(left[2]);
@@ -167,24 +169,39 @@ const noAdditions =
 const fontSize =
   /^(?:arbitrary )?(?:one-off )?font sizes? outside (?:the )?(?:app['’]s )?type scale$/iu;
 const repainting = /^(?:continuously )?repainting animations?(?: that tax(?:es)? the GPU)?$/iu;
+const coordinatedAnimation = /^(?:(?:decorative|idle|looping|continuous) )?animations?$/iu;
 
-function onlyProhibitsNewMotion(text: string) {
+function prohibitedAdditions(text: string) {
   // A Markdown label can introduce the rule, but must not hide a request.
   const colon = text.indexOf(": ");
-  if (colon >= 0 && namesMotion.test(text.slice(0, colon))) return false;
+  if (colon >= 0 && namesMotion.test(text.slice(0, colon))) return;
   const rule = (colon < 0 ? text : text.slice(colon + 2)).replace(leadIn, "").replace(/[.!]$/u, "");
-  const list = noAdditions.exec(rule)?.[1];
-  if (!list) return false;
+  return noAdditions.exec(rule)?.[1];
+}
+
+function onlyProhibitsNewMotion(list: string) {
   const conjunction = joined.test(list);
+  let namedAnimation = false;
   return list.split(listBreak).every((entry, index) => {
     if (!namesMotion.test(entry)) {
       if (/\b(?:it|them|ones)\b/iu.test(entry)) return false;
-      return fontSize.test(entry) || otherName.test(entry.replaceAll("/", " ") + " ");
+      if (fontSize.test(entry)) return true;
+      // A later action can omit the noun entirely ("and reverse playback").
+      if (namedAnimation && entry.includes(" ") && !startsWithDet.test(entry)) return false;
+      return otherName.test(entry.replaceAll("/", " ") + " ");
     }
     // A constraint like "no new wrist clipping" still needs visual proof.
     if (!/\banimations?\b/iu.test(entry)) return false;
-    if (index > 0 && (!conjunction || startsBetter.test(entry))) return false;
-    return repainting.test(entry) || (index === 0 ? longName : shortName).test(entry);
+    namedAnimation = true;
+    if (index === 0) return repainting.test(entry) || longName.test(entry);
+    // After a conjunction a free modifier can be an imperative, as in
+    // "and halve animation speed". Accept only clearly named animations.
+    return (
+      conjunction &&
+      (repainting.test(entry) ||
+        coordinatedAnimation.test(entry) ||
+        (startsWithDet.test(entry) && shortName.test(entry)))
+    );
   });
 }
 
@@ -201,7 +218,8 @@ function motionIntent(
   const words = plain(line);
   if (asksAgain.test(words)) return "request";
   if (!named) return;
-  if (onlyProhibitsNewMotion(words)) return "prohibition";
+  const additions = prohibitedAdditions(words);
+  if (additions) return onlyProhibitsNewMotion(additions) ? "prohibition" : "request";
   if (scope === "criterion") return "request";
 
   const text = words.replace(/ ?\([^()]*\)/gu, (aside) => (namesMotion.test(aside) ? aside : ""));
