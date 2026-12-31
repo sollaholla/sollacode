@@ -173,6 +173,80 @@ describe("builder inspection", () => {
       displayedImage: "agent-image:menu",
     };
 
+    const guardrail =
+      "**No generic AI slop or visual churn**: Do not introduce glows, hue gradients, decorative badges/emojis, arbitrary one-off font sizes outside the app's type scale, off-grid spacing, or continuously repainting animations that tax the GPU.";
+    const audit = {
+      ...item,
+      title: "Correct a region key",
+      description: `- ${guardrail}\n## Acceptance criteria\n- C8: ${guardrail}`,
+    };
+    const auditCriteria = reviewCriteria(audit);
+    const dataCheck: typeof Observation.Type = {
+      criterion: "C8",
+      kind: "static",
+      status: "passed",
+      expected: "The data correction leaves the presentation unchanged",
+      risk: "A decorative badge or repaint loop could be added to the view",
+      steps: "Compare the region table diff with the component, style and animation files",
+      observed:
+        "The region table only changes a lookup key. The presentation files and repaint callbacks are unchanged.",
+      artifact: "region-table.diff",
+      noVisibleChange:
+        "Only a lookup key in the region table changed. No components, styles or animation callbacks changed.",
+    };
+    const recordAudit = (state: Inspection, changes: Partial<typeof Observation.Type> = {}) =>
+      recordChecks(
+        state,
+        { action: "record", revision: "a", checks: [{ ...dataCheck, ...changes }] },
+        "a",
+        auditCriteria,
+        audit.description,
+        NO_OWNER_CARDS,
+      );
+
+    it("requires the audit guardrail and passes the static explanation to independent review", () => {
+      const state = inspectionFor(audit);
+      expect(auditCriteria).toEqual([{ id: "C8", text: guardrail, required: "standard" }]);
+      const status = inspectionStatus(state, "a", auditCriteria, NO_OWNER_CARDS);
+      expect(status).not.toHaveProperty("motionMark");
+      expect(status.missing).toEqual(["C8 missing"]);
+      expect(recordAudit(state, { observed: "All tests passed" })).toMatch(/distinct observed/);
+      const saved = accepted(recordAudit(state));
+      expect(saved.records[0]).toMatchObject(dataCheck);
+      expect(inspectionStatus(saved, "a", auditCriteria, NO_OWNER_CARDS).ready).toBe(true);
+      expect(noVisibleChangeClaims(saved)).toContain(
+        "- C8: " + JSON.stringify(dataCheck.noVisibleChange),
+      );
+    });
+
+    it("still requires a reason on a marked ticket and behavior for an execution guardrail", () => {
+      expect(run({}, undefined, guardrail)).toMatch(/specifically why in noVisibleChange/);
+      const evidence = { noVisibleChange: reason };
+      expect(run({ ...evidence, kind: "static" }, undefined, guardrail, "execution")).toMatch(
+        /behavioral check/,
+      );
+      expect(accepted(run(evidence, undefined, guardrail, "execution")).records[0]?.kind).toBe(
+        "behavior",
+      );
+    });
+
+    it("drops a stale audit mark without losing C8's motion history through a block", () => {
+      const previous = { ...inspectionFor(audit), motionLine: "- " + guardrail };
+      const filmed = accepted(recordAudit(previous, { kind: "motion", motion }));
+      const blocked = accepted(
+        recordAudit(filmed, { status: "blocked", observed: "The capture device is offline" }),
+      );
+      for (const saved of [filmed, blocked]) {
+        const state = inspectionFor({
+          ...audit,
+          inspection: decodeSavedRow(JSON.stringify(saved)),
+        });
+        expect(state.motionLine).toBeUndefined();
+        expect(contentRevision(state, "tree")).toBe(contentRevision(saved, "tree"));
+        expect(recordAudit(state)).toMatch(/cannot replace footage/);
+      }
+    });
+
     it.each(["behavior", "static"] as const)(
       "accepts %s evidence when only the ticket asks for motion",
       (kind) => {
@@ -223,8 +297,12 @@ describe("builder inspection", () => {
       ).toMatch(/behavioral check/);
     });
 
-    it("never replaces footage for a criterion that names visible motion", () => {
-      const text = "The menu animation keeps the selected language";
+    it.each([
+      "The menu animation keeps the selected language",
+      guardrail.replace("Do not introduce", "Introduce"),
+      guardrail + " Smooth the menu animation.",
+      guardrail + " Retime them.",
+    ])("never replaces footage for a motion criterion: %s", (text) => {
       expect(run({}, undefined, text)).not.toContain("noVisibleChange");
       for (const state of [inspectionFor(marked), empty]) {
         expect(run({ noVisibleChange: reason }, state, text)).toMatch(

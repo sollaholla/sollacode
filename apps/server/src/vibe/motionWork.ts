@@ -1,7 +1,6 @@
 /**
- * Decides from plain wording whether visible motion is at stake. Criteria use
- * `isMotionWork` on their own text and stay strict. A ticket uses `motionMark`,
- * which also ignores lines that only protect or exclude something.
+ * Both criteria and briefs can forbid new motion without asking for it.
+ * Only briefs also have exclusions like a list under "Out of scope".
  */
 
 export const conditionalMotion =
@@ -15,9 +14,6 @@ const motion =
   "(?:animations?|animated|player camera|first.person (?:rig|hands)|weapon motion|moving (?:rig|prop)|wrist clipping)";
 const pattern = (source: string) => new RegExp(source, "iu");
 const namesMotion = pattern(`\\b${motion}\\b`);
-
-export const isMotionWork = (text: string) =>
-  !conditionalMotion.test(text) && !nonvisual.test(text) && namesMotion.test(text);
 
 // A line loses its mark only when all of its motion words sit inside something it
 // protects, and that something reads as a plain name such as "the walk animation".
@@ -76,9 +72,11 @@ const labelled = pattern(`^${excluding}(?: ?:| [—–-]) (.+)$`);
 
 const starters =
   "(?:leave|leaving|keep|keeping|preserve|preserving|respect|do not|don['’]t|never|not|without|no)";
+// Match a punctuation run only from its start, even when no space follows.
+const sentenceBreak = /(?<![.;!?])[.;!?]+(?:\s+|$)/u;
 const pieceBreak = pattern(
   [
-    "[.;!?]+(?:\\s+|$)",
+    sentenceBreak.source,
     ":\\s+",
     "\\s[—–-]\\s",
     "[()]",
@@ -95,20 +93,20 @@ const leadIn = /^(?:(?:please|make sure|ensure|check|and)(?: that)? )+/iu;
  * Whether every entry of a protected list that mentions motion is a plain name.
  * `first` and `last` say how much the entries next to the protecting words may hold.
  */
-const onlyNames = (list: string, first = shortName, last = shortName) =>
-  list.split(listBreak).every((entry, index, entries) => {
-    if (!namesMotion.test(entry)) return true;
+function onlyNames(list: string, first = shortName, last = shortName) {
+  // "Walk and idle animations" shares one noun. Remember whether an earlier
+  // entry asks for work ("blend the walk") without rescanning the whole prefix.
+  let plainPrefix = true;
+  return list.split(listBreak).every((entry, index, entries) => {
+    if (!namesMotion.test(entry)) {
+      plainPrefix &&= otherName.test(entry + " ");
+      return true;
+    }
     const name = index === 0 ? first : index === entries.length - 1 ? last : shortName;
     if (!name.test(entry) || (index > 0 && startsBetter.test(entry))) return false;
-    // "walk and idle animations" shares one noun, so a request before it, as in
-    // "blend the walk and idle animations", covers the whole list.
-    return (
-      startsWithDet.test(entry) ||
-      entries
-        .slice(0, index)
-        .every((other) => namesMotion.test(other) || otherName.test(other + " "))
-    );
+    return plainPrefix || startsWithDet.test(entry);
   });
+}
 /** As in a sentence. Entries that only commas join, as in "Reload animation, lights stay …", are no list. */
 const sentenceList = (list: string) =>
   onlyNames(list, longName) &&
@@ -127,10 +125,13 @@ function onlySubject(list: string, singular: boolean) {
   );
 }
 /** Whether nothing in this piece of a line asks for motion. */
-function onlyProtects(text: string): boolean {
+function onlyProtects(text: string, depth = 0): boolean {
   if (!namesMotion.test(text)) return true;
+  // A chain of nested qualifications is ambiguous. Bound the tail scans
+  // independently of how many plain names a protected list contains.
+  if (depth >= 8) return false;
   const piece = text.trim().replace(leadIn, "");
-  const rest = (tail = "") => onlyProtects(tail.replace(/^[ ,]*(?:(?:and|or) )?/iu, ""));
+  const rest = (tail = "") => onlyProtects(tail.replace(/^[ ,]*(?:(?:and|or) )?/iu, ""), depth + 1);
   const left = leaves.exec(piece);
   if (left && !mentionsRest.test(left[1]!.split(listBreak).slice(1).join(", ")))
     return onlyNames(left[1]!, longName) && rest(left[2]);
@@ -158,20 +159,55 @@ const plain = (line: string) =>
 const asksAgain = pattern(
   `(?<!\\b(?:not|don['’]t|never|to) )\\b(?:${ask} (?:(?:it|them)\\b|(?:this|that|these|those)(?= *(?:$|[,.;!])))|but (?:just |only )?${better}\\b)`,
 );
-function asksForMotion(line: string): boolean {
-  if (!isMotionWork(line)) return false;
-  const text = plain(line).replace(/ ?\([^()]*\)/gu, (aside) =>
-    namesMotion.test(aside) ? aside : "",
-  );
-  if (asksAgain.test(plain(line))) return true;
+
+// A ban on adding decorations can name longer style terms than a list of
+// existing clips. Keep those exceptions local and match each entry in full.
+const noAdditions =
+  /^(?:(?:do not|don['’]t|never) (?:add|introduce)|no (?:new|further|continuous(?:ly)?)) (.+)$/iu;
+const fontSize =
+  /^(?:arbitrary )?(?:one-off )?font sizes? outside (?:the )?(?:app['’]s )?type scale$/iu;
+const repainting = /^(?:continuously )?repainting animations?(?: that tax(?:es)? the GPU)?$/iu;
+
+function onlyProhibitsNewMotion(text: string) {
+  // A Markdown label can introduce the rule, but must not hide a request.
+  const colon = text.indexOf(": ");
+  if (colon >= 0 && namesMotion.test(text.slice(0, colon))) return false;
+  const rule = (colon < 0 ? text : text.slice(colon + 2)).replace(leadIn, "").replace(/[.!]$/u, "");
+  const list = noAdditions.exec(rule)?.[1];
+  if (!list) return false;
+  const conjunction = joined.test(list);
+  return list.split(listBreak).every((entry, index) => {
+    if (!namesMotion.test(entry)) {
+      if (/\b(?:it|them|ones)\b/iu.test(entry)) return false;
+      return fontSize.test(entry) || otherName.test(entry.replaceAll("/", " ") + " ");
+    }
+    // A constraint like "no new wrist clipping" still needs visual proof.
+    if (!/\banimations?\b/iu.test(entry)) return false;
+    if (index > 0 && (!conjunction || startsBetter.test(entry))) return false;
+    return repainting.test(entry) || (index === 0 ? longName : shortName).test(entry);
+  });
+}
+
+function asksForMotion(line: string, scope: "criterion" | "brief"): boolean {
+  if (conditionalMotion.test(line) || nonvisual.test(line) || !namesMotion.test(line)) return false;
+  const words = plain(line);
+  if (asksAgain.test(words)) return true;
+  if (onlyProhibitsNewMotion(words)) return false;
+  if (scope === "criterion") return true;
+
+  const text = words.replace(/ ?\([^()]*\)/gu, (aside) => (namesMotion.test(aside) ? aside : ""));
   const inside = labelled.exec(text)?.[1];
   if (inside !== undefined) {
-    const [list = "", ...after] = inside.split(/[.;!?]+(?:\s+|$)/u);
+    const [list = "", ...after] = inside.split(sentenceBreak);
     const protectedList = list.replace(startsBetter, "").trim();
-    if (onlyNames(protectedList, longName)) return after.some((part) => asksForMotion(part));
+    if (onlyNames(protectedList, longName)) return after.some((part) => asksForMotion(part, scope));
   }
-  return !text.split(pieceBreak).every(onlyProtects);
+  return !text.split(pieceBreak).every((piece) => onlyProtects(piece));
 }
+
+/** A criterion stands on its own, even under a ticket's exclusion heading. */
+export const isMotionWork = (text: string) => asksForMotion(text, "criterion");
+
 /** Whether a heading or label says that everything under it is left alone. */
 function excludesList(line: string) {
   const label = plain(line).replace(/:$/u, "").trim();
@@ -192,7 +228,7 @@ function excludesList(line: string) {
  */
 export function motionMark(title: string, description: string): string | undefined {
   if (documentsOnly.test(description)) return undefined;
-  if (asksForMotion(title)) return title.trim();
+  if (asksForMotion(title, "brief")) return title.trim();
   // The level of the excluding heading we are under, if any.
   let section: number | null = null;
   // The indent of the excluding label whose list we are in, or -1 when it is not itself a list line.
@@ -215,7 +251,7 @@ export function motionMark(title: string, description: string): string | undefin
     list = null;
     const label = /:(?:\*\*|__)?$|^(?:(?:[-*+]|\d+[.)])\s+)?(\*\*|__).+\1$/u.test(text);
     if (label && excludesList(text)) list = listed ? indent : -1;
-    else if (asksForMotion(text)) return text;
+    else if (asksForMotion(text, "brief")) return text;
   }
   return undefined;
 }
